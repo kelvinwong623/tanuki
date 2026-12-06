@@ -1857,6 +1857,7 @@ function openItemModal(itemId) {
   state.editPhotoSide = "front";
   syncEditModalPhotoUI(item);
   $("#edit-wear-count").textContent = item.wear_count || 0;
+  if ($("#wear-dec-btn")) $("#wear-dec-btn").disabled = (item.wear_count || 0) <= 0;
   $("#edit-name").value = item.name;
   $("#edit-brand").value = item.brand || "";
   $("#edit-category").value = item.category;
@@ -3473,6 +3474,7 @@ function renderSavedOutfits() {
 
         <div class="saved-actions">
           <button type="button" class="btn btn-secondary btn-sm" data-wear-outfit="${esc(o.id)}">✓ Wore Today</button>
+          ${(o.wear_count || 0) > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-unwear-outfit="${esc(o.id)}" title="Remove 1 logged wear">−1 Wear</button>` : ""}
           <button type="button" class="btn btn-danger btn-sm" data-delete-outfit="${esc(o.id)}">Delete</button>
         </div>
       </article>
@@ -4598,17 +4600,24 @@ function bindEvents() {
     }
   });
 
-  $("#wear-item-btn").addEventListener("click", async () => {
+  async function adjustEditWearCount(delta) {
     const id = $("#edit-id").value;
     const item = state.wardrobe.find((i) => i.id === id);
     if (!item) return;
-    const updated = { ...item, wear_count: (item.wear_count || 0) + 1, updated_at: new Date().toISOString() };
+    const prev = item.wear_count || 0;
+    const next = Math.max(0, prev + delta);
+    if (next === prev) return;
+    const updated = { ...item, wear_count: next, updated_at: new Date().toISOString() };
     await persistItem(updated);
     $("#edit-wear-count").textContent = updated.wear_count;
+    if ($("#wear-dec-btn")) $("#wear-dec-btn").disabled = updated.wear_count <= 0;
     renderWardrobe();
     renderStats();
-    toast("Wear logged!");
-  });
+    toast(delta > 0 ? "Wear logged!" : "Wear removed.");
+  }
+
+  $("#wear-inc-btn")?.addEventListener("click", () => adjustEditWearCount(1));
+  $("#wear-dec-btn")?.addEventListener("click", () => adjustEditWearCount(-1));
 
   $("#delete-item-btn").addEventListener("click", () => {
     const id = $("#edit-id").value;
@@ -6331,15 +6340,18 @@ function bindEvents() {
       renderStats();
       return;
     }
-    const wearBtn = e.target.closest("[data-wear-outfit]");
+    const wearBtn = e.target.closest("[data-wear-outfit], [data-unwear-outfit]");
     if (wearBtn) {
-      const o = state.outfits.find((x) => x.id === wearBtn.dataset.wearOutfit);
+      const isDec = Boolean(wearBtn.dataset.unwearOutfit);
+      const outfitId = wearBtn.dataset.unwearOutfit || wearBtn.dataset.wearOutfit;
+      const o = state.outfits.find((x) => x.id === outfitId);
       if (!o) return;
-      const updatedOutfit = { ...o, wear_count: (o.wear_count || 0) + 1 };
+      const delta = isDec ? -1 : 1;
+      const updatedOutfit = { ...o, wear_count: Math.max(0, (o.wear_count || 0) + delta) };
       for (const iid of o.item_ids || []) {
         const it = state.wardrobe.find((x) => x.id === iid);
         if (it) {
-          it.wear_count = (it.wear_count || 0) + 1;
+          it.wear_count = Math.max(0, (it.wear_count || 0) + delta);
         }
       }
       const idx = state.outfits.findIndex((x) => x.id === o.id);
@@ -6348,7 +6360,7 @@ function bindEvents() {
       renderSavedOutfits();
       renderWardrobe();
       renderStats();
-      toast("Outfit wear logged!");
+      toast(isDec ? "Outfit wear removed." : "Outfit wear logged!");
       return;
     }
     const delBtn = e.target.closest("[data-delete-outfit]");

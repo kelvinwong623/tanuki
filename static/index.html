@@ -1177,7 +1177,14 @@
             <button type="button" id="edit-back-photo-btn" class="btn btn-secondary btn-sm btn-full">+ Add Back Photo</button>
             <button type="button" id="edit-remove-back-btn" class="btn btn-secondary btn-sm btn-full hidden">Remove Back Photo</button>
             <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Local Fallback)</button>
-            <button type="button" id="wear-item-btn" class="btn btn-secondary btn-sm btn-full">✓ Log Wear (<span id="edit-wear-count">0</span>)</button>
+            <div class="wear-counter-row" role="group" aria-label="Wear count">
+              <span class="wear-counter-label">Wears</span>
+              <div class="wear-counter-controls">
+                <button type="button" id="wear-dec-btn" class="btn btn-secondary btn-sm" aria-label="Decrease wear count">−</button>
+                <span id="edit-wear-count" class="wear-counter-value">0</span>
+                <button type="button" id="wear-inc-btn" class="btn btn-secondary btn-sm" aria-label="Increase wear count">+</button>
+              </div>
+            </div>
             <button type="button" id="delete-item-btn" class="btn btn-danger btn-sm btn-full">Delete Piece</button>
             <div id="delete-confirm-box" class="delete-confirm-box hidden">
               <p id="delete-confirm-msg" style="margin:0 0 8px;font-size:0.84rem;line-height:1.45;"></p>
