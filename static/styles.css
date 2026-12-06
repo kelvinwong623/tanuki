@@ -4076,3 +4076,37 @@ body.light-theme .source-pill.ai-active-pill {
   flex: 1 1 260px;
   min-width: 0;
 }
+.wear-counter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-alt);
+}
+.wear-counter-label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.wear-counter-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.wear-counter-controls .btn {
+  min-width: 30px;
+  padding: 4px 9px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.wear-counter-value {
+  min-width: 24px;
+  text-align: center;
+  font-size: 0.92rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
