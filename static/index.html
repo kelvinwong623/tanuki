@@ -301,19 +301,17 @@
             <svg viewBox="0 0 24 24" class="search-icon"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
             <input type="search" id="wardrobe-search" placeholder="Search navy, linen, jeans, quiet-luxury..." />
           </div>
-          <select id="wardrobe-brand-bar" class="wardrobe-sort-select" aria-label="Filter by brand">
-            <option value="all">All Brands</option>
-          </select>
-          <select id="wardrobe-sort-bar" class="wardrobe-sort-select" aria-label="Sort wardrobe">
-            <option value="newest">Newest Added</option>
-            <option value="oldest">Oldest Added</option>
-            <option value="name">Name: A – Z</option>
-            <option value="name_desc">Name: Z – A</option>
-            <option value="category">By Category</option>
-            <option value="color">By Color</option>
-            <option value="worn">Most Worn</option>
-            <option value="least_worn">Least Worn</option>
-          </select>
+          <div class="wardrobe-sort-group">
+            <label for="wardrobe-sort-bar" class="wardrobe-sort-label">Sort By:</label>
+            <select id="wardrobe-sort-bar" class="wardrobe-sort-select" aria-label="Sort wardrobe">
+              <option value="date">Date Added</option>
+              <option value="name">Name</option>
+              <option value="category">Category</option>
+              <option value="color">Color</option>
+              <option value="worn">Wear Count</option>
+            </select>
+            <button type="button" id="wardrobe-sort-dir-btn" class="btn btn-secondary btn-sm wardrobe-sort-dir-btn" title="Toggle sort order">↓ Newest</button>
+          </div>
           <div id="wardrobe-view-toggle" class="wardrobe-view-toggle" role="group" aria-label="Wardrobe layout mode">
             <button type="button" class="view-toggle-btn active" data-wardrobe-view="grid" aria-pressed="true">Grid</button>
             <button type="button" class="view-toggle-btn" data-wardrobe-view="list" aria-pressed="false">List</button>
@@ -1416,19 +1414,19 @@
             </select>
           </label>
         </div>
-        <label class="field">
+        <div class="field">
           <span>Sort By</span>
-          <select id="wardrobe-sort" aria-label="Sort wardrobe">
-            <option value="newest">Newest Added</option>
-            <option value="oldest">Oldest Added</option>
-            <option value="name">Name: A – Z</option>
-            <option value="name_desc">Name: Z – A</option>
-            <option value="category">By Category</option>
-            <option value="color">By Color</option>
-            <option value="worn">Most Worn</option>
-            <option value="least_worn">Least Worn</option>
-          </select>
-        </label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="wardrobe-sort" aria-label="Sort wardrobe" style="flex:1;">
+              <option value="date">Date Added</option>
+              <option value="name">Name</option>
+              <option value="category">Category</option>
+              <option value="color">Color</option>
+              <option value="worn">Wear Count</option>
+            </select>
+            <button type="button" id="wardrobe-sort-dir-modal-btn" class="btn btn-secondary btn-sm wardrobe-sort-dir-btn" title="Toggle sort order">↓ Newest</button>
+          </div>
+        </div>
         <div class="modal-footer-actions">
           <button type="button" id="reset-filters-btn" class="btn btn-secondary">Reset All</button>
           <button type="button" class="btn btn-primary" data-close-modal="filter-modal">Done</button>

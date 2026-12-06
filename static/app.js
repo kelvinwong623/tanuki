@@ -95,7 +95,8 @@ const state = {
   brandFilter: "all",
   seasonFilter: "all",
   weatherFilter: "all",
-  sortBy: "newest",
+  sortBy: "date",
+  sortDir: "desc",
   searchQuery: "",
   favOnly: false,
   weatherCondition: "sunny",
@@ -1581,9 +1582,7 @@ function refreshBrandFilterDropdown() {
       .map((b) => `<option value="${esc(b)}" ${state.brandFilter === b ? "selected" : ""}>${esc(b)} (${brandCounts.get(b)})</option>`)
       .join("");
   const modalSel = $("#wardrobe-brand");
-  const barSel = $("#wardrobe-brand-bar");
   if (modalSel) modalSel.innerHTML = html;
-  if (barSel) barSel.innerHTML = html;
 }
 
 function getFilteredWardrobe() {
@@ -1620,22 +1619,20 @@ function getFilteredWardrobe() {
       );
     });
   }
+  const dir = state.sortDir === "asc" ? 1 : -1;
   if (state.sortBy === "worn") {
-    items.sort((a, b) => (b.wear_count || 0) - (a.wear_count || 0));
-  } else if (state.sortBy === "least_worn") {
-    items.sort((a, b) => (a.wear_count || 0) - (b.wear_count || 0));
+    items.sort((a, b) => dir * ((a.wear_count || 0) - (b.wear_count || 0)));
   } else if (state.sortBy === "color") {
-    items.sort((a, b) => (a.primary_color || "").localeCompare(b.primary_color || ""));
+    items.sort((a, b) => dir * (a.primary_color || "").localeCompare(b.primary_color || ""));
   } else if (state.sortBy === "category") {
-    items.sort((a, b) => (a.category || "").localeCompare(b.category || "") || (a.name || "").localeCompare(b.name || ""));
+    items.sort(
+      (a, b) =>
+        dir * ((a.category || "").localeCompare(b.category || "") || (a.name || "").localeCompare(b.name || ""))
+    );
   } else if (state.sortBy === "name") {
-    items.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-  } else if (state.sortBy === "name_desc") {
-    items.sort((a, b) => (b.name || "").localeCompare(a.name || ""));
-  } else if (state.sortBy === "oldest") {
-    items.sort((a, b) => (a.created_at || "").localeCompare(b.created_at || ""));
+    items.sort((a, b) => dir * (a.name || "").localeCompare(b.name || ""));
   } else {
-    items.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+    items.sort((a, b) => dir * (a.created_at || "").localeCompare(b.created_at || ""));
   }
   return items;
 }
@@ -1663,7 +1660,7 @@ function updateFilterBadge() {
     (state.brandFilter !== "all" ? 1 : 0) +
     (state.seasonFilter !== "all" ? 1 : 0) +
     (state.weatherFilter !== "all" ? 1 : 0) +
-    (state.sortBy !== "newest" ? 1 : 0);
+    (state.sortBy !== "date" || state.sortDir !== "desc" ? 1 : 0);
   const badge = $("#active-filter-badge");
   if (!badge) return;
   badge.textContent = String(count);
@@ -4111,20 +4108,38 @@ function bindEvents() {
     $("#filter-modal").classList.remove("hidden");
   });
 
+  function getDefaultSortDir(sortBy) {
+    return sortBy === "date" || sortBy === "worn" ? "desc" : "asc";
+  }
+
+  function getSortDirLabel(sortBy, sortDir) {
+    const isAsc = sortDir === "asc";
+    if (sortBy === "date") return isAsc ? "↑ Oldest" : "↓ Newest";
+    if (sortBy === "worn") return isAsc ? "↑ Least Worn" : "↓ Most Worn";
+    return isAsc ? "↑ A–Z" : "↓ Z–A";
+  }
+
+  function syncWardrobeSortUI() {
+    if ($("#wardrobe-sort")) $("#wardrobe-sort").value = state.sortBy;
+    if ($("#wardrobe-sort-bar")) $("#wardrobe-sort-bar").value = state.sortBy;
+    const label = getSortDirLabel(state.sortBy, state.sortDir);
+    if ($("#wardrobe-sort-dir-btn")) $("#wardrobe-sort-dir-btn").textContent = label;
+    if ($("#wardrobe-sort-dir-modal-btn")) $("#wardrobe-sort-dir-modal-btn").textContent = label;
+  }
+
   $("#reset-filters-btn").addEventListener("click", () => {
     state.catFilter = "all";
     state.subcatFilter = "all";
     state.brandFilter = "all";
     state.seasonFilter = "all";
     state.weatherFilter = "all";
-    state.sortBy = "newest";
+    state.sortBy = "date";
+    state.sortDir = "desc";
     $("#wardrobe-subcat").value = "all";
     if ($("#wardrobe-brand")) $("#wardrobe-brand").value = "all";
-    if ($("#wardrobe-brand-bar")) $("#wardrobe-brand-bar").value = "all";
     $("#wardrobe-season").value = "all";
     $("#wardrobe-weather").value = "all";
-    $("#wardrobe-sort").value = "newest";
-    if ($("#wardrobe-sort-bar")) $("#wardrobe-sort-bar").value = "newest";
+    syncWardrobeSortUI();
     $$("#category-chips .chip").forEach((c) => c.classList.toggle("active", c.dataset.cat === "all"));
     renderWardrobe();
   });
@@ -4135,12 +4150,6 @@ function bindEvents() {
   });
   $("#wardrobe-brand")?.addEventListener("change", (e) => {
     state.brandFilter = e.target.value;
-    if ($("#wardrobe-brand-bar")) $("#wardrobe-brand-bar").value = state.brandFilter;
-    renderWardrobe();
-  });
-  $("#wardrobe-brand-bar")?.addEventListener("change", (e) => {
-    state.brandFilter = e.target.value;
-    if ($("#wardrobe-brand")) $("#wardrobe-brand").value = state.brandFilter;
     renderWardrobe();
   });
   $("#wardrobe-season").addEventListener("change", (e) => {
@@ -4153,14 +4162,23 @@ function bindEvents() {
   });
   $("#wardrobe-sort").addEventListener("change", (e) => {
     state.sortBy = e.target.value;
-    if ($("#wardrobe-sort-bar")) $("#wardrobe-sort-bar").value = state.sortBy;
+    state.sortDir = getDefaultSortDir(state.sortBy);
+    syncWardrobeSortUI();
     renderWardrobe();
   });
   $("#wardrobe-sort-bar")?.addEventListener("change", (e) => {
     state.sortBy = e.target.value;
-    if ($("#wardrobe-sort")) $("#wardrobe-sort").value = state.sortBy;
+    state.sortDir = getDefaultSortDir(state.sortBy);
+    syncWardrobeSortUI();
     renderWardrobe();
   });
+  const toggleSortDirection = () => {
+    state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
+    syncWardrobeSortUI();
+    renderWardrobe();
+  };
+  $("#wardrobe-sort-dir-btn")?.addEventListener("click", toggleSortDirection);
+  $("#wardrobe-sort-dir-modal-btn")?.addEventListener("click", toggleSortDirection);
   $("#wardrobe-view-toggle")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-wardrobe-view]");
     if (!btn) return;
