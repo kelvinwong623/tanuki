@@ -594,6 +594,7 @@ code {
 /* Filters & Chips */
 .filter-bar {
   display: flex;
+  align-items: center;
   gap: 12px;
   margin-bottom: 14px;
   flex-wrap: wrap;
@@ -1262,8 +1263,25 @@ body.light-theme .weather-alert-pill {
 }
 .wardrobe-sort-dir-btn {
   min-height: 40px;
+  min-width: 122px;
+  justify-content: center;
+  text-align: center;
   white-space: nowrap;
   font-weight: 600;
+}
+#open-filters-btn {
+  min-width: 122px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+#wardrobe-select-mode-btn {
+  min-width: 144px;
+  justify-content: center;
+  text-align: center;
+}
+#wardrobe-bulk-count {
+  min-width: 92px;
+  font-variant-numeric: tabular-nums;
 }
 .wardrobe-view-toggle {
   display: inline-flex;
@@ -1275,7 +1293,9 @@ body.light-theme .weather-alert-pill {
 }
 .view-toggle-btn {
   min-height: 38px;
+  min-width: 52px;
   padding: 6px 12px;
+  text-align: center;
   border: none;
   background: transparent;
   color: var(--ink-muted);
@@ -1467,7 +1487,9 @@ body.light-theme .wardrobe-sort-select {
 }
 .view-toggle-btn {
   min-height: 38px;
+  min-width: 52px;
   padding: 6px 12px;
+  text-align: center;
   border: none;
   background: transparent;
   color: var(--ink-muted);
