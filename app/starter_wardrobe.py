@@ -97,6 +97,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "shirt",
         "name": "Ivory Crisp Oxford Shirt",
+        "brand": "Uniqlo",
         "category": "tops",
         "subcategory": "Button-Up Shirt",
         "primary_color": "Ivory",
@@ -115,6 +116,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "sweater",
         "name": "Espresso Merino Knit Sweater",
+        "brand": "COS",
         "category": "tops",
         "subcategory": "Crewneck Sweater",
         "primary_color": "Espresso",
@@ -133,6 +135,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "tee",
         "name": "Heavyweight Crisp White Tee",
+        "brand": "Uniqlo",
         "category": "tops",
         "subcategory": "T-Shirt",
         "primary_color": "Crisp White",
@@ -151,6 +154,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "sweater",
         "name": "Burgundy Fine Ribbed Knit",
+        "brand": "COS",
         "category": "tops",
         "subcategory": "Knit Top",
         "primary_color": "Burgundy",
@@ -169,6 +173,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "pants",
         "name": "90s Straight Indigo Jeans",
+        "brand": "Levi's",
         "category": "bottoms",
         "subcategory": "Straight Jeans",
         "primary_color": "Denim Blue",
@@ -187,6 +192,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "pants",
         "name": "Charcoal Pleated Wide Trousers",
+        "brand": "COS",
         "category": "bottoms",
         "subcategory": "Tailored Trousers",
         "primary_color": "Charcoal",
@@ -205,6 +211,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "pants",
         "name": "Sand Tailored Linen Chinos",
+        "brand": "J.Crew",
         "category": "bottoms",
         "subcategory": "Chinos",
         "primary_color": "Sand",
@@ -223,6 +230,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "jacket",
         "name": "Olive Weatherproof Utility Jacket",
+        "brand": "Patagonia",
         "category": "outerwear",
         "subcategory": "Field / Utility Jacket",
         "primary_color": "Olive",
@@ -241,6 +249,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "jacket",
         "name": "Camel Tailored Wool Overcoat",
+        "brand": "Theory",
         "category": "outerwear",
         "subcategory": "Overcoat",
         "primary_color": "Camel",
@@ -259,6 +268,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "dress",
         "name": "Midnight Navy Midi Slip Dress",
+        "brand": "Reformation",
         "category": "dresses",
         "subcategory": "Slip Dress",
         "primary_color": "Midnight Navy",
@@ -277,6 +287,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "sneaker",
         "name": "Ivory Minimal Leather Sneakers",
+        "brand": "Nike",
         "category": "shoes",
         "subcategory": "Low-Top Sneakers",
         "primary_color": "Ivory",
@@ -296,6 +307,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "boot",
         "name": "Espresso Leather Chelsea Boots",
+        "brand": "Thursday Boot Co.",
         "category": "shoes",
         "subcategory": "Chelsea Boots",
         "primary_color": "Espresso",
@@ -314,6 +326,7 @@ STARTER_PIECES: List[Dict[str, Any]] = [
     {
         "shape": "accessory",
         "name": "Cognac Structured Leather Tote",
+        "brand": "Coach",
         "category": "accessories",
         "subcategory": "Tote Bag",
         "primary_color": "Cognac",
@@ -359,6 +372,7 @@ def build_starter_bundle() -> Dict[str, Any]:
             {
                 "id": item_id,
                 "name": piece["name"],
+                "brand": piece.get("brand", ""),
                 "category": piece["category"],
                 "subcategory": piece["subcategory"],
                 "colors": colors,
@@ -366,7 +380,7 @@ def build_starter_bundle() -> Dict[str, Any]:
                 "primary_hex": piece["primary_hex"],
                 "pattern": piece["pattern"],
                 "fabric": piece["fabric"],
-                "fit": piece["fit"],
+                "fit": "" if piece["category"] in ("shoes", "accessories") else piece["fit"],
                 "formality": piece["formality"],
                 "seasons": piece["seasons"],
                 "temp_min_f": piece["temp_min_f"],
