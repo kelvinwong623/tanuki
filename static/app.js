@@ -92,6 +92,7 @@ const state = {
   activeView: "wardrobe",
   catFilter: "all",
   subcatFilter: "all",
+  brandFilter: "all",
   seasonFilter: "all",
   weatherFilter: "all",
   sortBy: "newest",
@@ -295,6 +296,7 @@ function upgradeWardrobeItem(item, stampCurrent = false) {
   const subcat = (item.subcategory || "").trim() || defaults[0] || "Everyday Piece";
   const upgraded = {
     ...item,
+    brand: (item.brand || "").trim(),
     category: cat,
     subcategory: subcat,
     colors,
@@ -1563,6 +1565,27 @@ function refreshSubcatFilterDropdown() {
       .join("");
 }
 
+function refreshBrandFilterDropdown() {
+  const brandCounts = new Map();
+  for (const it of state.wardrobe) {
+    const b = (it.brand || "").trim();
+    if (b) brandCounts.set(b, (brandCounts.get(b) || 0) + 1);
+  }
+  const brands = Array.from(brandCounts.keys()).sort((a, b) => a.localeCompare(b));
+  if (state.brandFilter !== "all" && !brandCounts.has(state.brandFilter)) {
+    state.brandFilter = "all";
+  }
+  const html =
+    `<option value="all">All Brands</option>` +
+    brands
+      .map((b) => `<option value="${esc(b)}" ${state.brandFilter === b ? "selected" : ""}>${esc(b)} (${brandCounts.get(b)})</option>`)
+      .join("");
+  const modalSel = $("#wardrobe-brand");
+  const barSel = $("#wardrobe-brand-bar");
+  if (modalSel) modalSel.innerHTML = html;
+  if (barSel) barSel.innerHTML = html;
+}
+
 function getFilteredWardrobe() {
   let items = [...state.wardrobe];
   if (state.catFilter !== "all") {
@@ -1570,6 +1593,9 @@ function getFilteredWardrobe() {
   }
   if (state.subcatFilter !== "all") {
     items = items.filter((i) => i.subcategory === state.subcatFilter);
+  }
+  if (state.brandFilter !== "all") {
+    items = items.filter((i) => (i.brand || "").trim().toLowerCase() === state.brandFilter.toLowerCase());
   }
   if (state.seasonFilter !== "all") {
     items = items.filter((i) => (i.seasons || []).includes(state.seasonFilter));
@@ -1583,6 +1609,7 @@ function getFilteredWardrobe() {
       const colors = normalizeItemColors(i);
       return (
         (i.name || "").toLowerCase().includes(q) ||
+        (i.brand || "").toLowerCase().includes(q) ||
         (i.category || "").toLowerCase().includes(q) ||
         (i.subcategory || "").toLowerCase().includes(q) ||
         colors.some((c) => c.name.toLowerCase().includes(q)) ||
@@ -1633,6 +1660,7 @@ function renderColorBadgeHTML(item) {
 function updateFilterBadge() {
   const count =
     (state.subcatFilter !== "all" ? 1 : 0) +
+    (state.brandFilter !== "all" ? 1 : 0) +
     (state.seasonFilter !== "all" ? 1 : 0) +
     (state.weatherFilter !== "all" ? 1 : 0) +
     (state.sortBy !== "newest" ? 1 : 0);
@@ -1644,6 +1672,7 @@ function updateFilterBadge() {
 
 function renderWardrobe() {
   refreshSubcatFilterDropdown();
+  refreshBrandFilterDropdown();
   updateFilterBadge();
   const grid = $("#wardrobe-grid");
   const empty = $("#wardrobe-empty");
@@ -1753,6 +1782,7 @@ function renderWardrobe() {
           <h3 class="garment-title">${esc(item.name)}</h3>
           <div class="garment-meta">${esc(item.fabric)}${categoryUsesFit(item.category) && item.fit ? ` · ${esc(item.fit)}` : ""}</div>
           <div class="tag-row">
+            ${item.brand ? `<span class="mini-tag">${esc(item.brand)}</span>` : ""}
             ${item.back_image_data ? `<span class="mini-tag">Front + Back</span>` : ""}
             ${(item.seasons || []).slice(0, 3).map((s) => `<span class="mini-tag">${esc(s)}</span>`).join("")}
             ${isItemOutdated(item) ? `<span class="mini-tag is-sync-tag" title="Older item format — click Sync above to update">Needs Sync</span>` : ""}
@@ -1828,6 +1858,7 @@ function openItemModal(itemId) {
   syncEditModalPhotoUI(item);
   $("#edit-wear-count").textContent = item.wear_count || 0;
   $("#edit-name").value = item.name;
+  $("#edit-brand").value = item.brand || "";
   $("#edit-category").value = item.category;
 
   $("#edit-new-subcat-wrap").classList.add("hidden");
@@ -2319,10 +2350,16 @@ function renderScanQueue() {
             </div>
             <button type="button" class="btn btn-sm btn-danger" data-q-remove="${idx}">Discard</button>
           </div>
-          <label class="field">
-            <span>Name</span>
-            <input type="text" data-q-field="name" value="${esc(q.name)}" />
-          </label>
+          <div class="two-col">
+            <label class="field">
+              <span>Name</span>
+              <input type="text" data-q-field="name" value="${esc(q.name)}" />
+            </label>
+            <label class="field">
+              <span>Brand (Optional)</span>
+              <input type="text" data-q-field="brand" value="${esc(q.brand || "")}" placeholder="e.g. Nike, Uniqlo" />
+            </label>
+          </div>
           <div class="two-col">
             <label class="field">
               <span>Category</span>
@@ -2543,6 +2580,7 @@ async function saveQueueItem(idx) {
   const newItem = {
     id: uid(),
     name: edited.name,
+    brand: (edited.brand || "").trim(),
     category: edited.category,
     subcategory: edited.subcategory || getSubcategoriesForCategory(edited.category)[0],
     colors,
@@ -3480,6 +3518,8 @@ function renderStats() {
   const undertoneCounts = { warm: 0, cool: 0, neutral: 0 };
   const formalityCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   const fabricCounts = new Map();
+  const brandCounts = new Map();
+  let unbrandedCount = 0;
 
   let neutralMainCount = 0;
   let multiColorCount = 0;
@@ -3522,6 +3562,10 @@ function renderStats() {
     const fab = (item.fabric || "Cotton").trim();
     if (fab) fabricCounts.set(fab, (fabricCounts.get(fab) || 0) + 1);
 
+    const br = (item.brand || "").trim();
+    if (br) brandCounts.set(br, (brandCounts.get(br) || 0) + 1);
+    else unbrandedCount += 1;
+
     const wears = Number(item.wear_count) || 0;
     totalWears += wears;
     if (wears > 0) wornAtLeastOnce += 1;
@@ -3540,6 +3584,7 @@ function renderStats() {
   const topSubcats = Array.from(subcatCounts.entries()).sort((a, b) => b[1] - a[1]);
   const topColors = Array.from(colorMap.values()).sort((a, b) => b.count - a.count).slice(0, 8);
   const topFabrics = Array.from(fabricCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const topBrands = Array.from(brandCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const mostWorn = [...items].filter((i) => (i.wear_count || 0) > 0).sort((a, b) => b.wear_count - a.wear_count).slice(0, 3);
   const unworn = items.filter((i) => !(i.wear_count > 0)).slice(0, 4);
 
@@ -3775,6 +3820,36 @@ function renderStats() {
         <div class="stat-pill-grid">
           ${topFabrics.map(([fab, cnt]) => `<span class="stat-pill">${esc(fab)} · <strong>${cnt}</strong></span>`).join("")}
         </div>
+      </div>
+
+      <!-- Stylist Closet Audit -->
+      <div class="card stats-card">
+        <h3>By Brand</h3>
+        <p class="stats-card-sub">
+          ${topBrands.length ? `${topBrands.length} ${topBrands.length === 1 ? "brand" : "brands"} tagged${unbrandedCount ? ` · ${unbrandedCount} unbranded` : ""}. Click a brand to filter your closet.` : "No brands tagged yet — add a Brand when scanning or editing pieces."}
+        </p>
+        ${
+          topBrands.length
+            ? `<div class="stat-bar-list">
+                ${topBrands
+                  .map(([brand, cnt]) => {
+                    const wPct = Math.min(100, Math.round((cnt / total) * 100));
+                    return `
+                      <div class="stat-bar-row clickable" data-stat-jump-brand="${esc(brand)}" title="View ${esc(brand)} pieces in Wardrobe">
+                        <div class="stat-bar-top">
+                          <span class="stat-bar-label"><strong>${esc(brand)}</strong></span>
+                          <span class="stat-bar-count">${cnt} ${cnt === 1 ? "piece" : "pieces"}</span>
+                        </div>
+                        <div class="stat-bar-track">
+                          <div class="stat-bar-fill" style="width:${wPct}%"></div>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+            : ""
+        }
       </div>
 
       <!-- Stylist Closet Audit -->
@@ -4037,10 +4112,13 @@ function bindEvents() {
   $("#reset-filters-btn").addEventListener("click", () => {
     state.catFilter = "all";
     state.subcatFilter = "all";
+    state.brandFilter = "all";
     state.seasonFilter = "all";
     state.weatherFilter = "all";
     state.sortBy = "newest";
     $("#wardrobe-subcat").value = "all";
+    if ($("#wardrobe-brand")) $("#wardrobe-brand").value = "all";
+    if ($("#wardrobe-brand-bar")) $("#wardrobe-brand-bar").value = "all";
     $("#wardrobe-season").value = "all";
     $("#wardrobe-weather").value = "all";
     $("#wardrobe-sort").value = "newest";
@@ -4051,6 +4129,16 @@ function bindEvents() {
 
   $("#wardrobe-subcat").addEventListener("change", (e) => {
     state.subcatFilter = e.target.value;
+    renderWardrobe();
+  });
+  $("#wardrobe-brand")?.addEventListener("change", (e) => {
+    state.brandFilter = e.target.value;
+    if ($("#wardrobe-brand-bar")) $("#wardrobe-brand-bar").value = state.brandFilter;
+    renderWardrobe();
+  });
+  $("#wardrobe-brand-bar")?.addEventListener("change", (e) => {
+    state.brandFilter = e.target.value;
+    if ($("#wardrobe-brand")) $("#wardrobe-brand").value = state.brandFilter;
     renderWardrobe();
   });
   $("#wardrobe-season").addEventListener("change", (e) => {
@@ -4102,6 +4190,15 @@ function bindEvents() {
     if (subPill) {
       state.catFilter = "all";
       state.subcatFilter = subPill.dataset.statJumpSubcat;
+      $$("#category-chips .chip").forEach((c) => c.classList.toggle("active", c.dataset.cat === "all"));
+      renderWardrobe();
+      switchView("wardrobe");
+      return;
+    }
+    const brandRow = e.target.closest("[data-stat-jump-brand]");
+    if (brandRow) {
+      state.catFilter = "all";
+      state.brandFilter = brandRow.dataset.statJumpBrand;
       $$("#category-chips .chip").forEach((c) => c.classList.toggle("active", c.dataset.cat === "all"));
       renderWardrobe();
       switchView("wardrobe");
@@ -4249,6 +4346,7 @@ function bindEvents() {
               {
                 ...item,
                 name: a.name || item.name,
+                brand: a.brand || item.brand || "",
                 category: a.category || item.category,
                 subcategory: a.subcategory || item.subcategory,
                 colors: newColors,
@@ -4433,6 +4531,7 @@ function bindEvents() {
     const updated = {
       ...existing,
       name: $("#edit-name").value.trim(),
+      brand: $("#edit-brand").value.trim(),
       category: cat,
       subcategory: subcat,
       colors,
@@ -4479,6 +4578,7 @@ function bindEvents() {
       });
       const a = res.analysis;
       $("#edit-name").value = a.name;
+      $("#edit-brand").value = a.brand || $("#edit-brand").value;
       $("#edit-category").value = a.category;
       populateSubcategorySelect($("#edit-subcategory"), a.category, a.subcategory);
       state.editColors = normalizeItemColors(a);

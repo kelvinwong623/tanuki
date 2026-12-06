@@ -259,6 +259,7 @@ function normalizeGarmentFields(raw, fallbackHex = "#3F3F46") {
 
   return {
     name: String(raw.name || `${primaryColor} ${subcat}`).trim().slice(0, 80),
+    brand: String(raw.brand || "").trim().slice(0, 50),
     category: cat,
     subcategory: subcat,
     colors,
@@ -467,6 +468,7 @@ export async function analyzeGarment({
       '  "quality_ok": true or false,\n' +
       '  "quality_reason": "if quality_ok is false, explain why in 1 short sentence; otherwise empty string",\n' +
       '  "name": "concise 2-6 word item title; include brand/model if a logo or signature silhouette is clearly recognizable (e.g. Nike Air Force 1 Low, Navy Merino Crewneck Sweater)",\n' +
+      '  "brand": "brand name if a logo, label, or signature model is clearly recognizable (e.g. Nike, Adidas, Levi\'s, Uniqlo), else empty string",\n' +
       '  "category": "one of: tops, bottoms, outerwear, dresses, shoes, accessories",\n' +
       '  "subcategory": "prefer choosing an exact match from Existing Subcategories below when accurate, or create a concise 1-3 word Title-Case subcategory",\n' +
       '  "colors": ["#RRGGBB main color first", "#RRGGBB optional 2nd color", "#RRGGBB optional 3rd+ colors if multi-colored"],\n' +
