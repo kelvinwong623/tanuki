@@ -529,6 +529,56 @@ def _local_smart_scan(
     return normalized
 
 
+def _build_garment_scan_prompt(
+    has_back: bool = False,
+    clean_user_cat: str = "",
+    hint: str = "",
+    existing_subcategories: Optional[Dict[str, List[str]]] = None,
+) -> str:
+    """Build a token-compact Gemini Vision prompt for garment analysis."""
+    target_cats = (clean_user_cat,) if clean_user_cat else CATEGORIES
+    subcats_parts: List[str] = []
+    for c in target_cats:
+        base = list(DEFAULT_SUBCATEGORIES.get(c, []))
+        extra = (existing_subcategories or {}).get(c, []) if isinstance(existing_subcategories, dict) else []
+        for item_sc in extra:
+            if isinstance(item_sc, str) and item_sc.strip() and item_sc.strip() not in base:
+                base.append(item_sc.strip())
+        subcats_parts.append(f"{c}:{','.join(base)}")
+    subcats_line = "|".join(subcats_parts)
+    cat_spec = f'"{clean_user_cat}"' if clean_user_cat else '"tops|bottoms|outerwear|dresses|shoes|accessories"'
+
+    return (
+        ("2 photos of SAME item (1=Front,2=Back); inspect both. " if has_back else "Analyze item photo. ")
+        + "Reject unclear/non-wearable photos (quality_ok=false). Return ONLY JSON:\n"
+        "{"
+        '"quality_ok":bool,'
+        '"quality_reason":"reason if false else \\"\\"",'
+        '"name":"2-6 word title; include brand/model if logo/signature silhouette clear",'
+        '"brand":"brand if logo/label/signature model clear else \\"\\"",'
+        f'"category":{cat_spec},'
+        '"subcategory":"prefer exact Subcategories match else 1-3 word Title-Case",'
+        '"colors":["#RRGGBB main","#RRGGBB optional 2nd/3rd"],'
+        '"pattern":"Solid|Striped|Plaid|Floral|Textured Knit|Colorblock|Graphic|etc",'
+        '"fabric":"e.g. Cotton,Denim,Wool,Linen,Leather,Nylon",'
+        '"fit":"Slim|Regular|Relaxed|Oversized|Tailored|Boxy|Straight|Wide; \\"\\" for shoes/accessories",'
+        '"formality":1-5 (1=lounge,3=smart-casual,5=formal),'
+        '"seasons":["subset:spring,summer,fall,winter"],'
+        '"temp_min_f":min F int,'
+        '"temp_max_f":max F int,'
+        '"weather_tags":["subset:waterproof,water-resistant,windproof,insulated,breathable"],'
+        '"style_tags":["3-5 tags e.g. minimal,tailored,casual,90s,utility,preppy"],'
+        '"notes":"1 short styling tip",'
+        '"clarification_question":"optional short question if uncertain else \\"\\"",'
+        '"clarification_field":"category|fabric|fit|pattern|\\"\\"",'
+        '"clarification_options":["2-4 options if question else []"]'
+        "}\n"
+        f"Subcategories:{subcats_line}\n"
+        + (f"User category:{clean_user_cat}\n" if clean_user_cat else "")
+        + (f"Hint:{hint}\n" if hint else "")
+    )
+
+
 def analyze_garment(
     image_b64: Optional[str],
     mime_type: str = "image/jpeg",
@@ -575,49 +625,11 @@ def analyze_garment(
     clean_user_cat = user_category.strip().lower() if user_category and user_category.strip().lower() in CATEGORIES else ""
     api_key = (gemini_api_key or "").strip()
     if api_key and image_b64:
-        merged_subcats: Dict[str, List[str]] = {}
-        for c in CATEGORIES:
-            base = list(DEFAULT_SUBCATEGORIES.get(c, []))
-            extra = (existing_subcategories or {}).get(c, []) if isinstance(existing_subcategories, dict) else []
-            for item_sc in extra:
-                if isinstance(item_sc, str) and item_sc.strip() and item_sc.strip() not in base:
-                    base.append(item_sc.strip())
-            merged_subcats[c] = base
-
-        prompt = (
-            "You are an expert fashion archivist and wardrobe stylist. "
-            + (
-                "Two photos of the SAME clothing piece are provided (Photo 1 = Front, Photo 2 = Back). Inspect both front and back details.\n"
-                if back_image_b64
-                else "Analyze the clothing item in this photo.\n"
-            )
-            + "First evaluate if the photo(s) are clear enough and actually show a wearable clothing item/shoe/accessory. "
-            "Return ONLY a JSON object with these exact keys:\n"
-            "{\n"
-            '  "quality_ok": true or false,\n'
-            '  "quality_reason": "if quality_ok is false, explain why in 1 short sentence; otherwise empty string",\n'
-            '  "name": "concise 2-6 word item title; include brand/model if a logo or signature silhouette is clearly recognizable (e.g. Nike Air Force 1 Low, Navy Merino Crewneck Sweater)",\n'
-            '  "brand": "brand name if a logo, label, or signature model is clearly recognizable (e.g. Nike, Adidas, Levi\'s, Uniqlo), else empty string",\n'
-            '  "category": "one of: tops, bottoms, outerwear, dresses, shoes, accessories",\n'
-            '  "subcategory": "prefer choosing an exact match from Existing Subcategories below when accurate, or create a concise 1-3 word Title-Case subcategory",\n'
-            '  "colors": ["#RRGGBB main color first", "#RRGGBB optional 2nd color"],\n'
-            '  "pattern": "Solid, Striped, Plaid, Floral, Textured Knit, Colorblock, Graphic, etc.",\n'
-            '  "fabric": "likely material e.g. Cotton, Denim, Wool, Linen, Leather, Technical Nylon",\n'
-            '  "fit": "for tops/bottoms/outerwear/dresses: one of Slim, Regular, Relaxed, Oversized, Tailored, Boxy, Straight, Wide; empty string for shoes/accessories",\n'
-            '  "formality": 1 to 5 integer,\n'
-            '  "seasons": ["subset of spring, summer, fall, winter"],\n'
-            '  "temp_min_f": integer,\n'
-            '  "temp_max_f": integer,\n'
-            '  "weather_tags": ["subset of waterproof, water-resistant, windproof, insulated, breathable"],\n'
-            '  "style_tags": ["3 to 5 style keywords"],\n'
-            '  "notes": "one short styling tip",\n'
-            '  "clarification_question": "optional short question if uncertain, else empty string",\n'
-            '  "clarification_field": "category | fabric | fit | pattern | empty",\n'
-            '  "clarification_options": ["2 to 4 short choices"]\n'
-            "}\n"
-            f"Existing Subcategories by category: {json.dumps(merged_subcats)}\n"
-            + (f"User pre-selected category: {clean_user_cat}\n" if clean_user_cat else "")
-            + (f"User hint/label: {hint}\n" if hint else "")
+        prompt = _build_garment_scan_prompt(
+            has_back=bool(back_image_b64),
+            clean_user_cat=clean_user_cat,
+            hint=hint,
+            existing_subcategories=existing_subcategories,
         )
         parts: List[Dict[str, Any]] = [
             {"text": prompt},
@@ -628,7 +640,7 @@ def analyze_garment(
         payload_bytes = json.dumps(
             {
                 "contents": [{"parts": parts}],
-                "generationConfig": {"temperature": 0.25, "responseMimeType": "application/json"},
+                "generationConfig": {"temperature": 0.25, "responseMimeType": "application/json", "maxOutputTokens": 450},
             }
         ).encode("utf-8")
         for model in GEMINI_TEXT_VISION_MODELS:

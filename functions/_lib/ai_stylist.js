@@ -397,6 +397,56 @@ function localSmartScan({
   return normalized;
 }
 
+function buildGarmentScanPrompt({
+  hasBack = false,
+  cleanUserCat = "",
+  hint = "",
+  existingSubcategories = null,
+} = {}) {
+  const targetCats = cleanUserCat ? [cleanUserCat] : CATEGORIES;
+  const subcatsParts = [];
+  for (const c of targetCats) {
+    const base = [...(DEFAULT_SUBCATEGORIES[c] || [])];
+    const extra = existingSubcategories && Array.isArray(existingSubcategories[c]) ? existingSubcategories[c] : [];
+    for (const sc of extra) {
+      if (typeof sc === "string" && sc.trim() && !base.includes(sc.trim())) base.push(sc.trim());
+    }
+    subcatsParts.push(`${c}:${base.join(",")}`);
+  }
+  const subcatsLine = subcatsParts.join("|");
+  const catSpec = cleanUserCat ? `"${cleanUserCat}"` : '"tops|bottoms|outerwear|dresses|shoes|accessories"';
+
+  return (
+    (hasBack ? "2 photos of SAME item (1=Front,2=Back); inspect both. " : "Analyze item photo. ") +
+    "Reject unclear/non-wearable photos (quality_ok=false). Return ONLY JSON:\n" +
+    "{" +
+    '"quality_ok":bool,' +
+    '"quality_reason":"reason if false else \\"\\"",' +
+    '"name":"2-6 word title; include brand/model if logo/signature silhouette clear",' +
+    '"brand":"brand if logo/label/signature model clear else \\"\\"",' +
+    `"category":${catSpec},` +
+    '"subcategory":"prefer exact Subcategories match else 1-3 word Title-Case",' +
+    '"colors":["#RRGGBB main","#RRGGBB optional 2nd/3rd"],' +
+    '"pattern":"Solid|Striped|Plaid|Floral|Textured Knit|Colorblock|Graphic|etc",' +
+    '"fabric":"e.g. Cotton,Denim,Wool,Linen,Leather,Nylon",' +
+    '"fit":"Slim|Regular|Relaxed|Oversized|Tailored|Boxy|Straight|Wide; \\"\\" for shoes/accessories",' +
+    '"formality":1-5 (1=lounge,3=smart-casual,5=formal),' +
+    '"seasons":["subset:spring,summer,fall,winter"],' +
+    '"temp_min_f":min F int,' +
+    '"temp_max_f":max F int,' +
+    '"weather_tags":["subset:waterproof,water-resistant,windproof,insulated,breathable"],' +
+    '"style_tags":["3-5 tags e.g. minimal,tailored,casual,90s,utility,preppy"],' +
+    '"notes":"1 short styling tip",' +
+    '"clarification_question":"optional short question if uncertain else \\"\\"",' +
+    '"clarification_field":"category|fabric|fit|pattern|\\"\\"",' +
+    '"clarification_options":["2-4 options if question else []"]' +
+    "}\n" +
+    `Subcategories:${subcatsLine}\n` +
+    (cleanUserCat ? `User category:${cleanUserCat}\n` : "") +
+    (hint ? `Hint:${hint}\n` : "")
+  );
+}
+
 export async function analyzeGarment({
   imageB64 = null,
   mimeType = "image/jpeg",
@@ -441,54 +491,17 @@ export async function analyzeGarment({
     }
   }
 
-  const cleanUserCat = CATEGORIES.includes(String(userCategory || "").toLowerCase())
-    ? String(userCategory).toLowerCase()
-    : "";
+  const trimmedUserCat = String(userCategory || "").trim().toLowerCase();
+  const cleanUserCat = CATEGORIES.includes(trimmedUserCat) ? trimmedUserCat : "";
 
   const apiKey = String(geminiApiKey || "").trim();
   if (apiKey && imageB64) {
-    const mergedSubcats = {};
-    for (const c of CATEGORIES) {
-      const base = [...(DEFAULT_SUBCATEGORIES[c] || [])];
-      const extra = existingSubcategories && Array.isArray(existingSubcategories[c]) ? existingSubcategories[c] : [];
-      for (const sc of extra) {
-        if (typeof sc === "string" && sc.trim() && !base.includes(sc.trim())) base.push(sc.trim());
-      }
-      mergedSubcats[c] = base;
-    }
-
-    const prompt =
-      "You are an expert fashion archivist and wardrobe stylist. " +
-      (backImageB64
-        ? "Two photos of the SAME clothing piece are provided (Photo 1 = Front, Photo 2 = Back). Inspect both front and back details (e.g. back graphics, vents, pockets, or closures).\n"
-        : "Analyze the clothing item in this photo.\n") +
-      "First evaluate if the photo(s) are clear enough and actually show a wearable clothing item/shoe/accessory. " +
-      "Return ONLY a JSON object with these exact keys:\n" +
-      '{\n' +
-      '  "quality_ok": true or false,\n' +
-      '  "quality_reason": "if quality_ok is false, explain why in 1 short sentence; otherwise empty string",\n' +
-      '  "name": "concise 2-6 word item title; include brand/model if a logo or signature silhouette is clearly recognizable (e.g. Nike Air Force 1 Low, Navy Merino Crewneck Sweater)",\n' +
-      '  "brand": "brand name if a logo, label, or signature model is clearly recognizable (e.g. Nike, Adidas, Levi\'s, Uniqlo), else empty string",\n' +
-      '  "category": "one of: tops, bottoms, outerwear, dresses, shoes, accessories",\n' +
-      '  "subcategory": "prefer choosing an exact match from Existing Subcategories below when accurate, or create a concise 1-3 word Title-Case subcategory",\n' +
-      '  "colors": ["#RRGGBB main color first", "#RRGGBB optional 2nd color", "#RRGGBB optional 3rd+ colors if multi-colored"],\n' +
-      '  "pattern": "Solid, Striped, Plaid, Floral, Textured Knit, Colorblock, Graphic, etc.",\n' +
-      '  "fabric": "likely material e.g. Cotton, Denim, Wool, Linen, Leather, Technical Nylon",\n' +
-      '  "fit": "for tops/bottoms/outerwear/dresses: one of Slim, Regular, Relaxed, Oversized, Tailored, Boxy, Straight, Wide; empty string for shoes/accessories",\n' +
-      '  "formality": 1 to 5 integer (1=athletic/lounge, 2=casual, 3=smart-casual, 4=business/dressy, 5=formal),\n' +
-      '  "seasons": ["subset of spring, summer, fall, winter"],\n' +
-      '  "temp_min_f": integer minimum comfortable Fahrenheit temperature,\n' +
-      '  "temp_max_f": integer maximum comfortable Fahrenheit temperature,\n' +
-      '  "weather_tags": ["subset of waterproof, water-resistant, windproof, insulated, breathable"],\n' +
-      '  "style_tags": ["3 to 5 style keywords e.g. minimal, quiet-luxury, 90s, tailored, utility, preppy"],\n' +
-      '  "notes": "one short styling tip for wearing this piece",\n' +
-      '  "clarification_question": "optional short question if uncertain about fabric/fit/category/seasons, else empty string",\n' +
-      '  "clarification_field": "category | fabric | fit | pattern | empty",\n' +
-      '  "clarification_options": ["2 to 4 short choices if clarification_question is non-empty"]\n' +
-      '}\n' +
-      `Existing Subcategories by category: ${JSON.stringify(mergedSubcats)}\n` +
-      (cleanUserCat ? `User pre-selected category: ${cleanUserCat}\n` : "") +
-      (hint ? `User hint/label: ${hint}\n` : "");
+    const prompt = buildGarmentScanPrompt({
+      hasBack: Boolean(backImageB64),
+      cleanUserCat,
+      hint,
+      existingSubcategories,
+    });
 
     const parts = [{ text: prompt }, { inline_data: { mime_type: mimeType || "image/jpeg", data: imageB64 } }];
     if (backImageB64) {
@@ -497,7 +510,7 @@ export async function analyzeGarment({
     let aiWarning = null;
     const reqBody = JSON.stringify({
       contents: [{ parts }],
-      generationConfig: { temperature: 0.25, responseMimeType: "application/json" },
+      generationConfig: { temperature: 0.25, responseMimeType: "application/json", maxOutputTokens: 450 },
     });
     for (const model of GEMINI_TEXT_VISION_MODELS) {
       try {
