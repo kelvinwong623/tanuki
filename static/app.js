@@ -1543,7 +1543,7 @@ function syncUserUI() {
   if (quotaDisclaimer) {
     quotaDisclaimer.classList.toggle("hidden", !hasGemini);
     quotaDisclaimer.innerHTML = hasGemini
-      ? "<strong>Gemini Quota Disclaimer:</strong> Each 1-photo scan uses ~550–650 tokens (~850–950 for Front + Back). Typical Google AI Studio free-tier keys allow ~15 scans/minute and ~500–1,000 scans/day (limits vary by project). If quota runs out mid-batch, completed AI scans are kept and remaining items automatically switch to Local Smart Scan."
+      ? "<strong>Gemini Quota Disclaimer:</strong> Each 1-photo scan uses ~755–910 tokens (~1,020–1,175 for Front + Back). Typical Google AI Studio free-tier keys allow ~15 scans/minute and ~500–1,000 scans/day before hitting quota (exact limits vary by project). Selecting a category first cuts prompt tokens further; if quota runs out mid-batch, completed AI scans are kept and the rest automatically fall back to Local Smart Scan."
       : "";
   }
 
