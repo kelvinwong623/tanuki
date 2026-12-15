@@ -299,9 +299,10 @@ function localSmartScan({
     [["blazer", "suit jacket", "sport coat"], "outerwear", "Blazer", "Wool", 4, ["spring", "fall", "winter"], 45, 72, [], ["tailored", "smart", "minimal"]],
     [["bomber"], "outerwear", "Bomber Jacket", "Nylon / Twill", 2, ["spring", "fall"], 45, 68, ["windproof"], ["casual", "street", "layered"]],
     [["denim jacket"], "outerwear", "Denim Jacket", "Denim", 2, ["spring", "fall"], 48, 72, [], ["90s", "casual", "denim"]],
-    [["leather"], "outerwear", "Leather Jacket", "Leather", 3, ["spring", "fall", "winter"], 40, 66, ["windproof"], ["classic", "street", "elevated"]],
+    [["leather jacket", "moto jacket", "biker jacket"], "outerwear", "Leather Jacket", "Leather", 3, ["spring", "fall", "winter"], 40, 66, ["windproof"], ["classic", "street", "elevated"]],
     [["rain", "shell", "windbreaker", "anorak"], "outerwear", "Rain Shell", "Technical Shell", 2, ["spring", "fall"], 42, 70, ["waterproof", "windproof"], ["utility", "gorpcore"]],
     [["jacket"], "outerwear", "Field / Utility Jacket", "Cotton Twill", 2, ["spring", "fall"], 42, 68, ["windproof"], ["casual", "layered", "utility"]],
+    [["oxford shoe", "dress shoe"], "shoes", "Dress Shoes / Oxfords", "Leather", 4, ["spring", "summer", "fall"], 42, 85, [], ["tailored", "smart", "quiet-luxury"]],
     [["hoodie", "sweatshirt"], "tops", "Hoodie / Sweatshirt", "Cotton Fleece", 1, ["fall", "winter", "spring"], 38, 68, ["insulated"], ["casual", "athleisure", "relaxed"]],
     [["cardigan"], "tops", "Cardigan", "Knit Wool / Cotton", 3, ["fall", "winter", "spring"], 42, 70, ["insulated"], ["layered", "preppy", "cozy"]],
     [["turtleneck"], "tops", "Turtleneck", "Merino Knit", 3, ["fall", "winter"], 25, 60, ["insulated"], ["quiet-luxury", "minimal", "tailored"]],
@@ -329,6 +330,7 @@ function localSmartScan({
     [["heel", "pump"], "shoes", "Heels / Pumps", "Leather", 4, ["spring", "summer", "fall"], 50, 88, [], ["elevated", "date", "formal"]],
     [["flat", "mule"], "shoes", "Flats / Mules", "Leather", 3, ["spring", "summer", "fall"], 52, 88, [], ["minimal", "chic"]],
     [["sandal", "slide", "flip"], "shoes", "Sandals / Slides", "Leather / Rubber", 1, ["summer"], 72, 105, ["breathable"], ["summer", "casual"]],
+    [["shoe"], "shoes", "Low-Top Sneakers", "Leather", 2, ["spring", "summer", "fall", "winter"], 30, 95, [], ["casual", "minimal", "everyday"]],
     [["scarf"], "accessories", "Scarf", "Wool / Silk", 3, ["fall", "winter", "spring"], 15, 65, ["insulated"], ["layered", "classic"]],
     [["beanie"], "accessories", "Beanie", "Knit Wool", 1, ["winter", "fall"], 10, 50, ["insulated"], ["casual", "winter"]],
     [["hat", "cap"], "accessories", "Hat / Cap", "Cotton Twill", 1, ["spring", "summer", "fall"], 45, 98, [], ["casual", "sporty"]],
@@ -336,6 +338,8 @@ function localSmartScan({
     [["watch", "ring", "necklace", "jewelry"], "accessories", "Watch / Jewelry", "Metal / Leather", 3, ["spring", "summer", "fall", "winter"], 10, 100, [], ["minimal", "elevated"]],
     [["sunglass"], "accessories", "Sunglasses", "Acetate", 2, ["spring", "summer", "fall"], 40, 105, [], ["summer", "classic"]],
     [["bag", "tote", "crossbody", "backpack"], "accessories", "Tote Bag", "Leather / Canvas", 2, ["spring", "summer", "fall", "winter"], 15, 100, [], ["everyday", "minimal"]],
+    // Material-only fallback kept after specific garment/shoe/accessory nouns
+    [["leather"], "outerwear", "Leather Jacket", "Leather", 3, ["spring", "fall", "winter"], 40, 66, ["windproof"], ["classic", "street", "elevated"]],
   ];
 
   const matched = rules.find(([kws]) => kws.some((kw) => text.includes(kw)));
@@ -495,6 +499,7 @@ export async function analyzeGarment({
   const cleanUserCat = CATEGORIES.includes(trimmedUserCat) ? trimmedUserCat : "";
 
   const apiKey = String(geminiApiKey || "").trim();
+  let aiWarning = null;
   if (apiKey && imageB64) {
     const prompt = buildGarmentScanPrompt({
       hasBack: Boolean(backImageB64),
@@ -507,7 +512,6 @@ export async function analyzeGarment({
     if (backImageB64) {
       parts.push({ inline_data: { mime_type: backMimeType || "image/jpeg", data: backImageB64 } });
     }
-    let aiWarning = null;
     const reqBody = JSON.stringify({
       contents: [{ parts }],
       generationConfig: { temperature: 0.25, responseMimeType: "application/json", maxOutputTokens: 450 },
@@ -563,15 +567,6 @@ export async function analyzeGarment({
         aiWarning = `Could not reach Google Gemini (${err?.message || "network error"}). Used Local Smart Scan instead.`;
       }
     }
-    const localRes = localSmartScan({
-      filename,
-      hint: cleanUserCat ? `${hint} ${cleanUserCat}`.trim() : hint,
-      dominantHex,
-      secondaryHex,
-      extractedHexes,
-    });
-    if (aiWarning) localRes.ai_warning = aiWarning;
-    return localRes;
   }
 
   const localRes = localSmartScan({
@@ -581,10 +576,17 @@ export async function analyzeGarment({
     secondaryHex,
     extractedHexes,
   });
+  if (aiWarning) localRes.ai_warning = aiWarning;
   if (cleanUserCat) {
-    localRes.category = cleanUserCat;
-    localRes.subcategory = DEFAULT_SUBCATEGORIES[cleanUserCat]?.[0] || localRes.subcategory;
-    localRes.name = `${localRes.primary_color} ${localRes.subcategory}`;
+    if (localRes.category !== cleanUserCat) {
+      localRes.category = cleanUserCat;
+      localRes.subcategory = DEFAULT_SUBCATEGORIES[cleanUserCat]?.[0] || localRes.subcategory;
+      localRes.name = `${localRes.primary_color} ${localRes.subcategory}`;
+    }
+    if (["shoes", "accessories"].includes(cleanUserCat)) {
+      localRes.fit = "";
+      if (localRes.fabric === "Cotton") localRes.fabric = "Leather";
+    }
   } else {
     const combinedText = `${filename} ${hint}`.toLowerCase();
     const hasKeyword = ["shirt", "tee", "sweater", "hoodie", "jean", "pant", "trouser", "short", "skirt", "coat", "jacket", "blazer", "dress", "shoe", "sneaker", "boot", "loafer", "bag", "hat", "scarf"].some((k) => combinedText.includes(k));
