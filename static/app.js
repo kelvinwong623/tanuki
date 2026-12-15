@@ -658,10 +658,30 @@ function processImageFile(file) {
         if (!extractedHexes.length) extractedHexes.push("#3F3F46");
 
         const dataUrl = canvas.toDataURL("image/jpeg", 0.80);
+        const scanMaxDim = 384;
+        let sw = w;
+        let sh = h;
+        if (sw > scanMaxDim || sh > scanMaxDim) {
+          const scanScale = scanMaxDim / Math.max(sw, sh);
+          sw = Math.max(1, Math.round(sw * scanScale));
+          sh = Math.max(1, Math.round(sh * scanScale));
+        }
+        let scanDataUrl;
+        if (sw === w && sh === h) {
+          scanDataUrl = canvas.toDataURL("image/jpeg", 0.78);
+        } else {
+          const scanCanvas = document.createElement("canvas");
+          scanCanvas.width = sw;
+          scanCanvas.height = sh;
+          const sctx = scanCanvas.getContext("2d");
+          sctx.drawImage(canvas, 0, 0, sw, sh);
+          scanDataUrl = scanCanvas.toDataURL("image/jpeg", 0.78);
+        }
         const fingerprint = computeCanvasFingerprint(mini);
         imageFingerprintCache.set(dataUrl, fingerprint);
         resolve({
           dataUrl,
+          scanDataUrl,
           fingerprint,
           dominantHex: extractedHexes[0],
           secondaryHex: extractedHexes[1] || "",
@@ -678,6 +698,47 @@ function processImageFile(file) {
       img.src = reader.result;
     };
     reader.readAsDataURL(file);
+  });
+}
+
+function shrinkDataUrlForScan(dataUrl, maxDim = 384, quality = 0.78) {
+  if (
+    !dataUrl ||
+    typeof dataUrl !== "string" ||
+    !dataUrl.startsWith("data:image/") ||
+    dataUrl.startsWith("data:image/svg")
+  ) {
+    return Promise.resolve(dataUrl || "");
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(dataUrl);
+    img.onload = () => {
+      try {
+        const origW = img.naturalWidth || 0;
+        const origH = img.naturalHeight || 0;
+        if (!origW || !origH || (origW <= maxDim && origH <= maxDim)) {
+          resolve(dataUrl);
+          return;
+        }
+        const scale = maxDim / Math.max(origW, origH);
+        const w = Math.max(1, Math.round(origW * scale));
+        const h = Math.max(1, Math.round(origH * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.src = dataUrl;
   });
 }
 
@@ -1478,6 +1539,14 @@ function syncUserUI() {
     ? "<strong>Local Fallback Scan (Guest):</strong> Works right away on this device as a local fallback. Sign in with Google if you want to add a personal Gemini AI key."
     : "<strong>Local Fallback Scan Active:</strong> No Gemini API key is set, so Tanuki is using its built-in local color &amp; garment scanner as a fallback.";
 
+  const quotaDisclaimer = $("#ai-quota-disclaimer");
+  if (quotaDisclaimer) {
+    quotaDisclaimer.classList.toggle("hidden", !hasGemini);
+    quotaDisclaimer.innerHTML = hasGemini
+      ? "<strong>Gemini Quota Disclaimer:</strong> Each 1-photo scan uses ~550–650 tokens (~850–950 for Front + Back). Typical Google AI Studio free-tier keys allow ~15 scans/minute and ~500–1,000 scans/day (limits vary by project). If quota runs out mid-batch, completed AI scans are kept and remaining items automatically switch to Local Smart Scan."
+      : "";
+  }
+
   if ($("#upload-view-title")) {
     $("#upload-view-title").textContent = hasGemini ? "Add & AI Scan Pieces" : "Add & Local Scan Pieces";
   }
@@ -1667,13 +1736,83 @@ function updateFilterBadge() {
   badge.classList.toggle("hidden", count === 0);
 }
 
+function getDefaultSortDir(sortBy) {
+  return sortBy === "date" || sortBy === "worn" ? "desc" : "asc";
+}
+
+function getSortDirLabel(sortBy, sortDir) {
+  const isAsc = sortDir === "asc";
+  if (sortBy === "date") return isAsc ? "↑ Oldest" : "↓ Newest";
+  if (sortBy === "worn") return isAsc ? "↑ Least Worn" : "↓ Most Worn";
+  return isAsc ? "↑ A–Z" : "↓ Z–A";
+}
+
+function syncWardrobeSortUI() {
+  const sortVal = state.sortBy || "date";
+  if ($("#wardrobe-sort")) $("#wardrobe-sort").value = sortVal;
+  if ($("#wardrobe-sort-bar")) $("#wardrobe-sort-bar").value = sortVal;
+  const label = getSortDirLabel(sortVal, state.sortDir || "desc");
+  if ($("#wardrobe-sort-dir-btn")) $("#wardrobe-sort-dir-btn").textContent = label;
+  if ($("#wardrobe-sort-dir-modal-btn")) $("#wardrobe-sort-dir-modal-btn").textContent = label;
+}
+
+function syncWardrobeBulkBar() {
+  const bar = $("#wardrobe-bulk-bar");
+  const countEl = $("#wardrobe-bulk-count");
+  const delBtn = $("#wardrobe-bulk-delete-btn");
+  const rescanSelBtn = $("#wardrobe-bulk-rescan-btn");
+  const rescanAllBtn = $("#wardrobe-rescan-all-btn");
+  const modeBtn = $("#wardrobe-select-mode-btn");
+  const hasItems = state.wardrobe.length > 0;
+  if (!hasItems) {
+    state.wardrobeSelectMode = false;
+    state.selectedWardrobeIds = new Set();
+  }
+  const count = state.selectedWardrobeIds ? state.selectedWardrobeIds.size : 0;
+  if (rescanAllBtn) rescanAllBtn.disabled = !hasItems;
+  if (modeBtn) {
+    modeBtn.disabled = !hasItems;
+    modeBtn.textContent = state.wardrobeSelectMode ? "Done Selecting" : "Select Multiple";
+  }
+  if (bar) bar.classList.toggle("hidden", !state.wardrobeSelectMode);
+  if (countEl) countEl.textContent = `${count} selected`;
+  if (rescanSelBtn) {
+    const baseLabel = isGeminiAiActive() ? "↻ Rescan Selected with AI" : "↻ Rescan Selected (Local Fallback)";
+    rescanSelBtn.disabled = count === 0;
+    rescanSelBtn.textContent = count > 0 ? `${baseLabel} (${count})` : baseLabel;
+  }
+  if (delBtn) {
+    delBtn.disabled = count === 0;
+    delBtn.textContent = count > 0 ? `Delete Selected (${count})` : "Delete Selected";
+  }
+}
+
 function renderWardrobe() {
   refreshSubcatFilterDropdown();
   refreshBrandFilterDropdown();
   updateFilterBadge();
+  $$("#category-chips .chip").forEach((c) => {
+    const isActive = c.dataset.cat === state.catFilter;
+    c.classList.toggle("active", isActive);
+    c.setAttribute("aria-selected", String(isActive));
+  });
+
+  if (!state.wardrobeViewMode) {
+    state.wardrobeViewMode = localStorage.getItem("atelier_wardrobe_view_mode") || "grid";
+  }
+  const isListMode = state.wardrobeViewMode === "list";
   const grid = $("#wardrobe-grid");
   const empty = $("#wardrobe-empty");
   const summary = $("#wardrobe-summary");
+  grid.classList.toggle("is-list", isListMode);
+  $$("#wardrobe-view-toggle [data-wardrobe-view]").forEach((btn) => {
+    const active = btn.dataset.wardrobeView === state.wardrobeViewMode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+  syncWardrobeSortUI();
+  syncWardrobeBulkBar();
+
   const items = getFilteredWardrobe();
 
   $("#nav-wardrobe-count").textContent = state.wardrobe.length;
@@ -1720,50 +1859,13 @@ function renderWardrobe() {
     </span>
   `;
 
-  if (!state.wardrobeViewMode) {
-    state.wardrobeViewMode = localStorage.getItem("atelier_wardrobe_view_mode") || "grid";
-  }
-  const isListMode = state.wardrobeViewMode === "list";
-  grid.classList.toggle("is-list", isListMode);
-  $$("#wardrobe-view-toggle [data-wardrobe-view]").forEach((btn) => {
-    const active = btn.dataset.wardrobeView === state.wardrobeViewMode;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-pressed", String(active));
-  });
-  if ($("#wardrobe-sort-bar")) $("#wardrobe-sort-bar").value = state.sortBy || "newest";
-  if ($("#wardrobe-sort")) $("#wardrobe-sort").value = state.sortBy || "newest";
-
-  function syncWardrobeBulkBar() {
-    const bar = $("#wardrobe-bulk-bar");
-    const countEl = $("#wardrobe-bulk-count");
-    const delBtn = $("#wardrobe-bulk-delete-btn");
-    const rescanSelBtn = $("#wardrobe-bulk-rescan-btn");
-    const modeBtn = $("#wardrobe-select-mode-btn");
-    const count = state.selectedWardrobeIds ? state.selectedWardrobeIds.size : 0;
-    if (modeBtn) {
-      modeBtn.textContent = state.wardrobeSelectMode ? "Done Selecting" : "Select Multiple";
-    }
-    if (bar) bar.classList.toggle("hidden", !state.wardrobeSelectMode);
-    if (countEl) countEl.textContent = `${count} selected`;
-    if (rescanSelBtn) {
-      const baseLabel = isGeminiAiActive() ? "↻ Rescan Selected with AI" : "↻ Rescan Selected (Local Fallback)";
-      rescanSelBtn.disabled = count === 0;
-      rescanSelBtn.textContent = count > 0 ? `${baseLabel} (${count})` : baseLabel;
-    }
-    if (delBtn) {
-      delBtn.disabled = count === 0;
-      delBtn.textContent = count > 0 ? `Delete Selected (${count})` : "Delete Selected";
-    }
-  }
-  syncWardrobeBulkBar();
-
   grid.innerHTML = items
     .map((item) => {
       const isSelected = Boolean(state.wardrobeSelectMode && state.selectedWardrobeIds?.has(item.id));
       const hasBack = Boolean(item.back_image_data);
       const showBack = hasBack && Boolean(state.wardrobeBackViewIds?.has(item.id));
       return `
-      <article class="garment-card${state.wardrobeSelectMode ? " is-selectable" : ""}${isSelected ? " is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0">
+      <article class="garment-card${state.wardrobeSelectMode ? " is-selectable" : ""}${isSelected ? " is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0" aria-label="${esc(item.name)}${state.wardrobeSelectMode ? (isSelected ? " (selected)" : " (not selected)") : ""}">
         <div class="garment-media">
           ${state.wardrobeSelectMode ? `<span class="garment-select-check${isSelected ? " is-checked" : ""}" aria-hidden="true">${isSelected ? "✓" : ""}</span>` : ""}
           <img src="${esc(showBack ? item.back_image_data : item.image_data)}" alt="${esc(item.name)}${showBack ? " (Back)" : ""}" loading="lazy" />
@@ -1771,7 +1873,7 @@ function renderWardrobe() {
           ${renderColorBadgeHTML(item)}
           ${
             hasBack
-              ? `<button type="button" class="card-side-toggle${showBack ? " is-back" : ""}" data-toggle-side="${esc(item.id)}" aria-pressed="${showBack}" title="Switch between Front and Back photo">${showBack ? "Back ↻" : "Front ↻"}</button>`
+              ? `<button type="button" class="card-side-toggle${showBack ? " is-back" : ""}" data-toggle-side="${esc(item.id)}" aria-pressed="${showBack}" aria-label="Show ${showBack ? "front" : "back"} photo of ${esc(item.name)}" title="Switch between Front and Back photo">${showBack ? "Back ↻" : "Front ↻"}</button>`
               : ""
           }
         </div>
@@ -1825,10 +1927,16 @@ function syncEditModalPhotoUI(item) {
   if (backBtn) backBtn.textContent = hasBack ? "↻ Replace Back Photo" : "+ Add Back Photo";
   if (rmBackBtn) rmBackBtn.classList.toggle("hidden", !hasBack);
   if (!hasBack) state.editPhotoSide = "front";
-  $$("#edit-photo-tabs [data-edit-photo-side]").forEach((btn) =>
-    btn.classList.toggle("active", btn.dataset.editPhotoSide === state.editPhotoSide)
-  );
-  $("#edit-img").src = state.editPhotoSide === "back" && hasBack ? item.back_image_data : item.image_data;
+  $$("#edit-photo-tabs [data-edit-photo-side]").forEach((btn) => {
+    const active = btn.dataset.editPhotoSide === state.editPhotoSide;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+  const imgEl = $("#edit-img");
+  if (imgEl) {
+    imgEl.src = state.editPhotoSide === "back" && hasBack ? item.back_image_data : item.image_data;
+    imgEl.alt = `${item.name || "Garment"} (${state.editPhotoSide === "back" && hasBack ? "Back" : "Front"})`;
+  }
 }
 
 function syncEditCategoryMetadataFields(category) {
@@ -1896,6 +2004,13 @@ function openGeminiKeyModal() {
     toast("Sign in with Google to add a personal Gemini API key.", true);
     return;
   }
+  const hasGemini = isGeminiAiActive();
+  const titleEl = $("#gemini-key-modal-title");
+  if (titleEl) {
+    titleEl.textContent = hasGemini ? "Replace Gemini API Key" : "Add Gemini API Key";
+  }
+  const instr = $("#gemini-key-instructions");
+  if (instr) instr.open = !hasGemini;
   const input = $("#modal-gemini-key");
   const errEl = $("#modal-gemini-error");
   if (input) input.value = "";
@@ -2022,7 +2137,7 @@ function renderStagedItems() {
           <select data-staged-cat="${esc(item.stagedId)}">
             <option value="" ${!item.userCategory ? "selected" : ""}>${hasGemini ? "Auto (Let AI decide)" : "Auto (Local Fallback decides)"}</option>
             ${["tops", "bottoms", "outerwear", "dresses", "shoes", "accessories"]
-              .map((c) => `<option value="${c}" ${item.userCategory === c ? "selected" : ""}>${c}</option>`)
+              .map((c) => `<option value="${c}" ${item.userCategory === c ? "selected" : ""}>${c[0].toUpperCase() + c.slice(1)}</option>`)
               .join("")}
           </select>
         </label>
@@ -2030,12 +2145,12 @@ function renderStagedItems() {
           ${
             item.back
               ? `
-            <button type="button" class="btn btn-sm btn-secondary" data-staged-swap="${esc(item.stagedId)}">⇄ Swap F/B</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-staged-swap="${esc(item.stagedId)}" title="Swap Front and Back photos" aria-label="Swap Front and Back photos">⇄ Swap F/B</button>
             <button type="button" class="btn btn-sm btn-secondary" data-staged-unpair="${esc(item.stagedId)}">Unpair</button>
           `
               : `
-            <label class="checkbox-row" style="font-size:0.8rem;">
-              <input type="checkbox" data-staged-select="${esc(item.stagedId)}" ${isSelected ? "checked" : ""} ${canPair ? "" : "disabled"} />
+            <label class="checkbox-row" style="font-size:0.8rem;" title="${canPair ? "Select 2 pieces to pair as Front + Back" : "Only available for clothing items"}">
+              <input type="checkbox" data-staged-select="${esc(item.stagedId)}" aria-label="Select photo to pair as Front or Back" ${isSelected ? "checked" : ""} ${canPair ? "" : "disabled"} />
               <span>${canPair ? "Pair F/B" : "Single photo"}</span>
             </label>
           `
@@ -2092,8 +2207,8 @@ async function runStagedBatchScan() {
         const res = await api("/api/analyze", {
           method: "POST",
           body: JSON.stringify({
-            image_data: staged.front.dataUrl,
-            back_image_data: staged.back?.dataUrl || "",
+            image_data: staged.front.scanDataUrl || staged.front.dataUrl,
+            back_image_data: staged.back?.scanDataUrl || staged.back?.dataUrl || "",
             user_category: staged.userCategory || "",
             image_stats: staged.front.stats || null,
             filename: staged.front.filename,
@@ -2102,7 +2217,7 @@ async function runStagedBatchScan() {
             secondary_hex: staged.front.secondaryHex,
             extracted_hexes: staged.front.extractedHexes,
             existing_subcategories: subcatMap,
-            gemini_api_key: usedKeyThisItem ? state.settings.gemini_api_key || "" : "",
+            gemini_api_key: usedKeyThisItem ? getUserGeminiKey() : "",
           }),
         });
         const analysis = res.analysis || {};
@@ -2363,7 +2478,7 @@ function renderScanQueue() {
               <span>Category</span>
               <select data-q-field="category">
                 ${["tops", "bottoms", "outerwear", "dresses", "shoes", "accessories"]
-                  .map((c) => `<option value="${c}" ${q.category === c ? "selected" : ""}>${c}</option>`)
+                  .map((c) => `<option value="${c}" ${q.category === c ? "selected" : ""}>${c[0].toUpperCase() + c.slice(1)}</option>`)
                   .join("")}
               </select>
             </label>
@@ -2398,13 +2513,13 @@ function renderScanQueue() {
                   (c, cIdx) => `
                   <div class="color-picker-chip ${cIdx === 0 ? "is-main" : ""}" data-q-color-chip="${idx}:${cIdx}">
                     <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;" title="Click to change color">
-                      <input type="color" data-q-color-picker="${idx}:${cIdx}" value="${esc(c.hex)}" />
+                      <input type="color" data-q-color-picker="${idx}:${cIdx}" value="${esc(c.hex)}" aria-label="${cIdx === 0 ? "Main color picker" : `Additional color ${cIdx + 1} picker`}" />
                       ${cIdx === 0 ? `<span class="chip-role-tag">Main</span>` : ""}
                       <span class="chip-color-label">${esc(c.name)}</span>
                     </label>
                     ${
                       colors.length > 1
-                        ? `<button type="button" class="chip-remove-btn" data-q-remove-color="${idx}:${cIdx}" title="Remove color">✕</button>`
+                        ? `<button type="button" class="chip-remove-btn" data-q-remove-color="${idx}:${cIdx}" title="Remove color" aria-label="Remove color">✕</button>`
                         : ""
                     }
                   </div>
@@ -4108,25 +4223,6 @@ function bindEvents() {
     $("#filter-modal").classList.remove("hidden");
   });
 
-  function getDefaultSortDir(sortBy) {
-    return sortBy === "date" || sortBy === "worn" ? "desc" : "asc";
-  }
-
-  function getSortDirLabel(sortBy, sortDir) {
-    const isAsc = sortDir === "asc";
-    if (sortBy === "date") return isAsc ? "↑ Oldest" : "↓ Newest";
-    if (sortBy === "worn") return isAsc ? "↑ Least Worn" : "↓ Most Worn";
-    return isAsc ? "↑ A–Z" : "↓ Z–A";
-  }
-
-  function syncWardrobeSortUI() {
-    if ($("#wardrobe-sort")) $("#wardrobe-sort").value = state.sortBy;
-    if ($("#wardrobe-sort-bar")) $("#wardrobe-sort-bar").value = state.sortBy;
-    const label = getSortDirLabel(state.sortBy, state.sortDir);
-    if ($("#wardrobe-sort-dir-btn")) $("#wardrobe-sort-dir-btn").textContent = label;
-    if ($("#wardrobe-sort-dir-modal-btn")) $("#wardrobe-sort-dir-modal-btn").textContent = label;
-  }
-
   $("#reset-filters-btn").addEventListener("click", () => {
     state.catFilter = "all";
     state.subcatFilter = "all";
@@ -4278,6 +4374,15 @@ function bindEvents() {
     openItemModal(id);
   });
 
+  $("#wardrobe-grid").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.target.closest("button")) return;
+    const card = e.target.closest("[data-item-id]");
+    if (!card) return;
+    e.preventDefault();
+    card.click();
+  });
+
   $("#wardrobe-select-mode-btn")?.addEventListener("click", () => {
     state.wardrobeSelectMode = !state.wardrobeSelectMode;
     if (!state.wardrobeSelectMode) {
@@ -4300,6 +4405,10 @@ function bindEvents() {
   });
 
   async function rescanWardrobeItems(targetItems) {
+    if (!state.wardrobe.length) {
+      toast("Add at least one piece before rescanning.", true);
+      return;
+    }
     if (!targetItems.length) {
       toast("No pieces selected to rescan.", true);
       return;
@@ -4341,19 +4450,23 @@ function bindEvents() {
         try {
           const isRasterFront = (item.image_data || "").startsWith("data:image/") && !item.image_data.startsWith("data:image/svg");
           const isRasterBack = (item.back_image_data || "").startsWith("data:image/") && !item.back_image_data.startsWith("data:image/svg");
+          const [scanFront, scanBack] = await Promise.all([
+            isRasterFront ? shrinkDataUrlForScan(item.image_data) : Promise.resolve(""),
+            isRasterBack ? shrinkDataUrlForScan(item.back_image_data) : Promise.resolve(""),
+          ]);
           const colors = normalizeItemColors(item);
           const useKey = hadUserKey && !quotaHit;
           const res = await api("/api/analyze", {
             method: "POST",
             body: JSON.stringify({
-              image_data: isRasterFront ? item.image_data : "",
-              back_image_data: isRasterBack ? item.back_image_data : "",
+              image_data: scanFront,
+              back_image_data: scanBack,
               filename: item.name,
               hint: item.name,
               dominant_hex: colors[0]?.hex || item.primary_hex,
               extracted_hexes: colors.map((c) => c.hex),
               existing_subcategories: subcatMap,
-              gemini_api_key: useKey ? state.settings.gemini_api_key || "" : "",
+              gemini_api_key: useKey ? getUserGeminiKey() : "",
             }),
           });
           const a = res.analysis || {};
@@ -4415,7 +4528,7 @@ function bindEvents() {
       );
     } finally {
       prog?.classList.add("hidden");
-      if (rescanAllBtn) rescanAllBtn.disabled = false;
+      if (rescanAllBtn) rescanAllBtn.disabled = state.wardrobe.length === 0;
     }
   }
 
@@ -4457,6 +4570,13 @@ function bindEvents() {
   // Close modals
   $$("[data-close-modal]").forEach((el) => {
     el.addEventListener("click", () => closeModal(el.dataset.closeModal));
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const openModals = $$(".modal:not(.hidden)");
+    if (openModals.length) {
+      closeModal(openModals[openModals.length - 1].id);
+    }
   });
 
   // Edit modal: Category -> Subcategory sync & Custom Subcategory creation
@@ -4582,39 +4702,76 @@ function bindEvents() {
     const id = $("#edit-id").value;
     const item = state.wardrobe.find((i) => i.id === id);
     if (!item) return;
+    const rescanBtn = $("#rescan-item-btn");
+    if (rescanBtn) {
+      rescanBtn.disabled = true;
+      rescanBtn.textContent = "↻ Re-scanning...";
+    }
     try {
-      const isRaster = (item.image_data || "").startsWith("data:image/") && !item.image_data.startsWith("data:image/svg");
+      const isRasterFront = (item.image_data || "").startsWith("data:image/") && !item.image_data.startsWith("data:image/svg");
+      const isRasterBack = (item.back_image_data || "").startsWith("data:image/") && !item.back_image_data.startsWith("data:image/svg");
+      const [scanFront, scanBack] = await Promise.all([
+        isRasterFront ? shrinkDataUrlForScan(item.image_data) : Promise.resolve(""),
+        isRasterBack ? shrinkDataUrlForScan(item.back_image_data) : Promise.resolve(""),
+      ]);
       const res = await api("/api/analyze", {
         method: "POST",
         body: JSON.stringify({
-          image_data: isRaster ? item.image_data : "",
+          image_data: scanFront,
+          back_image_data: scanBack,
           filename: item.name,
           hint: $("#edit-name").value,
           dominant_hex: state.editColors[0]?.hex || item.primary_hex,
           extracted_hexes: state.editColors.map((c) => c.hex),
           existing_subcategories: getAllSubcategoriesMap(),
-          gemini_api_key: state.settings.gemini_api_key || "",
+          gemini_api_key: getUserGeminiKey(),
         }),
       });
-      const a = res.analysis;
-      $("#edit-name").value = a.name;
+      const a = res.analysis || {};
+      if (a.quality_ok === false) {
+        toast(a.quality_reason || "Photo could not be re-scanned automatically; keeping existing details.", true);
+        return;
+      }
+      if (a.name) $("#edit-name").value = a.name;
       $("#edit-brand").value = a.brand || $("#edit-brand").value;
-      $("#edit-category").value = a.category;
-      populateSubcategorySelect($("#edit-subcategory"), a.category, a.subcategory);
+      const nextCat = a.category || $("#edit-category").value;
+      $("#edit-category").value = nextCat;
+      populateSubcategorySelect($("#edit-subcategory"), nextCat, a.subcategory || $("#edit-subcategory").value);
       state.editColors = normalizeItemColors(a);
       renderEditColorsList();
-      $("#edit-pattern").value = a.pattern;
-      $("#edit-fabric").value = a.fabric || getDefaultMaterial(a.category);
+      if (a.pattern) $("#edit-pattern").value = a.pattern;
+      $("#edit-fabric").value = a.fabric || getDefaultMaterial(nextCat);
       $("#edit-fit").value = a.fit || "Regular";
-      syncEditCategoryMetadataFields(a.category);
-      $("#edit-formality").value = String(a.formality);
-      $("#edit-tmin").value = a.temp_min_f;
-      $("#edit-tmax").value = a.temp_max_f;
+      syncEditCategoryMetadataFields(nextCat);
+      if (Number.isFinite(Number(a.formality))) {
+        $("#edit-formality").value = String(Math.min(5, Math.max(1, Number(a.formality))));
+      }
+      if (Number.isFinite(Number(a.temp_min_f))) $("#edit-tmin").value = a.temp_min_f;
+      if (Number.isFinite(Number(a.temp_max_f))) $("#edit-tmax").value = a.temp_max_f;
+      if (Array.isArray(a.seasons) && a.seasons.length) {
+        $$("#edit-seasons input[type='checkbox']").forEach((cb) => {
+          cb.checked = a.seasons.includes(cb.value);
+        });
+      }
+      if (Array.isArray(a.weather_tags)) {
+        $$("#edit-weather-tags input[type='checkbox']").forEach((cb) => {
+          cb.checked = a.weather_tags.includes(cb.value);
+        });
+      }
       $("#edit-style-tags").value = (a.style_tags || []).join(", ");
       $("#edit-notes").value = a.notes || "";
-      toast(a.ai_source === "gemini" ? "AI re-scanned piece. Review and click Save Changes." : "Local Fallback re-scanned piece. Review and click Save Changes.");
+      if (a.ai_warning) {
+        toast(`${a.ai_warning} Used Local Fallback instead. Review and click Save Changes.`, true);
+      } else {
+        toast(a.ai_source === "gemini" ? "AI re-scanned piece. Review and click Save Changes." : "Local Fallback re-scanned piece. Review and click Save Changes.");
+      }
     } catch (err) {
       toast(err.message, true);
+    } finally {
+      if (rescanBtn) {
+        rescanBtn.disabled = false;
+        rescanBtn.textContent = isGeminiAiActive() ? "↻ Re-scan with AI" : "↻ Re-scan (Local Fallback)";
+      }
     }
   });
 
@@ -6449,6 +6606,15 @@ function bindEvents() {
     e.preventDefault();
     if (state.verifyingGeminiKey) return;
     const keyVal = $("#modal-gemini-key").value.trim();
+    const errEl = $("#modal-gemini-error");
+    if (!keyVal) {
+      if (errEl) {
+        errEl.textContent = "Please paste a valid Gemini API key.";
+        errEl.classList.remove("hidden");
+      }
+      $("#modal-gemini-key")?.focus();
+      return;
+    }
     const submitBtn = $("#gemini-modal-submit-btn");
     const cancelBtn = $("#gemini-modal-cancel-btn");
     const closeBtn = $("#gemini-modal-close-btn");
