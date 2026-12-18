@@ -126,6 +126,12 @@ function esc(str) {
     .replace(/'/g, "&#39;");
 }
 
+const WARDROBE_PLACEHOLDER_IMG =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 375"><rect width="300" height="375" fill="#f3f1ed"/><path d="M112 132l24-16c6 8 22 8 28 0l24 16 18 18-14 26-14-7v72h-56v-72l-14 7-14-26 18-18z" fill="#e5e0d8" stroke="#9ca3af" stroke-width="4" stroke-linejoin="round"/><text x="150" y="274" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#78716c">No photo</text></svg>'
+  );
+
 function uid() {
   return crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
@@ -1409,6 +1415,65 @@ async function verifyGeminiKeyBeforeSave(keyVal, errorEl, submitBtn, idleLabel) 
   }
 }
 
+let lastCheckedGeminiKey = "";
+
+function resetGeminiFeatureCheck() {
+  lastCheckedGeminiKey = "";
+  const box = $("#gemini-feature-check-results");
+  if (!box) return;
+  box.innerHTML = "";
+  box.classList.add("hidden");
+}
+
+function renderGeminiFeatureCheckRow(label, statusClass, statusText, detail = "") {
+  return `
+    <div class="gemini-feature-row">
+      <div class="gemini-feature-main">
+        <span class="gemini-feature-name">${esc(label)}</span>
+        ${detail ? `<small class="gemini-feature-detail">${esc(detail)}</small>` : ""}
+      </div>
+      <span class="gemini-feature-status ${esc(statusClass)}">${esc(statusText)}</span>
+    </div>
+  `;
+}
+
+function renderGeminiFeatureCheckResults(res) {
+  const box = $("#gemini-feature-check-results");
+  if (!box) return;
+  const tv = res?.text_vision || {};
+  const ig = res?.image_gen || {};
+  const tvOk = Boolean(tv.ok);
+  const igOk = Boolean(ig.ok);
+
+  const tvStatusClass = tvOk ? "is-pass" : "is-fail";
+  const tvStatusText = tvOk
+    ? (tv.model ? `✓ Working (${tv.model})` : "✓ Working")
+    : "Unavailable";
+  const tvDetail = tvOk ? "" : (tv.error || "Text and vision check failed.");
+
+  const igStatusClass = igOk ? "is-pass" : (ig.paid_tier_required ? "is-warn" : "is-fail");
+  const igStatusText = igOk
+    ? (ig.model ? `✓ Working (${ig.model})` : "✓ Working")
+    : (ig.paid_tier_required ? "Paid Tier Required" : "Unavailable");
+  const igDetail = igOk ? "" : (ig.error || "");
+
+  box.innerHTML = [
+    renderGeminiFeatureCheckRow(
+      "Photo Scan, Stylist, Trip Planner & Piece Suggester",
+      tvStatusClass,
+      tvStatusText,
+      tvDetail
+    ),
+    renderGeminiFeatureCheckRow(
+      "AI Look Images & Virtual Try-On",
+      igStatusClass,
+      igStatusText,
+      igDetail
+    ),
+  ].join("");
+  box.classList.remove("hidden");
+}
+
 function syncUserUI() {
   const s = state.settings;
   const isGuest = Boolean(state.access?.is_guest);
@@ -1519,6 +1584,9 @@ function syncUserUI() {
   const masked = s.gemini_api_key?.length >= 4 ? `••••${s.gemini_api_key.slice(-4)}` : "";
   $("#gemini-key-saved-card")?.classList.toggle("hidden", !hasGemini);
   $("#gemini-key-empty-card")?.classList.toggle("hidden", hasGemini);
+  if (!hasGemini || getUserGeminiKey() !== lastCheckedGeminiKey) {
+    resetGeminiFeatureCheck();
+  }
   if ($("#gemini-key-saved-meta")) {
     $("#gemini-key-saved-meta").textContent = hasGemini
       ? `Saved key (${masked}) in your ${state.storageMode === "gdrive" ? "Google Drive" : "browser"}.`
@@ -1864,11 +1932,13 @@ function renderWardrobe() {
       const isSelected = Boolean(state.wardrobeSelectMode && state.selectedWardrobeIds?.has(item.id));
       const hasBack = Boolean(item.back_image_data);
       const showBack = hasBack && Boolean(state.wardrobeBackViewIds?.has(item.id));
+      const rawImgSrc = String((showBack ? item.back_image_data : item.image_data) || "").trim();
+      const imgSrc = rawImgSrc || WARDROBE_PLACEHOLDER_IMG;
       return `
       <article class="garment-card${state.wardrobeSelectMode ? " is-selectable" : ""}${isSelected ? " is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0" aria-label="${esc(item.name)}${state.wardrobeSelectMode ? (isSelected ? " (selected)" : " (not selected)") : ""}">
         <div class="garment-media">
           ${state.wardrobeSelectMode ? `<span class="garment-select-check${isSelected ? " is-checked" : ""}" aria-hidden="true">${isSelected ? "✓" : ""}</span>` : ""}
-          <img src="${esc(showBack ? item.back_image_data : item.image_data)}" alt="${esc(item.name)}${showBack ? " (Back)" : ""}" loading="lazy" />
+          <img src="${esc(imgSrc)}" alt="${esc(item.name)}${showBack ? " (Back)" : ""}" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${WARDROBE_PLACEHOLDER_IMG}';}" />
           <span class="cat-tag">${esc(item.subcategory || item.category)}</span>
           ${renderColorBadgeHTML(item)}
           ${
@@ -3393,7 +3463,11 @@ function renderExploreCardHtml(ex, { isSavedSection = false } = {}) {
   const gender = state.settings.explore_model_gender === "male" ? "male" : "female";
   const tryOnImg = !isSavedSection ? state.tryOnImages?.[ex.id] : "";
   const isCustomDataImg = String(tryOnImg || ex.imageUrl || "").startsWith("data:");
-  const slug = String(ex.imageUrl || "").replace(/^\/explore\//, "").replace(/\.jpg$/, "");
+  const slug =
+    String(ex.imageUrl || "")
+      .replace(/^\/explore\/(?:female|male)\//, "")
+      .replace(/^\/explore\//, "")
+      .replace(/\.jpg$/, "") || "editorial-balanced";
   const imgSrc = tryOnImg || (isCustomDataImg ? ex.imageUrl : `/explore/${gender}/${slug}.jpg`);
   const badgeText = tryOnImg ? "Try-On (My Photo)" : (ex.imageGeneratedByUserKey ? "My Gemini AI" : "AI Lookbook");
   const saved = isTrendSaved(ex.id);
@@ -3408,7 +3482,7 @@ function renderExploreCardHtml(ex, { isSavedSection = false } = {}) {
           ? ""
           : `
       <div class="explore-lookbook-wrap">
-        <img class="explore-lookbook-img" src="${esc(imgSrc)}" alt="${esc(ex.title)} (${gender} lookbook)" loading="lazy" />
+        <img class="explore-lookbook-img" src="${esc(imgSrc)}" alt="${esc(ex.title)} (${gender} lookbook)" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='/explore/${gender}/editorial-balanced.jpg';}" />
         <span class="explore-ai-badge">${badgeText}</span>
       </div>`
       }
@@ -3504,6 +3578,32 @@ function renderExploreGrid() {
       : state.exploreExamples.filter((ex) => ex.category === state.exploreCategory);
 
   grid.innerHTML = list.map((ex) => renderExploreCardHtml(ex, { isSavedSection: false })).join("");
+}
+
+function hideExploreAiNotice({ restoreFocusTo = null } = {}) {
+  const notice = $("#explore-ai-notice");
+  if (!notice) return;
+  const hadFocus = notice.contains(document.activeElement);
+  notice.innerHTML = "";
+  notice.classList.add("hidden");
+  notice.classList.remove("is-warn", "is-fail");
+  if (hadFocus && restoreFocusTo && typeof restoreFocusTo.focus === "function") {
+    restoreFocusTo.focus();
+  }
+}
+
+function showExploreAiNotice({ title, detail = "", kind = "warn" } = {}) {
+  const notice = $("#explore-ai-notice");
+  if (!notice) return;
+  notice.classList.remove("hidden", "is-warn", "is-fail");
+  notice.classList.add(kind === "fail" ? "is-fail" : "is-warn");
+  notice.innerHTML = `
+    <div class="explore-ai-notice-body">
+      <strong>${esc(title || "")}</strong>
+      ${detail ? `<span class="explore-ai-notice-detail">${esc(detail)}</span>` : ""}
+    </div>
+    <button type="button" class="btn btn-sm btn-secondary explore-ai-notice-dismiss" data-dismiss-explore-notice="true" aria-label="Dismiss AI image notice">Dismiss</button>
+  `;
 }
 
 function applyExploreStyleToStylist(exampleId) {
@@ -6306,6 +6406,12 @@ function bindEvents() {
     }
   });
 
+  $("#explore-ai-notice")?.addEventListener("click", (e) => {
+    if (e.target.closest("[data-dismiss-explore-notice]")) {
+      hideExploreAiNotice({ restoreFocusTo: $("#explore-generate-btn") });
+    }
+  });
+
   $("#explore-generate-btn")?.addEventListener("click", async () => {
     const userKey = String(state.settings.gemini_api_key || "").trim();
     if (!userKey) {
@@ -6317,6 +6423,7 @@ function bindEvents() {
     const btn = $("#explore-generate-btn");
     btn.disabled = true;
     btn.textContent = "Generating...";
+    hideExploreAiNotice();
     try {
       const data = await api("/api/explore-generate", {
         method: "POST",
@@ -6335,8 +6442,14 @@ function bindEvents() {
         await persistSettingsOnly();
         renderExploreGrid();
         if (data.look.image_warning) {
+          showExploreAiNotice({
+            title: "Look concept generated with your Gemini key",
+            detail: `Showing stock preview image for "${data.look.title}": ${data.look.image_warning}`,
+            kind: "warn",
+          });
           toast(`Generated "${data.look.title}" concept, but AI image failed: ${data.look.image_warning}`, true);
         } else {
+          hideExploreAiNotice();
           toast(
             data.look.imageGeneratedByUserKey
               ? `Generated "${data.look.title}" using your Gemini API quota!`
@@ -6377,6 +6490,7 @@ function bindEvents() {
       if (!found) return;
       tryOnBtn.disabled = true;
       tryOnBtn.textContent = "Generating...";
+      hideExploreAiNotice();
       try {
         const res = await api("/api/explore-tryon", {
           method: "POST",
@@ -6390,10 +6504,25 @@ function bindEvents() {
         if (res.imageUrl) {
           state.tryOnImages[id] = res.imageUrl;
           renderExploreGrid();
+          hideExploreAiNotice();
           toast(`Generated "${found.title}" on your photo using your Gemini quota!`);
+        } else {
+          const msg = res.image_warning || res.error || "Could not generate try-on image with your Gemini API key.";
+          showExploreAiNotice({
+            title: `Try-on image failed for "${found.title}"`,
+            detail: msg,
+            kind: "fail",
+          });
+          toast(msg, true);
         }
       } catch (err) {
-        toast(err.message, true);
+        const msg = err?.message || "Could not generate try-on image with your Gemini API key.";
+        showExploreAiNotice({
+          title: `Try-on image failed for "${found.title}"`,
+          detail: msg,
+          kind: "fail",
+        });
+        toast(msg, true);
       } finally {
         tryOnBtn.disabled = false;
         tryOnBtn.textContent = "Try On (My Photo)";
@@ -6601,6 +6730,40 @@ function bindEvents() {
 
   $("#gemini-open-modal-btn")?.addEventListener("click", openGeminiKeyModal);
   $("#gemini-replace-key-btn")?.addEventListener("click", openGeminiKeyModal);
+  $("#gemini-test-features-btn")?.addEventListener("click", async () => {
+    const btn = $("#gemini-test-features-btn");
+    const apiKey = getUserGeminiKey();
+    if (!apiKey) {
+      resetGeminiFeatureCheck();
+      toast("Add a Gemini API key in Settings first.", true);
+      return;
+    }
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = "Testing...";
+    resetGeminiFeatureCheck();
+    try {
+      const res = await api("/api/ai/check-features", {
+        method: "POST",
+        body: JSON.stringify({ gemini_api_key: apiKey }),
+      });
+      if (getUserGeminiKey() !== apiKey) return;
+      lastCheckedGeminiKey = apiKey;
+      renderGeminiFeatureCheckResults(res);
+    } catch (err) {
+      if (getUserGeminiKey() !== apiKey) return;
+      const msg = err?.message || "Could not test Gemini AI features.";
+      lastCheckedGeminiKey = apiKey;
+      renderGeminiFeatureCheckResults({
+        text_vision: { ok: false, error: msg },
+        image_gen: { ok: false, paid_tier_required: false, error: msg },
+      });
+      toast(msg, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Test AI Features";
+    }
+  });
 
   $("#gemini-key-modal-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -6635,6 +6798,7 @@ function bindEvents() {
       );
       if (ok) {
         state.settings.gemini_api_key = keyVal;
+        resetGeminiFeatureCheck();
         await persistAll();
         syncUserUI();
         state.verifyingGeminiKey = false;
@@ -6652,6 +6816,7 @@ function bindEvents() {
 
   $("#gemini-remove-key-btn")?.addEventListener("click", async () => {
     state.settings.gemini_api_key = "";
+    resetGeminiFeatureCheck();
     await persistAll();
     syncUserUI();
     toast("Gemini API key removed. Switched back to built-in scanning & styling.");

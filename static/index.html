@@ -721,6 +721,7 @@
           <div id="guest-trends-note" class="info-banner hidden" style="margin-bottom:12px;">
             <strong>Guest Mode:</strong> You can browse all 10 weekly AI fashion trends, save style formulas, and style from your closet. Sign in with Google to unlock custom person try-on and personal Gemini AI features.
           </div>
+          <div id="explore-ai-notice" class="explore-ai-notice hidden" role="status" aria-live="polite"></div>
           <div id="explore-grid" class="explore-grid"></div>
         </div>
         </div>
@@ -1043,10 +1044,12 @@
                     <div id="gemini-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
                   </div>
                   <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" id="gemini-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
                     <button type="button" id="gemini-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
                     <button type="button" id="gemini-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
                   </div>
                 </div>
+                <div id="gemini-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
                 <div id="gemini-key-empty-card" class="info-banner api-reminder-banner">
                   <div>
                     <strong>Gemini API Key (Optional)</strong>
