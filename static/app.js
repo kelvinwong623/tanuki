@@ -1428,11 +1428,9 @@ function resetGeminiFeatureCheck() {
 function renderGeminiFeatureCheckRow(label, statusClass, statusText, detail = "") {
   return `
     <div class="gemini-feature-row">
-      <div class="gemini-feature-main">
-        <span class="gemini-feature-name">${esc(label)}</span>
-        ${detail ? `<small class="gemini-feature-detail">${esc(detail)}</small>` : ""}
-      </div>
-      <span class="gemini-feature-status ${esc(statusClass)}">${esc(statusText)}</span>
+      <span class="gemini-feature-name">${esc(label)}</span>
+      <span class="gemini-feature-badge ${esc(statusClass)}">${esc(statusText)}</span>
+      ${detail ? `<p class="gemini-feature-detail">${esc(detail)}</p>` : ""}
     </div>
   `;
 }
