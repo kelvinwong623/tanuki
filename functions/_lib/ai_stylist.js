@@ -9,13 +9,33 @@ import {
 
 export const CATEGORIES = ["tops", "bottoms", "outerwear", "dresses", "shoes", "accessories"];
 
-const GEMINI_TEXT_VISION_MODELS = [
+export const GEMINI_TEXT_VISION_MODELS = [
   "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-3.1-flash-lite",
   "gemini-flash-latest",
   "gemini-2.5-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-2.0-flash",
 ];
+
+export const GEMINI_IMAGE_MODELS = [
+  "gemini-3.1-flash-lite-image",
+  "gemini-nano-banana-2.1",
+  "gemini-3.1-flash-image",
+  "gemini-2.5-flash-image",
+];
+
+const TEXT_VISION_FEATURES = [
+  "Photo Scan",
+  "Stylist",
+  "Trip Planner",
+  "Piece Suggester",
+  "Look Concepts",
+];
+const IMAGE_GEN_FEATURES = ["AI Lookbook Images", "Virtual Try-On"];
+const FEATURE_CHECK_SWATCH_PROMPT = "A plain minimalist off-white studio fabric swatch";
+const PAID_TIER_BILLING_ERROR =
+  "Nano Banana / Gemini image models require Google AI Studio Paid Tier billing. " +
+  "Photo Scan, Stylist, Trip Planner, Piece Suggester, and Look Concepts work on the Free Tier.";
 
 export const DEFAULT_SUBCATEGORIES = {
   tops: ["T-Shirt", "Button-Up Shirt", "Crewneck Sweater", "Turtleneck", "Cardigan", "Hoodie / Sweatshirt", "Knit Top", "Polo", "Tank / Camisole", "Blouse"],
@@ -96,15 +116,65 @@ function extractJsonBlock(text) {
   return JSON.parse(cleaned);
 }
 
-function classifyGeminiError(status = 0, rawMsg = "") {
+function isPaidTierMessage(rawMsg = "") {
+  const low = String(rawMsg || "").trim().toLowerCase();
+  return ["limit: 0", "free tier", "free_tier", "billing", "not enabled", "paid tier"].some((k) =>
+    low.includes(k)
+  );
+}
+
+function isInvalidKeyClassified(classifiedMsg = "") {
+  const low = String(classifiedMsg || "").toLowerCase();
+  return low.includes("api key is invalid") || low.includes("lacks permission");
+}
+
+export function buildGenerationConfig(
+  model,
+  maxOutputTokens = null,
+  useJson = true,
+  temperature = 0.25
+) {
+  const low = String(model || "").trim().toLowerCase();
+  const isGemini4 = low.startsWith("gemini-4") || low.includes("/gemini-4");
+  const cfg = {};
+  if (!isGemini4) {
+    cfg.temperature = temperature;
+  }
+  if (useJson) {
+    cfg.responseMimeType = "application/json";
+  }
+  if (maxOutputTokens !== null && maxOutputTokens !== undefined) {
+    const tok = Number(maxOutputTokens);
+    cfg.maxOutputTokens = isGemini4 ? Math.max(tok, 2048) : tok;
+  }
+  if (isGemini4) {
+    cfg.thinkingConfig = { thinkingLevel: "low" };
+  }
+  return cfg;
+}
+
+function timeoutSignal(timeoutMs) {
+  return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(timeoutMs)
+    : undefined;
+}
+
+export function classifyGeminiError(status = 0, rawMsg = "") {
   const msg = String(rawMsg || "").trim();
-  if (status === 400 || status === 401 || status === 403 || /api key|permission|unauthenticated|forbidden/i.test(msg)) {
+  const low = msg.toLowerCase();
+  if (["api key", "api_key_invalid", "unauthenticated"].some((k) => low.includes(k))) {
     return "Your Gemini API key is invalid or lacks permission. Check or replace it in Settings.";
   }
-  if (status === 429 || /quota|rate limit|resource_exhausted/i.test(msg)) {
+  if (isPaidTierMessage(msg)) {
+    return PAID_TIER_BILLING_ERROR;
+  }
+  if (status === 401 || status === 403 || low.includes("permission")) {
+    return "Your Gemini API key is invalid or lacks permission. Check or replace it in Settings.";
+  }
+  if (status === 429 || ["quota", "rate limit", "resource_exhausted"].some((k) => low.includes(k))) {
     return "Your Gemini API quota is temporarily exceeded. Wait a minute or check your Google AI Studio quota.";
   }
-  if (status === 404 || /not found|not supported/i.test(msg)) {
+  if (status === 404 || ["not found", "not supported", "no longer available"].some((k) => low.includes(k))) {
     return msg
       ? `The requested Gemini model isn't available for this API key (${msg}).`
       : "The requested Gemini model isn't available for this API key.";
@@ -119,58 +189,126 @@ async function readGeminiHttpError(resp) {
   let rawMsg = `Gemini API returned HTTP ${resp.status}`;
   try {
     const errBody = await resp.json();
-    if (errBody?.error?.message) rawMsg = String(errBody.error.message);
+    const errObj = errBody?.error;
+    if (errObj && typeof errObj === "object") {
+      if (errObj.message) rawMsg = String(errObj.message);
+      if (Array.isArray(errObj.details)) {
+        const reasons = errObj.details
+          .filter((d) => d && typeof d === "object" && d.reason)
+          .map((d) => String(d.reason));
+        if (reasons.length && !reasons.some((r) => rawMsg.toLowerCase().includes(r.toLowerCase()))) {
+          rawMsg = `${rawMsg} (${reasons.join(", ")})`;
+        }
+      }
+    }
   } catch {
     // ignore JSON parse failure
   }
   return classifyGeminiError(resp.status, rawMsg);
 }
 
-async function callGeminiWithError(apiKey, prompt, imageB64 = null, mimeType = "image/jpeg") {
-  if (!apiKey) return { data: null, error: null };
+async function callGeminiWithError(
+  apiKey,
+  prompt,
+  imageB64 = null,
+  mimeType = "image/jpeg",
+  { timeoutMs = 20000, maxOutputTokens = null, extraImages = null } = {}
+) {
+  const key = String(apiKey || "").trim();
+  if (!key) return { data: null, error: null };
   const parts = [{ text: prompt }];
   if (imageB64) {
     parts.push({ inline_data: { mime_type: mimeType || "image/jpeg", data: imageB64 } });
   }
+  if (Array.isArray(extraImages)) {
+    for (const entry of extraImages) {
+      if (Array.isArray(entry) && entry[0]) {
+        parts.push({ inline_data: { mime_type: entry[1] || "image/jpeg", data: entry[0] } });
+      }
+    }
+  }
+
   const models = GEMINI_TEXT_VISION_MODELS;
   let lastError = null;
-  for (const model of models) {
+  let sawUnavailable = false;
+
+  const tryModel = async (model) => {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     try {
       const resp = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey.trim() },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
         body: JSON.stringify({
           contents: [{ parts }],
-          generationConfig: { temperature: 0.25, responseMimeType: "application/json" },
+          generationConfig: buildGenerationConfig(model, maxOutputTokens, true),
         }),
+        signal: timeoutSignal(timeoutMs),
       });
       if (!resp.ok) {
-        lastError = await readGeminiHttpError(resp);
-        if (resp.status === 404 || resp.status >= 500 || lastError.toLowerCase().includes("model isn't available")) {
-          continue;
+        const err = await readGeminiHttpError(resp);
+        if (isInvalidKeyClassified(err)) {
+          return { data: null, error: err, retry: false, unavailable: false };
         }
-        return { data: null, error: lastError };
+        const unavail =
+          resp.status === 400 ||
+          resp.status === 404 ||
+          resp.status >= 500 ||
+          err.toLowerCase().includes("model isn't available");
+        if (unavail || isPaidTierMessage(err)) {
+          return { data: null, error: err, retry: true, unavailable: unavail };
+        }
+        return { data: null, error: err, retry: false, unavailable: false };
       }
       const body = await resp.json();
-      const textParts = body.candidates?.[0]?.content?.parts || [];
-      const combined = textParts.map((p) => p.text || "").join("\n");
+      const candidates = body?.candidates || [];
+      if (!candidates.length) {
+        return { data: null, error: "Gemini returned an empty response.", retry: false, unavailable: false };
+      }
+      const textParts = candidates[0]?.content?.parts || [];
+      const nonThought = textParts.filter((p) => p && typeof p === "object" && !p.thought);
+      const combined = nonThought.map((p) => p.text || "").join("\n");
+      if (!combined.trim()) {
+        return { data: null, error: "Gemini returned an empty response.", retry: false, unavailable: false };
+      }
       const parsed = extractJsonBlock(combined);
       return parsed
-        ? { data: parsed, error: null }
-        : { data: null, error: "Gemini returned an unexpected response format." };
+        ? { data: parsed, error: null, retry: false, unavailable: false }
+        : { data: null, error: "Gemini returned an unexpected response format.", retry: false, unavailable: false };
     } catch (err) {
+      if (err instanceof SyntaxError) {
+        return { data: null, error: "Gemini returned an unexpected response format.", retry: false, unavailable: false };
+      }
       return {
         data: null,
         error: `Could not reach Google Gemini (${err?.message || "network error"}).`,
+        retry: true,
+        unavailable: false,
       };
     }
+  };
+
+  for (const model of models) {
+    const r = await tryModel(model);
+    if (r.data !== null) return { data: r.data, error: null };
+    if (r.error) lastError = r.error;
+    if (r.unavailable) sawUnavailable = true;
+    if (!r.retry) return { data: null, error: lastError };
   }
+
+  if (sawUnavailable) {
+    const discovered = await discoverGeminiFlashModel(key);
+    if (discovered && !models.includes(discovered)) {
+      const r = await tryModel(discovered);
+      if (r.data !== null) return { data: r.data, error: null };
+      if (r.error) lastError = r.error;
+    }
+  }
+
   return { data: null, error: lastError || "The requested Gemini model isn't available for this API key." };
 }
 
-async function callGemini(apiKey, prompt, imageB64 = null, mimeType = "image/jpeg") {
-  const res = await callGeminiWithError(apiKey, prompt, imageB64, mimeType);
+async function callGemini(apiKey, prompt, imageB64 = null, mimeType = "image/jpeg", options = {}) {
+  const res = await callGeminiWithError(apiKey, prompt, imageB64, mimeType, options);
   return res.data;
 }
 
@@ -507,65 +645,36 @@ export async function analyzeGarment({
       hint,
       existingSubcategories,
     });
-
-    const parts = [{ text: prompt }, { inline_data: { mime_type: mimeType || "image/jpeg", data: imageB64 } }];
-    if (backImageB64) {
-      parts.push({ inline_data: { mime_type: backMimeType || "image/jpeg", data: backImageB64 } });
-    }
-    const reqBody = JSON.stringify({
-      contents: [{ parts }],
-      generationConfig: { temperature: 0.25, responseMimeType: "application/json", maxOutputTokens: 450 },
+    const extraImages = backImageB64 ? [[backImageB64, backMimeType || "image/jpeg"]] : null;
+    const aiRes = await callGeminiWithError(apiKey, prompt, imageB64, mimeType, {
+      timeoutMs: 20000,
+      maxOutputTokens: 450,
+      extraImages,
     });
-    for (const model of GEMINI_TEXT_VISION_MODELS) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-        const resp = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey.trim() },
-          body: reqBody,
-        });
-        if (resp.ok) {
-          const body = await resp.json();
-          const combined = (body.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("\n");
-          const aiRaw = extractJsonBlock(combined);
-          if (aiRaw) {
-            if (aiRaw.quality_ok === false) {
-              return {
-                quality_ok: false,
-                quality_reason: String(aiRaw.quality_reason || "Photo is not clear enough for AI scan. Please retake or enter details manually."),
-                ai_source: "gemini",
-              };
-            }
-            if (cleanUserCat && !aiRaw.category) aiRaw.category = cleanUserCat;
-            const normalized = normalizeGarmentFields(aiRaw, dominantHex);
-            if (cleanUserCat) normalized.category = cleanUserCat;
-            normalized.quality_ok = true;
-            normalized.ai_source = "gemini";
-            normalized.ai_confidence = 0.94;
-            normalized.clarification_question = String(aiRaw.clarification_question || "").trim();
-            normalized.clarification_field = String(aiRaw.clarification_field || "").trim();
-            normalized.clarification_options = Array.isArray(aiRaw.clarification_options)
-              ? aiRaw.clarification_options.map(String).slice(0, 4)
-              : [];
-            return normalized;
-          }
-          aiWarning = "Gemini returned an unexpected response format. Used Local Smart Scan instead.";
-          break;
-        }
-        aiWarning = await readGeminiHttpError(resp);
-        const lowErr = aiWarning.toLowerCase();
-        if (
-          resp.status === 404 ||
-          resp.status >= 500 ||
-          lowErr.includes("model isn't available") ||
-          lowErr.includes("no longer available")
-        ) {
-          continue;
-        }
-        break;
-      } catch (err) {
-        aiWarning = `Could not reach Google Gemini (${err?.message || "network error"}). Used Local Smart Scan instead.`;
+    const aiRaw = aiRes.data;
+    if (aiRaw) {
+      if (aiRaw.quality_ok === false) {
+        return {
+          quality_ok: false,
+          quality_reason: String(aiRaw.quality_reason || "Photo is not clear enough for AI scan. Please retake or enter details manually."),
+          ai_source: "gemini",
+        };
       }
+      if (cleanUserCat && !aiRaw.category) aiRaw.category = cleanUserCat;
+      const normalized = normalizeGarmentFields(aiRaw, dominantHex);
+      if (cleanUserCat) normalized.category = cleanUserCat;
+      normalized.quality_ok = true;
+      normalized.ai_source = "gemini";
+      normalized.ai_confidence = 0.94;
+      normalized.clarification_question = String(aiRaw.clarification_question || "").trim();
+      normalized.clarification_field = String(aiRaw.clarification_field || "").trim();
+      normalized.clarification_options = Array.isArray(aiRaw.clarification_options)
+        ? aiRaw.clarification_options.map(String).slice(0, 4)
+        : [];
+      return normalized;
+    }
+    if (aiRes.error) {
+      aiWarning = aiRes.error;
     }
   }
 
@@ -949,45 +1058,109 @@ function parseDataUrl(dataUrl) {
   return { mimeType: "image/jpeg", data: raw };
 }
 
-async function callGeminiImageWithError(apiKey, prompt, refImageDataUrl = "") {
-  if (!apiKey) return { imageUrl: null, error: "No Gemini API key provided." };
+async function callGeminiImageWithError(apiKey, prompt, refImageDataUrl = "", timeoutMs = 30000) {
+  const key = String(apiKey || "").trim();
+  if (!key) return { imageUrl: null, model: null, error: "No Gemini API key provided." };
   const parts = [{ text: prompt }];
   const parsedRef = parseDataUrl(refImageDataUrl);
   if (parsedRef?.data) {
     parts.push({ inline_data: { mime_type: parsedRef.mimeType, data: parsedRef.data } });
   }
-  const models = ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"];
-  let lastError = "Could not generate image with your Gemini API key.";
-  for (const model of models) {
+  const reqBody = JSON.stringify({
+    contents: [{ parts }],
+    generationConfig: { responseModalities: ["TEXT", "IMAGE"] },
+  });
+
+  const models = GEMINI_IMAGE_MODELS;
+  let lastError = null;
+  let paidTierError = null;
+  let sawUnavailable = false;
+
+  const tryImageModel = async (model) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const resp = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey.trim() },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: { responseModalities: ["IMAGE"] },
-        }),
+        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: reqBody,
+        signal: timeoutSignal(timeoutMs),
       });
       if (!resp.ok) {
-        lastError = await readGeminiHttpError(resp);
-        continue;
+        const err = await readGeminiHttpError(resp);
+        if (isInvalidKeyClassified(err)) {
+          return { imageUrl: null, error: err, retry: false, unavailable: false };
+        }
+        const unavail =
+          resp.status === 400 ||
+          resp.status === 404 ||
+          resp.status >= 500 ||
+          err.toLowerCase().includes("model isn't available");
+        return { imageUrl: null, error: err, retry: true, unavailable: unavail };
       }
       const body = await resp.json();
-      const outParts = body.candidates?.[0]?.content?.parts || [];
+      const outParts = body?.candidates?.[0]?.content?.parts || [];
       for (const p of outParts) {
+        if (!p || typeof p !== "object") continue;
         const inline = p.inlineData || p.inline_data;
         if (inline?.data) {
-          const mime = inline.mimeType || inline.mime_type || "image/png";
-          return { imageUrl: `data:${mime};base64,${inline.data}`, error: null };
+          const outMime = inline.mimeType || inline.mime_type || "image/png";
+          return { imageUrl: `data:${outMime};base64,${inline.data}`, error: null, retry: false, unavailable: false };
         }
       }
-      lastError = "Gemini did not return an image. Try a different prompt or photo.";
+      return {
+        imageUrl: null,
+        error: "Gemini did not return an image. Try a different prompt or photo.",
+        retry: true,
+        unavailable: false,
+      };
     } catch (err) {
-      lastError = `Could not reach Google Gemini (${err?.message || "network error"}).`;
+      return {
+        imageUrl: null,
+        error: `Could not reach Google Gemini (${err?.message || "network error"}).`,
+        retry: true,
+        unavailable: false,
+      };
+    }
+  };
+
+  for (const model of models) {
+    const r = await tryImageModel(model);
+    if (r.imageUrl) {
+      return { imageUrl: r.imageUrl, model, error: null };
+    }
+    if (r.error) {
+      lastError = r.error;
+      if (isPaidTierMessage(r.error)) {
+        paidTierError = r.error;
+      }
+    }
+    if (r.unavailable) sawUnavailable = true;
+    if (!r.retry) {
+      return { imageUrl: null, model: null, error: paidTierError || lastError };
     }
   }
-  return { imageUrl: null, error: lastError };
+
+  if (sawUnavailable && !paidTierError) {
+    const discovered = await discoverGeminiImageModel(key);
+    if (discovered && !models.includes(discovered)) {
+      const r = await tryImageModel(discovered);
+      if (r.imageUrl) {
+        return { imageUrl: r.imageUrl, model: discovered, error: null };
+      }
+      if (r.error) {
+        lastError = r.error;
+        if (isPaidTierMessage(r.error)) {
+          paidTierError = r.error;
+        }
+      }
+    }
+  }
+
+  return {
+    imageUrl: null,
+    model: null,
+    error: paidTierError || lastError || "Could not generate image with your Gemini API key.",
+  };
 }
 
 async function callGeminiImage(apiKey, prompt, refImageDataUrl = "") {
@@ -1164,42 +1337,16 @@ export async function validatePersonPhoto({ imageData = "", geminiApiKey = "", s
     const prompt =
       "Inspect this image. Determine if it clearly shows a real or illustrated PERSON (human) whose face/body can be used as a fashion model reference to generate an outfit lookbook photo.\n" +
       'Return ONLY JSON: {"is_person": true/false, "usable": true/false, "reason": "short 1-sentence explanation"}';
-    const tryOnReqBody = JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { text: prompt },
-            { inline_data: { mime_type: parsed.mimeType, data: parsed.data } },
-          ],
-        },
-      ],
-      generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
-    });
-    for (const model of GEMINI_TEXT_VISION_MODELS) {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      try {
-        const resp = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey.trim() },
-          body: tryOnReqBody,
-        });
-        if (resp.ok) {
-          const body = await resp.json();
-          const text = (body.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("\n");
-          const res = extractJsonBlock(text);
-          const ok = Boolean(res?.is_person && res?.usable);
-          return {
-            valid: ok,
-            source: "gemini",
-            reason: ok
-              ? "Person verified for trend try-on."
-              : String(res?.reason || "No clear person detected in this photo. Please upload a photo of a person."),
-          };
-        }
-        if (resp.status !== 404 && resp.status < 500) break;
-      } catch {
-        // try next model or fall through to heuristic check
-      }
+    const res = await callGemini(apiKey, prompt, parsed.data, parsed.mimeType, { timeoutMs: 15000 });
+    if (res) {
+      const ok = Boolean(res.is_person && res.usable);
+      return {
+        valid: ok,
+        source: "gemini",
+        reason: ok
+          ? "Person verified for trend try-on."
+          : String(res.reason || "No clear person detected in this photo. Please upload a photo of a person."),
+      };
     }
   }
 
@@ -1250,25 +1397,53 @@ export async function generateTrendTryOn({
   return { imageUrl: imgRes.imageUrl };
 }
 
+async function listGeminiModels(apiKey) {
+  const url = "https://generativelanguage.googleapis.com/v1beta/models";
+  const resp = await fetch(url, {
+    headers: { "x-goog-api-key": String(apiKey || "").trim() },
+    signal: timeoutSignal(8000),
+  });
+  if (!resp.ok) return [];
+  const data = await resp.json();
+  return Array.isArray(data?.models) ? data.models : [];
+}
+
 /** Verify that a user-supplied Gemini API key works with Gemini before saving it. */
-async function discoverGeminiFlashModel(apiKey) {
+export async function discoverGeminiFlashModel(apiKey) {
   try {
-    const url = "https://generativelanguage.googleapis.com/v1beta/models";
-    const resp = await fetch(url, {
-      headers: { "x-goog-api-key": apiKey.trim() },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    const list = Array.isArray(data?.models) ? data.models : [];
+    const list = await listGeminiModels(apiKey);
     const usable = list
       .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
       .map((m) => String(m.name || "").replace(/^models\//, ""))
-      .filter((name) => name && !/embedding|imagen|veo|tts|audio|robotics/i.test(name));
+      .filter((name) => name && !/embedding|imagen|veo|tts|audio|robotics|nano-banana|image/i.test(name));
+    const notTried = usable.filter((n) => !GEMINI_TEXT_VISION_MODELS.includes(n));
+    const pool = notTried.length ? notTried : usable;
     const preferred =
-      usable.find((n) => /flash/i.test(n) && !/image|lite|8b/i.test(n)) ||
-      usable.find((n) => /flash/i.test(n)) ||
-      usable[0];
+      pool.find((n) => /flash/i.test(n) && !/image|lite|8b/i.test(n)) ||
+      pool.find((n) => /flash/i.test(n)) ||
+      pool[0];
+    return preferred || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function discoverGeminiImageModel(apiKey) {
+  try {
+    const list = await listGeminiModels(apiKey);
+    const usable = list
+      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+      .map((m) => String(m.name || "").replace(/^models\//, ""))
+      .filter((name) => {
+        const low = name.toLowerCase();
+        return name && (low.includes("image") || low.includes("nano-banana")) && !low.includes("imagen");
+      });
+    const notTried = usable.filter((n) => !GEMINI_IMAGE_MODELS.includes(n));
+    const pool = notTried.length ? notTried : usable;
+    const preferred =
+      pool.find((n) => n.toLowerCase().includes("nano-banana")) ||
+      pool.find((n) => n.toLowerCase().includes("flash-lite-image") || n.toLowerCase().includes("flash-image")) ||
+      pool[0];
     return preferred || null;
   } catch {
     return null;
@@ -1282,6 +1457,7 @@ export async function verifyGeminiApiKey(geminiApiKey = "") {
   }
   const models = GEMINI_TEXT_VISION_MODELS;
   let lastError = null;
+  let sawUnavailable = false;
   const tryModel = async (model) => {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     const res = await fetch(url, {
@@ -1289,9 +1465,9 @@ export async function verifyGeminiApiKey(geminiApiKey = "") {
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         contents: [{ parts: [{ text: "Reply OK" }] }],
-        generationConfig: { maxOutputTokens: 4, temperature: 0 },
+        generationConfig: buildGenerationConfig(model, 4, false, 0),
       }),
-      signal: AbortSignal.timeout(7000),
+      signal: timeoutSignal(7000),
     });
     if (res.ok) return { ok: true, model };
     return { ok: false, status: res.status, error: await readGeminiHttpError(res) };
@@ -1308,16 +1484,27 @@ export async function verifyGeminiApiKey(geminiApiKey = "") {
       }
       if (r.ok) return { valid: true, model: r.model };
       lastError = r.error;
-      if (r.status === 404 || r.status >= 500 || lastError.toLowerCase().includes("model isn't available")) {
+      if (isInvalidKeyClassified(lastError)) {
+        return { valid: false, error: lastError };
+      }
+      if (
+        r.status === 400 ||
+        r.status === 404 ||
+        r.status >= 500 ||
+        lastError.toLowerCase().includes("model isn't available")
+      ) {
+        sawUnavailable = true;
         continue;
       }
       return { valid: false, error: lastError };
     }
-    const discovered = await discoverGeminiFlashModel(apiKey);
-    if (discovered && !models.includes(discovered)) {
-      const r = await tryModel(discovered);
-      if (r.ok) return { valid: true, model: r.model };
-      lastError = r.error;
+    if (sawUnavailable) {
+      const discovered = await discoverGeminiFlashModel(apiKey);
+      if (discovered && !models.includes(discovered)) {
+        const r = await tryModel(discovered);
+        if (r.ok) return { valid: true, model: r.model };
+        lastError = r.error;
+      }
     }
   } catch (err) {
     return {
@@ -1328,6 +1515,64 @@ export async function verifyGeminiApiKey(geminiApiKey = "") {
   return {
     valid: false,
     error: lastError || "The requested Gemini model isn't available for this API key.",
+  };
+}
+
+export async function checkGeminiFeatures(geminiApiKey = "") {
+  const apiKey = String(geminiApiKey || "").trim();
+  if (!apiKey) {
+    const err = "Please enter a Gemini API key.";
+    return {
+      valid: false,
+      error: err,
+      text_vision: {
+        ok: false,
+        model: null,
+        features: [...TEXT_VISION_FEATURES],
+        error: err,
+      },
+      image_gen: {
+        ok: false,
+        model: null,
+        paid_tier_required: false,
+        features: [...IMAGE_GEN_FEATURES],
+        error: err,
+      },
+    };
+  }
+
+  const tvRes = await verifyGeminiApiKey(apiKey);
+  const tvOk = Boolean(tvRes?.valid);
+  const tvErr = tvOk ? null : (tvRes?.error || "Could not verify Gemini text/vision access.");
+
+  let imgRes;
+  if (!tvOk && tvErr && isInvalidKeyClassified(tvErr)) {
+    imgRes = { imageUrl: null, model: null, error: tvErr };
+  } else {
+    imgRes = await callGeminiImageWithError(apiKey, FEATURE_CHECK_SWATCH_PROMPT, "", 20000);
+  }
+
+  const imgOk = Boolean(imgRes?.imageUrl);
+  const imgErr = imgOk ? null : (imgRes?.error || "Could not generate image with your Gemini API key.");
+  const paidReq = Boolean(!imgOk && imgErr && isPaidTierMessage(imgErr));
+  const valid = tvOk || imgOk;
+
+  return {
+    valid,
+    error: valid ? null : (tvErr || imgErr),
+    text_vision: {
+      ok: tvOk,
+      model: tvOk ? (tvRes.model || null) : null,
+      features: [...TEXT_VISION_FEATURES],
+      error: tvErr,
+    },
+    image_gen: {
+      ok: imgOk,
+      model: imgOk ? (imgRes.model || null) : null,
+      paid_tier_required: paidReq,
+      features: [...IMAGE_GEN_FEATURES],
+      error: imgErr,
+    },
   };
 }
 

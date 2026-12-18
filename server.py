@@ -41,6 +41,7 @@ from app.ai_stylist import (
     DEFAULT_SUBCATEGORIES,
     TREND_PROFILES,
     analyze_garment,
+    check_gemini_features,
     generate_explore_look,
     generate_trend_tryon,
     generate_weekly_explore_looks,
@@ -235,7 +236,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 self._send_json(200 if access["allowed"] else 403, access)
                 return
 
-            if path in ("/api/ai/verify-key", "/api/analyze", "/api/recommend", "/api/trip-plan", "/api/suggest-pieces"):
+            if path in ("/api/ai/verify-key", "/api/ai/check-features", "/api/analyze", "/api/recommend", "/api/trip-plan", "/api/suggest-pieces"):
                 user_email = str(
                     self.headers.get("X-Atelier-User-Email")
                     or body.get("user_email")
@@ -269,6 +270,11 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
 
             if path == "/api/ai/verify-key":
                 result = verify_gemini_api_key(str(body.get("gemini_api_key", "")))
+                self._send_json(200 if result.get("valid") else 400, result)
+                return
+
+            if path == "/api/ai/check-features":
+                result = check_gemini_features(str(body.get("gemini_api_key", "")))
                 self._send_json(200 if result.get("valid") else 400, result)
                 return
 

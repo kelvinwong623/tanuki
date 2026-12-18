@@ -3,6 +3,7 @@
 import { evaluateAccess, verifySitePassword } from "../_lib/access.js";
 import {
   analyzeGarment,
+  checkGeminiFeatures,
   DEFAULT_SUBCATEGORIES,
   generateExploreLook,
   generateTrendTryOn,
@@ -108,30 +109,6 @@ export async function onRequest(context) {
         }
       }
 
-      if (path === "/api/validate-person-photo") {
-        const result = await validatePersonPhoto({
-          imageData: String(body.image_data || ""),
-          geminiApiKey: String(body.gemini_api_key || ""),
-          stats: body.stats || null,
-        });
-        if (!result.valid) result.error = result.reason;
-        return jsonResponse(result.valid ? 200 : 400, result);
-      }
-
-      if (path === "/api/explore-tryon") {
-        try {
-          const result = await generateTrendTryOn({
-            title: String(body.title || ""),
-            pieces: Array.isArray(body.pieces) ? body.pieces : [],
-            modelPhotoData: String(body.model_photo_data || ""),
-            geminiApiKey: String(body.gemini_api_key || ""),
-          });
-          return jsonResponse(200, result);
-        } catch (err) {
-          return jsonResponse(400, { error: err.message || "Try-on generation failed." });
-        }
-      }
-
       return jsonResponse(404, { error: "Endpoint not found." });
     }
 
@@ -157,7 +134,7 @@ export async function onRequest(context) {
         return jsonResponse(access.allowed ? 200 : 403, access);
       }
 
-      if (path === "/api/ai/verify-key" || path === "/api/analyze" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon") {
+      if (path === "/api/ai/verify-key" || path === "/api/ai/check-features" || path === "/api/analyze" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon") {
         const userEmail = String(
           request.headers.get("X-Atelier-User-Email") || body.user_email || ""
         );
@@ -194,6 +171,11 @@ export async function onRequest(context) {
 
       if (path === "/api/ai/verify-key") {
         const result = await verifyGeminiApiKey(String(body.gemini_api_key || ""));
+        return jsonResponse(result.valid ? 200 : 400, result);
+      }
+
+      if (path === "/api/ai/check-features") {
+        const result = await checkGeminiFeatures(String(body.gemini_api_key || ""));
         return jsonResponse(result.valid ? 200 : 400, result);
       }
 
@@ -322,30 +304,6 @@ export async function onRequest(context) {
           return jsonResponse(200, { looks, shared_on_site: !modelPhoto.trim() });
         } catch (err) {
           return jsonResponse(400, { error: err.message || "Weekly trends generation failed." });
-        }
-      }
-
-      if (path === "/api/validate-person-photo") {
-        const result = await validatePersonPhoto({
-          imageData: String(body.image_data || ""),
-          geminiApiKey: String(body.gemini_api_key || ""),
-          stats: body.stats || null,
-        });
-        if (!result.valid) result.error = result.reason;
-        return jsonResponse(result.valid ? 200 : 400, result);
-      }
-
-      if (path === "/api/explore-tryon") {
-        try {
-          const result = await generateTrendTryOn({
-            title: String(body.title || ""),
-            pieces: Array.isArray(body.pieces) ? body.pieces : [],
-            modelPhotoData: String(body.model_photo_data || ""),
-            geminiApiKey: String(body.gemini_api_key || ""),
-          });
-          return jsonResponse(200, result);
-        } catch (err) {
-          return jsonResponse(400, { error: err.message || "Try-on generation failed." });
         }
       }
 

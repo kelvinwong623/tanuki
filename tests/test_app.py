@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -184,6 +188,481 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertTrue(any("Tokyo" in c["name"] for c in cities["cities"]))
 
         self.assertFalse((ROOT / "data").exists())
+
+    def test_gemini_model_lists_and_generation_config(self) -> None:
+        from app.ai_stylist import (
+            GEMINI_IMAGE_MODELS,
+            GEMINI_TEXT_VISION_MODELS,
+            _build_generation_config,
+        )
+
+        self.assertEqual(
+            GEMINI_TEXT_VISION_MODELS,
+            (
+                "gemini-3.5-flash-lite",
+                "gemini-4-hydrogen",
+                "gemini-3.1-flash-lite",
+                "gemini-flash-latest",
+                "gemini-2.5-flash-lite",
+            ),
+        )
+        self.assertNotIn("gemini-2.0-flash", GEMINI_TEXT_VISION_MODELS)
+        self.assertNotIn("gemini-2.5-flash", GEMINI_TEXT_VISION_MODELS)
+        self.assertIn("gemini-3.1-flash-lite-image", GEMINI_IMAGE_MODELS)
+        self.assertIn("gemini-nano-banana-2.1", GEMINI_IMAGE_MODELS)
+        self.assertEqual(
+            GEMINI_IMAGE_MODELS,
+            (
+                "gemini-3.1-flash-lite-image",
+                "gemini-nano-banana-2.1",
+                "gemini-3.1-flash-image",
+                "gemini-2.5-flash-image",
+            ),
+        )
+
+        g4_cfg = _build_generation_config("gemini-4-hydrogen", max_output_tokens=450, use_json=True)
+        self.assertNotIn("temperature", g4_cfg)
+        self.assertGreaterEqual(g4_cfg["maxOutputTokens"], 2048)
+        self.assertEqual(g4_cfg["thinkingConfig"], {"thinkingLevel": "low"})
+        self.assertEqual(g4_cfg["responseMimeType"], "application/json")
+
+        g3_cfg = _build_generation_config("gemini-3.5-flash-lite", max_output_tokens=450, use_json=True)
+        self.assertEqual(g3_cfg["temperature"], 0.25)
+        self.assertEqual(g3_cfg["maxOutputTokens"], 450)
+        self.assertEqual(g3_cfg["responseMimeType"], "application/json")
+        self.assertNotIn("thinkingConfig", g3_cfg)
+
+    def test_classify_gemini_error(self) -> None:
+        from app.ai_stylist import _classify_gemini_error
+
+        # Paid tier / billing / quota-0 detection
+        for sample in (
+            (429, "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0"),
+            (403, "Free tier does not support Nano Banana image generation"),
+            (400, "Billing must be enabled on this project"),
+            (403, "Model is not enabled for your key"),
+            (400, "Requires Paid Tier Google AI Studio account"),
+        ):
+            msg = _classify_gemini_error(*sample)
+            self.assertIn("Paid Tier", msg)
+            self.assertIn("Free Tier", msg)
+
+        # Generic 400 should NOT be misclassified as invalid API key
+        bad_param = _classify_gemini_error(400, "Temperature is not supported on gemini-4-hydrogen")
+        self.assertNotIn("API key is invalid", bad_param)
+        self.assertIn("not supported", bad_param)
+
+        # Explicit invalid key / auth errors
+        for sample in (
+            (400, "API key not valid. Please pass a valid API key."),
+            (400, "Request failed (API_KEY_INVALID)"),
+            (401, "Unauthorized"),
+            (403, "Caller does not have permission"),
+            (400, "UNAUTHENTICATED request"),
+        ):
+            self.assertIn("API key is invalid", _classify_gemini_error(*sample))
+
+        # 404 & 429 quota
+        self.assertIn("isn't available", _classify_gemini_error(404, "models/foo not found"))
+        self.assertIn("quota is temporarily exceeded", _classify_gemini_error(429, "Rate limit exceeded"))
+
+    def test_discovery_fallback_text_vision_and_image(self) -> None:
+        from app.ai_stylist import (
+            GEMINI_IMAGE_MODELS,
+            GEMINI_TEXT_VISION_MODELS,
+            _call_gemini_image_with_error,
+            _call_gemini_with_error,
+            analyze_garment,
+            validate_person_photo,
+        )
+
+        class FakeResp:
+            def __init__(self, status: int, body: dict):
+                self.status = status
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def http_err(url: str, code: int, message: str) -> urllib.error.HTTPError:
+            return urllib.error.HTTPError(
+                url, code, message, {}, BytesIO(json.dumps({"error": {"message": message}}).encode("utf-8"))
+            )
+
+        # 1) _call_gemini_with_error skips 400 param error & falls back to Gemini 4 without temperature
+        seen_configs = {}
+
+        def fake_g4_fallback(req, timeout=20):
+            url = req.full_url
+            payload = json.loads(req.data.decode("utf-8"))
+            model = url.split("/models/")[1].split(":")[0]
+            seen_configs[model] = payload["generationConfig"]
+            if model == "gemini-3.5-flash-lite":
+                raise http_err(url, 400, "Unknown field temperature")
+            return FakeResp(200, {"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_g4_fallback):
+            parsed, err = _call_gemini_with_error("test-key", "Hello")
+        self.assertIsNone(err)
+        self.assertEqual(parsed, {"ok": True})
+        self.assertIn("temperature", seen_configs["gemini-3.5-flash-lite"])
+        self.assertNotIn("temperature", seen_configs["gemini-4-hydrogen"])
+        self.assertEqual(seen_configs["gemini-4-hydrogen"]["thinkingConfig"], {"thinkingLevel": "low"})
+
+        # 2) All GEMINI_TEXT_VISION_MODELS 404 -> discovery fallback works for _call_gemini_with_error,
+        #    analyze_garment, and validate_person_photo
+        def make_discovery_urlopen(reply_payload: dict):
+            def _urlopen(req, timeout=20):
+                url = req.full_url
+                if url.endswith("/v1beta/models"):
+                    return FakeResp(
+                        200,
+                        {
+                            "models": [
+                                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]}
+                            ]
+                        },
+                    )
+                model = url.split("/models/")[1].split(":")[0]
+                if model in GEMINI_TEXT_VISION_MODELS:
+                    raise http_err(url, 404, f"models/{model} is not found")
+                if model == "gemini-3.8-flash":
+                    return FakeResp(200, {"candidates": [{"content": {"parts": [{"text": json.dumps(reply_payload)}]}}]})
+                raise AssertionError(f"Unexpected model {model}")
+
+            return _urlopen
+
+        with mock.patch("urllib.request.urlopen", side_effect=make_discovery_urlopen({"discovered": True})):
+            data, err = _call_gemini_with_error("test-key", "Hello")
+        self.assertIsNone(err)
+        self.assertEqual(data, {"discovered": True})
+
+        with mock.patch(
+            "urllib.request.urlopen",
+            side_effect=make_discovery_urlopen(
+                {"quality_ok": True, "category": "tops", "subcategory": "T-Shirt", "name": "Navy Tee"}
+            ),
+        ):
+            garment = analyze_garment(image_b64=TINY_PNG_B64, gemini_api_key="test-key")
+        self.assertEqual(garment["ai_source"], "gemini")
+        self.assertEqual(garment["category"], "tops")
+
+        with mock.patch(
+            "urllib.request.urlopen",
+            side_effect=make_discovery_urlopen({"is_person": True, "usable": True, "reason": "Clear person."}),
+        ):
+            v_res = validate_person_photo(image_data=TINY_DATA_URL, gemini_api_key="test-key")
+        self.assertTrue(v_res["valid"])
+        self.assertEqual(v_res["source"], "gemini")
+
+        # 3) Image generation uses responseModalities=["TEXT","IMAGE"], reads inlineData/inline_data,
+        #    and falls back to _discover_gemini_image_model when GEMINI_IMAGE_MODELS return 404
+        captured_img_modalities = []
+
+        def fake_image_discovery(req, timeout=30):
+            url = req.full_url
+            if url.endswith("/v1beta/models"):
+                return FakeResp(
+                    200,
+                    {
+                        "models": [
+                            {"name": "models/gemini-nano-banana-3", "supportedGenerationMethods": ["generateContent"]}
+                        ]
+                    },
+                )
+            payload = json.loads(req.data.decode("utf-8"))
+            captured_img_modalities.append(payload["generationConfig"]["responseModalities"])
+            model = url.split("/models/")[1].split(":")[0]
+            if model in GEMINI_IMAGE_MODELS:
+                raise http_err(url, 404, f"models/{model} is not found")
+            if model == "gemini-nano-banana-3":
+                return FakeResp(
+                    200,
+                    {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {"text": "Generated."},
+                                        {"inlineData": {"mimeType": "image/png", "data": TINY_PNG_B64}},
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                )
+            raise AssertionError(f"Unexpected image model {model}")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_image_discovery):
+            img_url, img_err = _call_gemini_image_with_error("test-key", "A coat")
+        self.assertIsNone(img_err)
+        self.assertEqual(img_url, f"data:image/png;base64,{TINY_PNG_B64}")
+        self.assertTrue(all(m == ["TEXT", "IMAGE"] for m in captured_img_modalities))
+
+    def test_check_gemini_features_and_endpoint(self) -> None:
+        from app.ai_stylist import (
+            FEATURE_CHECK_SWATCH_PROMPT,
+            GEMINI_IMAGE_MODELS,
+            check_gemini_features,
+        )
+
+        empty_res = check_gemini_features("")
+        self.assertFalse(empty_res["valid"])
+        self.assertFalse(empty_res["text_vision"]["ok"])
+        self.assertFalse(empty_res["image_gen"]["ok"])
+        self.assertFalse(empty_res["image_gen"]["paid_tier_required"])
+        self.assertIn("Please enter a Gemini API key", empty_res["error"])
+
+        class FakeResp:
+            def __init__(self, status: int, body: dict):
+                self.status = status
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        # End-to-end free-tier probe with mocked urlopen (text_vision OK, image_gen 429 limit: 0)
+        seen_image_prompts = []
+
+        def free_tier_urlopen(req, timeout=20):
+            url = req.full_url
+            model = url.split("/models/")[1].split(":")[0]
+            payload = json.loads(req.data.decode("utf-8"))
+            if model in GEMINI_IMAGE_MODELS:
+                seen_image_prompts.append(payload["contents"][0]["parts"][0]["text"])
+                raise urllib.error.HTTPError(
+                    url,
+                    429,
+                    "Too Many Requests",
+                    {},
+                    BytesIO(
+                        json.dumps(
+                            {
+                                "error": {
+                                    "message": "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0"
+                                }
+                            }
+                        ).encode("utf-8")
+                    ),
+                )
+            return FakeResp(200, {"candidates": [{"content": {"parts": [{"text": "OK"}]}}]})
+
+        with mock.patch("urllib.request.urlopen", side_effect=free_tier_urlopen):
+            ft_res = check_gemini_features("free-tier-key")
+        self.assertTrue(ft_res["valid"])
+        self.assertTrue(ft_res["text_vision"]["ok"])
+        self.assertEqual(ft_res["text_vision"]["model"], "gemini-3.5-flash-lite")
+        self.assertFalse(ft_res["image_gen"]["ok"])
+        self.assertTrue(ft_res["image_gen"]["paid_tier_required"])
+        self.assertIn("Paid Tier", ft_res["image_gen"]["error"])
+        self.assertTrue(all(p == FEATURE_CHECK_SWATCH_PROMPT for p in seen_image_prompts))
+
+        auth_headers = {"X-Atelier-User-Email": "kelvinwong623@gmail.com"}
+
+        # Blocked user cannot call /api/ai/check-features
+        st, denied = api_req(
+            self.base_url,
+            "POST",
+            "/api/ai/check-features",
+            {"gemini_api_key": "abc"},
+            extra_headers={"X-Atelier-User-Email": "stranger@example.com"},
+        )
+        self.assertEqual(st, 403)
+        self.assertFalse(denied["allowed"])
+
+        # Empty key rejected cleanly with 400
+        st, bad = api_req(
+            self.base_url,
+            "POST",
+            "/api/ai/check-features",
+            {"gemini_api_key": ""},
+            extra_headers=auth_headers,
+        )
+        self.assertEqual(st, 400)
+        self.assertFalse(bad["text_vision"]["ok"])
+        self.assertFalse(bad["image_gen"]["ok"])
+
+        # Free Tier key via HTTP endpoint -> HTTP 200
+        with mock.patch("server.check_gemini_features", return_value=ft_res):
+            st, ok_free = api_req(
+                self.base_url,
+                "POST",
+                "/api/ai/check-features",
+                {"gemini_api_key": "free-tier-key"},
+                extra_headers=auth_headers,
+            )
+        self.assertEqual(st, 200)
+        self.assertTrue(ok_free["text_vision"]["ok"])
+        self.assertFalse(ok_free["image_gen"]["ok"])
+        self.assertTrue(ok_free["image_gen"]["paid_tier_required"])
+
+    def test_cloudflare_js_parity(self) -> None:
+        from app.ai_stylist import GEMINI_IMAGE_MODELS, GEMINI_TEXT_VISION_MODELS
+
+        js_ai = (ROOT / "functions" / "_lib" / "ai_stylist.js").read_text(encoding="utf-8")
+        js_router = (ROOT / "functions" / "api" / "[[path]].js").read_text(encoding="utf-8")
+
+        # Verify broken GET blocks were removed from functions/api/[[path]].js and check-features is wired
+        get_section = js_router.split('if (method === "POST")')[0]
+        self.assertNotIn("/api/validate-person-photo", get_section)
+        self.assertNotIn("/api/explore-tryon", get_section)
+        self.assertIn('path === "/api/ai/check-features"', js_router)
+        self.assertIn("checkGeminiFeatures", js_router)
+        self.assertIn('["TEXT", "IMAGE"]', js_ai)
+        for m in GEMINI_TEXT_VISION_MODELS:
+            self.assertIn(f'"{m}"', js_ai)
+        for m in GEMINI_IMAGE_MODELS:
+            self.assertIn(f'"{m}"', js_ai)
+        self.assertNotIn('"gemini-2.0-flash"', js_ai)
+        self.assertNotIn('"gemini-2.5-flash"', js_ai)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        js_url = (ROOT / "functions" / "_lib" / "ai_stylist.js").as_uri()
+        router_url = (ROOT / "functions" / "api" / "[[path]].js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import * as ai from {json.dumps(js_url)};
+import {{ onRequest }} from {json.dumps(router_url)};
+
+assert.deepEqual(ai.GEMINI_TEXT_VISION_MODELS, {json.dumps(list(GEMINI_TEXT_VISION_MODELS))});
+assert.deepEqual(ai.GEMINI_IMAGE_MODELS, {json.dumps(list(GEMINI_IMAGE_MODELS))});
+
+const g4 = ai.buildGenerationConfig("gemini-4-hydrogen", 450, true);
+assert.equal("temperature" in g4, false);
+assert.ok(g4.maxOutputTokens >= 2048);
+assert.deepEqual(g4.thinkingConfig, {{ thinkingLevel: "low" }});
+
+const g3 = ai.buildGenerationConfig("gemini-3.5-flash-lite", 450, true);
+assert.equal(g3.temperature, 0.25);
+assert.equal(g3.maxOutputTokens, 450);
+
+assert.match(ai.classifyGeminiError(429, "free tier limit: 0"), /Paid Tier/);
+assert.doesNotMatch(ai.classifyGeminiError(400, "temperature unsupported"), /API key is invalid/);
+assert.match(ai.classifyGeminiError(400, "API_KEY_INVALID"), /API key is invalid/);
+
+const emptyCheck = await ai.checkGeminiFeatures("");
+assert.equal(emptyCheck.valid, false);
+assert.equal(emptyCheck.text_vision.ok, false);
+assert.equal(emptyCheck.image_gen.ok, false);
+
+// Mock fetch to verify discovery fallback in analyzeGarment, validatePersonPhoto,
+// and checkGeminiFeatures (inline_data + Paid Tier detection)
+const origFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async (url, init = {{}}) => {{
+    if (String(url).endsWith("/v1beta/models")) {{
+      return new Response(JSON.stringify({{
+        models: [
+          {{ name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] }},
+          {{ name: "models/gemini-nano-banana-3", supportedGenerationMethods: ["generateContent"] }},
+        ],
+      }}), {{ status: 200 }});
+    }}
+    const model = String(url).split("/models/")[1].split(":")[0];
+    const body = JSON.parse(init.body || "{{}}");
+    if (ai.GEMINI_TEXT_VISION_MODELS.includes(model)) {{
+      return new Response(JSON.stringify({{ error: {{ message: "not found" }} }}), {{ status: 404 }});
+    }}
+    if (model === "gemini-3.8-flash") {{
+      const txt = body.contents?.[0]?.parts?.[0]?.text || "";
+      if (txt.includes("Inspect this image")) {{
+        return new Response(JSON.stringify({{
+          candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ is_person: true, usable: true, reason: "OK" }}) }}] }} }}],
+        }}), {{ status: 200 }});
+      }}
+      if (txt.includes("Reply OK")) {{
+        return new Response(JSON.stringify({{
+          candidates: [{{ content: {{ parts: [{{ text: "OK" }}] }} }}],
+        }}), {{ status: 200 }});
+      }}
+      return new Response(JSON.stringify({{
+        candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ quality_ok: true, category: "tops", subcategory: "T-Shirt", name: "Navy Tee" }}) }}] }} }}],
+      }}), {{ status: 200 }});
+    }}
+    if (ai.GEMINI_IMAGE_MODELS.includes(model)) {{
+      assert.deepEqual(body.generationConfig.responseModalities, ["TEXT", "IMAGE"]);
+      return new Response(JSON.stringify({{ error: {{ message: "not found" }} }}), {{ status: 404 }});
+    }}
+    if (model === "gemini-nano-banana-3") {{
+      assert.deepEqual(body.generationConfig.responseModalities, ["TEXT", "IMAGE"]);
+      return new Response(JSON.stringify({{
+        candidates: [{{ content: {{ parts: [{{ inline_data: {{ mime_type: "image/png", data: "{TINY_PNG_B64}" }} }}] }} }}],
+      }}), {{ status: 200 }});
+    }}
+    throw new Error("Unexpected URL: " + url);
+  }};
+
+  const scanned = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "k" }});
+  assert.equal(scanned.ai_source, "gemini");
+  assert.equal(scanned.category, "tops");
+
+  const personRes = await ai.validatePersonPhoto({{ imageData: "{TINY_DATA_URL}", geminiApiKey: "k" }});
+  assert.equal(personRes.valid, true);
+  assert.equal(personRes.source, "gemini");
+
+  const featRes = await ai.checkGeminiFeatures("k");
+  assert.equal(featRes.text_vision.ok, true);
+  assert.equal(featRes.text_vision.model, "gemini-3.8-flash");
+  assert.equal(featRes.image_gen.ok, true);
+  assert.equal(featRes.image_gen.model, "gemini-nano-banana-3");
+  assert.equal(featRes.image_gen.paid_tier_required, false);
+}} finally {{
+  globalThis.fetch = origFetch;
+}}
+
+// Verify GET /api/validate-person-photo returns 404 (not ReferenceError 500)
+const getValidateResp = await onRequest({{
+  request: new Request("https://example.test/api/validate-person-photo", {{ method: "GET" }}),
+  env: {{}},
+}});
+assert.equal(getValidateResp.status, 404);
+
+// Verify POST /api/ai/check-features enforces auth & rejects empty key cleanly
+const blockedResp = await onRequest({{
+  request: new Request("https://example.test/api/ai/check-features", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "stranger@example.com" }},
+    body: JSON.stringify({{ gemini_api_key: "abc" }}),
+  }}),
+  env: {{}},
+}});
+assert.equal(blockedResp.status, 403);
+
+const emptyKeyResp = await onRequest({{
+  request: new Request("https://example.test/api/ai/check-features", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    body: JSON.stringify({{ gemini_api_key: "" }}),
+  }}),
+  env: {{}},
+}});
+assert.equal(emptyKeyResp.status, 400);
+
+console.log("JS_PARITY_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"Node parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("JS_PARITY_OK", proc.stdout)
 
 
 if __name__ == "__main__":

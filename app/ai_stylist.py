@@ -21,10 +21,31 @@ CATEGORIES = ("tops", "bottoms", "outerwear", "dresses", "shoes", "accessories")
 
 GEMINI_TEXT_VISION_MODELS = (
     "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-3.1-flash-lite",
     "gemini-flash-latest",
     "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
+)
+
+GEMINI_IMAGE_MODELS = (
+    "gemini-3.1-flash-lite-image",
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-image",
+    "gemini-2.5-flash-image",
+)
+
+TEXT_VISION_FEATURES = (
+    "Photo Scan",
+    "Stylist",
+    "Trip Planner",
+    "Piece Suggester",
+    "Look Concepts",
+)
+IMAGE_GEN_FEATURES = ("AI Lookbook Images", "Virtual Try-On")
+FEATURE_CHECK_SWATCH_PROMPT = "A plain minimalist off-white studio fabric swatch"
+PAID_TIER_BILLING_ERROR = (
+    "Nano Banana / Gemini image models require Google AI Studio Paid Tier billing. "
+    "Photo Scan, Stylist, Trip Planner, Piece Suggester, and Look Concepts work on the Free Tier."
 )
 
 DEFAULT_SUBCATEGORIES: Dict[str, List[str]] = {
@@ -168,14 +189,53 @@ def _extract_json_block(text: str) -> Dict[str, Any]:
     return json.loads(cleaned)
 
 
+def _is_paid_tier_message(raw_msg: str) -> bool:
+    low = (raw_msg or "").strip().lower()
+    return any(
+        k in low
+        for k in ("limit: 0", "free tier", "free_tier", "billing", "not enabled", "paid tier")
+    )
+
+
+def _is_invalid_key_classified(classified_msg: str) -> bool:
+    low = (classified_msg or "").lower()
+    return "api key is invalid" in low or "lacks permission" in low
+
+
+def _build_generation_config(
+    model: str,
+    max_output_tokens: Optional[int] = None,
+    use_json: bool = True,
+    temperature: float = 0.25,
+) -> Dict[str, Any]:
+    """Build generationConfig compatible with Gemini 4 and Gemini 3.x / Flash-Lite models."""
+    low = (model or "").strip().lower()
+    is_gemini4 = low.startswith("gemini-4") or "/gemini-4" in low
+    cfg: Dict[str, Any] = {}
+    if not is_gemini4:
+        cfg["temperature"] = temperature
+    if use_json:
+        cfg["responseMimeType"] = "application/json"
+    if max_output_tokens is not None:
+        tok = int(max_output_tokens)
+        cfg["maxOutputTokens"] = max(tok, 2048) if is_gemini4 else tok
+    if is_gemini4:
+        cfg["thinkingConfig"] = {"thinkingLevel": "low"}
+    return cfg
+
+
 def _classify_gemini_error(status: int = 0, raw_msg: str = "") -> str:
     msg = (raw_msg or "").strip()
     low = msg.lower()
-    if status in (400, 401, 403) or any(k in low for k in ("api key", "permission", "unauthenticated", "forbidden")):
+    if any(k in low for k in ("api key", "api_key_invalid", "unauthenticated")):
+        return "Your Gemini API key is invalid or lacks permission. Check or replace it in Settings."
+    if _is_paid_tier_message(msg):
+        return PAID_TIER_BILLING_ERROR
+    if status in (401, 403) or "permission" in low:
         return "Your Gemini API key is invalid or lacks permission. Check or replace it in Settings."
     if status == 429 or any(k in low for k in ("quota", "rate limit", "resource_exhausted")):
         return "Your Gemini API quota is temporarily exceeded. Wait a minute or check your Google AI Studio quota."
-    if status == 404 or any(k in low for k in ("not found", "not supported")):
+    if status == 404 or any(k in low for k in ("not found", "not supported", "no longer available")):
         return (
             f"The requested Gemini model isn't available for this API key ({msg})."
             if msg
@@ -191,7 +251,17 @@ def _read_gemini_http_error(exc: urllib.error.HTTPError) -> str:
     try:
         err_body = json.loads(exc.read().decode("utf-8"))
         if isinstance(err_body, dict) and isinstance(err_body.get("error"), dict):
-            raw_msg = str(err_body["error"].get("message") or raw_msg)
+            err_obj = err_body["error"]
+            raw_msg = str(err_obj.get("message") or raw_msg)
+            details = err_obj.get("details")
+            if isinstance(details, list):
+                reasons = [
+                    str(d.get("reason") or "")
+                    for d in details
+                    if isinstance(d, dict) and d.get("reason")
+                ]
+                if reasons and not any(r.lower() in raw_msg.lower() for r in reasons):
+                    raw_msg = f"{raw_msg} ({', '.join(reasons)})"
     except Exception:
         pass
     return _classify_gemini_error(exc.code, raw_msg)
@@ -203,29 +273,37 @@ def _call_gemini_with_error(
     image_b64: Optional[str] = None,
     mime_type: str = "image/jpeg",
     timeout: int = 20,
+    max_output_tokens: Optional[int] = None,
+    extra_images: Optional[List[Tuple[str, str]]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """Call Gemini 2.5 Flash API and return (parsed_json, error_message)."""
-    if not api_key:
+    """Call Gemini text/vision API with model fallback and return (parsed_json, error_message)."""
+    key = (api_key or "").strip()
+    if not key:
         return None, None
     parts: List[Dict[str, Any]] = [{"text": prompt}]
     if image_b64:
         parts.append({"inline_data": {"mime_type": mime_type or "image/jpeg", "data": image_b64}})
+    if extra_images:
+        for img_data, img_mime in extra_images:
+            if img_data:
+                parts.append({"inline_data": {"mime_type": img_mime or "image/jpeg", "data": img_data}})
 
-    payload = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {
-            "temperature": 0.25,
-            "responseMimeType": "application/json",
-        },
-    }
-    models = GEMINI_TEXT_VISION_MODELS
-    last_err = None
-    for model in models:
+    models = list(GEMINI_TEXT_VISION_MODELS)
+    last_err: Optional[str] = None
+    saw_unavailable = False
+
+    def _try_model(model: str) -> Tuple[Optional[Dict[str, Any]], Optional[str], bool, bool]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        payload = {
+            "contents": [{"parts": parts}],
+            "generationConfig": _build_generation_config(
+                model, max_output_tokens=max_output_tokens, use_json=True
+            ),
+        }
         req = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "x-goog-api-key": api_key.strip()},
+            headers={"Content-Type": "application/json", "x-goog-api-key": key},
             method="POST",
         )
         try:
@@ -233,22 +311,53 @@ def _call_gemini_with_error(
                 body = json.loads(resp.read().decode("utf-8"))
             candidates = body.get("candidates") or []
             if not candidates:
-                return None, "Gemini returned an empty response."
-            text_parts = candidates[0].get("content", {}).get("parts", [])
-            combined = "\n".join(p.get("text", "") for p in text_parts)
+                return None, "Gemini returned an empty response.", False, False
+            text_parts = (candidates[0].get("content") or {}).get("parts") or []
+            non_thought = [p for p in text_parts if isinstance(p, dict) and not p.get("thought")]
+            combined = "\n".join(str(p.get("text") or "") for p in non_thought)
+            if not combined.strip():
+                return None, "Gemini returned an empty response.", False, False
             parsed = _extract_json_block(combined)
             if not parsed:
-                return None, "Gemini returned an unexpected response format."
-            return parsed, None
+                return None, "Gemini returned an unexpected response format.", False, False
+            return parsed, None, False, False
         except urllib.error.HTTPError as exc:
-            last_err = _read_gemini_http_error(exc)
-            if exc.code == 404 or exc.code >= 500 or "model isn't available" in last_err.lower():
-                continue
-            return None, last_err
+            err = _read_gemini_http_error(exc)
+            if _is_invalid_key_classified(err):
+                return None, err, False, False
+            unavail = (
+                exc.code in (400, 404)
+                or exc.code >= 500
+                or "model isn't available" in err.lower()
+            )
+            if unavail or _is_paid_tier_message(err):
+                return None, err, True, unavail
+            return None, err, False, False
         except (urllib.error.URLError, TimeoutError) as exc:
-            return None, f"Could not reach Google Gemini ({exc})."
+            return None, f"Could not reach Google Gemini ({exc}).", True, False
         except (json.JSONDecodeError, KeyError, ValueError):
-            return None, "Gemini returned an unexpected response format."
+            return None, "Gemini returned an unexpected response format.", False, False
+
+    for model in models:
+        parsed, err, should_retry, unavail = _try_model(model)
+        if parsed is not None:
+            return parsed, None
+        if err:
+            last_err = err
+        if unavail:
+            saw_unavailable = True
+        if not should_retry:
+            return None, last_err
+
+    if saw_unavailable:
+        discovered = _discover_gemini_flash_model(key)
+        if discovered and discovered not in models:
+            parsed, err, _retry, _unavail = _try_model(discovered)
+            if parsed is not None:
+                return parsed, None
+            if err:
+                last_err = err
+
     return None, last_err or "The requested Gemini model isn't available for this API key."
 
 
@@ -258,9 +367,19 @@ def _call_gemini(
     image_b64: Optional[str] = None,
     mime_type: str = "image/jpeg",
     timeout: int = 20,
+    max_output_tokens: Optional[int] = None,
+    extra_images: Optional[List[Tuple[str, str]]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Call Gemini 2.5 Flash API and return parsed JSON object if successful."""
-    data, _ = _call_gemini_with_error(api_key, prompt, image_b64=image_b64, mime_type=mime_type, timeout=timeout)
+    """Call Gemini API and return parsed JSON object if successful."""
+    data, _ = _call_gemini_with_error(
+        api_key,
+        prompt,
+        image_b64=image_b64,
+        mime_type=mime_type,
+        timeout=timeout,
+        max_output_tokens=max_output_tokens,
+        extra_images=extra_images,
+    )
     return data
 
 
@@ -628,6 +747,7 @@ def analyze_garment(
 
     clean_user_cat = user_category.strip().lower() if user_category and user_category.strip().lower() in CATEGORIES else ""
     api_key = (gemini_api_key or "").strip()
+    ai_warning: Optional[str] = None
     if api_key and image_b64:
         prompt = _build_garment_scan_prompt(
             has_back=bool(back_image_b64),
@@ -635,62 +755,41 @@ def analyze_garment(
             hint=hint,
             existing_subcategories=existing_subcategories,
         )
-        parts: List[Dict[str, Any]] = [
-            {"text": prompt},
-            {"inline_data": {"mime_type": mime_type or "image/jpeg", "data": image_b64}},
-        ]
-        if back_image_b64:
-            parts.append({"inline_data": {"mime_type": back_mime_type or "image/jpeg", "data": back_image_b64}})
-        payload_bytes = json.dumps(
-            {
-                "contents": [{"parts": parts}],
-                "generationConfig": {"temperature": 0.25, "responseMimeType": "application/json", "maxOutputTokens": 450},
-            }
-        ).encode("utf-8")
-        for model in GEMINI_TEXT_VISION_MODELS:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            req = urllib.request.Request(
-                url,
-                data=payload_bytes,
-                headers={"Content-Type": "application/json", "x-goog-api-key": api_key.strip()},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
-                combined = "\n".join(p.get("text", "") for p in body.get("candidates", [{}])[0].get("content", {}).get("parts", []))
-                ai_raw = _extract_json_block(combined)
-                if ai_raw:
-                    if ai_raw.get("quality_ok") is False:
-                        return {
-                            "quality_ok": False,
-                            "quality_reason": str(ai_raw.get("quality_reason") or "Photo is not clear enough for AI scan. Please retake or enter details manually."),
-                            "ai_source": "gemini",
-                        }
-                    if clean_user_cat and not ai_raw.get("category"):
-                        ai_raw["category"] = clean_user_cat
-                    normalized = _normalize_garment_fields(ai_raw, fallback_hex=dominant_hex)
-                    if clean_user_cat:
-                        normalized["category"] = clean_user_cat
-                    normalized["quality_ok"] = True
-                    normalized["ai_source"] = "gemini"
-                    normalized["ai_confidence"] = 0.94
-                    normalized["clarification_question"] = str(ai_raw.get("clarification_question") or "").strip()
-                    normalized["clarification_field"] = str(ai_raw.get("clarification_field") or "").strip()
-                    opts = ai_raw.get("clarification_options")
-                    normalized["clarification_options"] = [str(o) for o in opts[:4]] if isinstance(opts, list) else []
-                    return normalized
-            except urllib.error.HTTPError as exc:
-                err_body = ""
-                try:
-                    err_body = exc.read().decode("utf-8", errors="ignore").lower()
-                except Exception:
-                    pass
-                if exc.code in (404, 500, 502, 503, 504) or "no longer available" in err_body or "not found" in err_body:
-                    continue
-                break
-            except Exception:
-                continue
+        extra_imgs = [(back_image_b64, back_mime_type or "image/jpeg")] if back_image_b64 else None
+        ai_raw, ai_err = _call_gemini_with_error(
+            api_key,
+            prompt,
+            image_b64=image_b64,
+            mime_type=mime_type,
+            timeout=20,
+            max_output_tokens=450,
+            extra_images=extra_imgs,
+        )
+        if ai_raw:
+            if ai_raw.get("quality_ok") is False:
+                return {
+                    "quality_ok": False,
+                    "quality_reason": str(
+                        ai_raw.get("quality_reason")
+                        or "Photo is not clear enough for AI scan. Please retake or enter details manually."
+                    ),
+                    "ai_source": "gemini",
+                }
+            if clean_user_cat and not ai_raw.get("category"):
+                ai_raw["category"] = clean_user_cat
+            normalized = _normalize_garment_fields(ai_raw, fallback_hex=dominant_hex)
+            if clean_user_cat:
+                normalized["category"] = clean_user_cat
+            normalized["quality_ok"] = True
+            normalized["ai_source"] = "gemini"
+            normalized["ai_confidence"] = 0.94
+            normalized["clarification_question"] = str(ai_raw.get("clarification_question") or "").strip()
+            normalized["clarification_field"] = str(ai_raw.get("clarification_field") or "").strip()
+            opts = ai_raw.get("clarification_options")
+            normalized["clarification_options"] = [str(o) for o in opts[:4]] if isinstance(opts, list) else []
+            return normalized
+        if ai_err:
+            ai_warning = ai_err
 
     local_res = _local_smart_scan(
         filename=filename,
@@ -699,6 +798,8 @@ def analyze_garment(
         secondary_hex=secondary_hex,
         extracted_hexes=extracted_hexes,
     )
+    if ai_warning:
+        local_res["ai_warning"] = ai_warning
     if clean_user_cat:
         if local_res.get("category") != clean_user_cat:
             local_res["category"] = clean_user_cat
@@ -1080,6 +1181,7 @@ def recommend_outfits(
 
     # Optional Gemini editorial polish on top outfits
     api_key = (gemini_api_key or "").strip()
+    ai_warning: Optional[str] = None
     if api_key and picked:
         summary_payload = [
             {
@@ -1099,11 +1201,13 @@ def recommend_outfits(
             f"Outfits: {json.dumps(summary_payload)}\n"
             'Return ONLY JSON: {"notes": ["note 0", "note 1", "note 2"]}'
         )
-        ai_notes = _call_gemini(api_key, prompt, timeout=12)
+        ai_notes, ai_err = _call_gemini_with_error(api_key, prompt, timeout=12)
         if ai_notes and isinstance(ai_notes.get("notes"), list):
             for idx, note in enumerate(ai_notes["notes"][: len(picked)]):
                 if isinstance(note, str) and note.strip():
                     picked[idx]["stylist_note"] = note.strip()
+        elif ai_err:
+            ai_warning = ai_err
 
     for idx, o in enumerate(picked):
         if not o.get("stylist_note"):
@@ -1115,16 +1219,26 @@ def recommend_outfits(
         o["rank"] = idx + 1
 
     missing = [c for c in ("tops", "bottoms", "shoes") if not by_cat[c] and not by_cat["dresses"]]
-    return {
+    out_res: Dict[str, Any] = {
         "outfits": picked,
         "missing_categories": missing,
         "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
     }
+    if ai_warning:
+        out_res["ai_warning"] = ai_warning
+    return out_res
 
 
-def _call_gemini_image_with_error(api_key: str, prompt: str, ref_image_data_url: str = "") -> Tuple[Optional[str], Optional[str]]:
-    if not api_key:
-        return None, "No Gemini API key provided."
+def _call_gemini_image_detailed(
+    api_key: str,
+    prompt: str,
+    ref_image_data_url: str = "",
+    timeout: int = 30,
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Call Gemini image models with discovery fallback; return (data_url, model_used, error)."""
+    key = (api_key or "").strip()
+    if not key:
+        return None, None, "No Gemini API key provided."
     parts: List[Dict[str, Any]] = [{"text": prompt}]
     raw_ref = (ref_image_data_url or "").strip()
     if raw_ref:
@@ -1137,35 +1251,83 @@ def _call_gemini_image_with_error(api_key: str, prompt: str, ref_image_data_url:
                 mime = m.group(1)
         if b64:
             parts.append({"inline_data": {"mime_type": mime, "data": b64}})
-    last_error = "Could not generate image with your Gemini API key."
-    for model in ("gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"):
+
+    payload_bytes = json.dumps(
+        {
+            "contents": [{"parts": parts}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
+        }
+    ).encode("utf-8")
+
+    models = list(GEMINI_IMAGE_MODELS)
+    last_error: Optional[str] = None
+    paid_tier_error: Optional[str] = None
+    saw_unavailable = False
+
+    def _try_image_model(model: str) -> Tuple[Optional[str], Optional[str], bool, bool]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         req = urllib.request.Request(
             url,
-            data=json.dumps(
-                {
-                    "contents": [{"parts": parts}],
-                    "generationConfig": {"responseModalities": ["IMAGE"]},
-                }
-            ).encode("utf-8"),
-            headers={"Content-Type": "application/json", "x-goog-api-key": api_key.strip()},
+            data=payload_bytes,
+            headers={"Content-Type": "application/json", "x-goog-api-key": key},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-            out_parts = body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            candidates = body.get("candidates") or []
+            out_parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
             for p in out_parts:
+                if not isinstance(p, dict):
+                    continue
                 inline = p.get("inlineData") or p.get("inline_data")
-                if inline and inline.get("data"):
-                    mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
-                    return f"data:{mime};base64,{inline['data']}", None
-            last_error = "Gemini did not return an image. Try a different prompt or photo."
+                if isinstance(inline, dict) and inline.get("data"):
+                    out_mime = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+                    return f"data:{out_mime};base64,{inline['data']}", None, False, False
+            return None, "Gemini did not return an image. Try a different prompt or photo.", True, False
         except urllib.error.HTTPError as exc:
-            last_error = _read_gemini_http_error(exc)
+            err = _read_gemini_http_error(exc)
+            if _is_invalid_key_classified(err):
+                return None, err, False, False
+            unavail = (
+                exc.code in (400, 404)
+                or exc.code >= 500
+                or "model isn't available" in err.lower()
+            )
+            return None, err, True, unavail
         except Exception as exc:
-            last_error = f"Could not reach Google Gemini ({exc})."
-    return None, last_error
+            return None, f"Could not reach Google Gemini ({exc}).", True, False
+
+    for model in models:
+        img_url, err, should_retry, unavail = _try_image_model(model)
+        if img_url:
+            return img_url, model, None
+        if err:
+            last_error = err
+            if _is_paid_tier_message(err):
+                paid_tier_error = err
+        if unavail:
+            saw_unavailable = True
+        if not should_retry:
+            return None, None, paid_tier_error or last_error
+
+    if saw_unavailable and not paid_tier_error:
+        discovered = _discover_gemini_image_model(key)
+        if discovered and discovered not in models:
+            img_url, err, _retry, _unavail = _try_image_model(discovered)
+            if img_url:
+                return img_url, discovered, None
+            if err:
+                last_error = err
+                if _is_paid_tier_message(err):
+                    paid_tier_error = err
+
+    return None, None, paid_tier_error or last_error or "Could not generate image with your Gemini API key."
+
+
+def _call_gemini_image_with_error(api_key: str, prompt: str, ref_image_data_url: str = "") -> Tuple[Optional[str], Optional[str]]:
+    img, _model, err = _call_gemini_image_detailed(api_key, prompt, ref_image_data_url)
+    return img, err
 
 
 def _call_gemini_image(api_key: str, prompt: str, ref_image_data_url: str = "") -> Optional[str]:
@@ -1416,27 +1578,62 @@ def generate_trend_tryon(
     return {"imageUrl": img}
 
 
+def _list_gemini_models(api_key: str, timeout: int = 8) -> List[Dict[str, Any]]:
+    """Query Google's v1beta/models endpoint and return model descriptor dicts."""
+    url = "https://generativelanguage.googleapis.com/v1beta/models"
+    req = urllib.request.Request(url, headers={"x-goog-api-key": api_key.strip()}, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    models = data.get("models")
+    return models if isinstance(models, list) else []
+
+
 def _discover_gemini_flash_model(api_key: str) -> Optional[str]:
-    """Query Google's ListModels endpoint to find an available generateContent model for this key."""
+    """Query Google's ListModels endpoint to find an available generateContent text/vision model."""
     try:
-        url = "https://generativelanguage.googleapis.com/v1beta/models"
-        req = urllib.request.Request(url, headers={"x-goog-api-key": api_key.strip()}, method="GET")
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        usable = []
-        for m in data.get("models") or []:
+        usable: List[str] = []
+        for m in _list_gemini_models(api_key):
             methods = m.get("supportedGenerationMethods") or []
             if "generateContent" not in methods:
                 continue
             name = str(m.get("name") or "").replace("models/", "")
-            if name and not re.search(r"embedding|imagen|veo|tts|audio|robotics", name, re.I):
+            if name and not re.search(
+                r"embedding|imagen|veo|tts|audio|robotics|nano-banana|image", name, re.I
+            ):
                 usable.append(name)
+        pool = [n for n in usable if n not in GEMINI_TEXT_VISION_MODELS] or usable
         for pred in (
             lambda n: "flash" in n.lower() and not any(x in n.lower() for x in ("image", "lite", "8b")),
             lambda n: "flash" in n.lower(),
             lambda _n: True,
         ):
-            for n in usable:
+            for n in pool:
+                if pred(n):
+                    return n
+        return None
+    except Exception:
+        return None
+
+
+def _discover_gemini_image_model(api_key: str) -> Optional[str]:
+    """Query Google's ListModels endpoint for any generateContent image / nano-banana model."""
+    try:
+        usable: List[str] = []
+        for m in _list_gemini_models(api_key):
+            methods = m.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            name = str(m.get("name") or "").replace("models/", "")
+            low = name.lower()
+            if name and ("image" in low or "nano-banana" in low) and "imagen" not in low:
+                usable.append(name)
+        pool = [n for n in usable if n not in GEMINI_IMAGE_MODELS] or usable
+        for pred in (
+            lambda n: "nano-banana" in n.lower(),
+            lambda n: "flash-lite-image" in n.lower() or "flash-image" in n.lower(),
+            lambda _n: True,
+        ):
+            for n in pool:
                 if pred(n):
                     return n
         return None
@@ -1449,17 +1646,20 @@ def verify_gemini_api_key(gemini_api_key: str = "") -> Dict[str, Any]:
     api_key = (gemini_api_key or "").strip()
     if not api_key:
         return {"valid": False, "error": "Please enter a Gemini API key."}
-    payload = json.dumps(
-        {
-            "contents": [{"parts": [{"text": "Reply OK"}]}],
-            "generationConfig": {"maxOutputTokens": 4, "temperature": 0},
-        }
-    ).encode("utf-8")
     models = list(GEMINI_TEXT_VISION_MODELS)
     last_err = None
+    saw_unavailable = False
 
     def _try_model(model: str) -> Tuple[bool, int, Optional[str]]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        payload = json.dumps(
+            {
+                "contents": [{"parts": [{"text": "Reply OK"}]}],
+                "generationConfig": _build_generation_config(
+                    model, max_output_tokens=4, use_json=False, temperature=0
+                ),
+            }
+        ).encode("utf-8")
         req = urllib.request.Request(
             url,
             data=payload,
@@ -1480,26 +1680,86 @@ def verify_gemini_api_key(gemini_api_key: str = "") -> Dict[str, Any]:
                 last_err = err
             except urllib.error.HTTPError as exc:
                 last_err = _read_gemini_http_error(exc)
-                if exc.code == 404 or exc.code >= 500 or "model isn't available" in last_err.lower():
+                if _is_invalid_key_classified(last_err):
+                    return {"valid": False, "error": last_err}
+                if exc.code in (400, 404) or exc.code >= 500 or "model isn't available" in last_err.lower():
+                    saw_unavailable = True
                     continue
                 return {"valid": False, "error": last_err}
             except (TimeoutError, urllib.error.URLError) as exc:
                 last_err = f"Could not reach Google Gemini ({exc})."
                 continue
-        discovered = _discover_gemini_flash_model(api_key)
-        if discovered and discovered not in models:
-            try:
-                ok, _st, err = _try_model(discovered)
-                if ok:
-                    return {"valid": True, "model": discovered}
-                last_err = err
-            except urllib.error.HTTPError as exc:
-                last_err = _read_gemini_http_error(exc)
-            except (TimeoutError, urllib.error.URLError) as exc:
-                last_err = f"Could not reach Google Gemini ({exc})."
+        if saw_unavailable:
+            discovered = _discover_gemini_flash_model(api_key)
+            if discovered and discovered not in models:
+                try:
+                    ok, _st, err = _try_model(discovered)
+                    if ok:
+                        return {"valid": True, "model": discovered}
+                    last_err = err
+                except urllib.error.HTTPError as exc:
+                    last_err = _read_gemini_http_error(exc)
+                except (TimeoutError, urllib.error.URLError) as exc:
+                    last_err = f"Could not reach Google Gemini ({exc})."
     except Exception as exc:
         return {"valid": False, "error": f"Could not reach Google Gemini ({exc})."}
     return {"valid": False, "error": last_err or "The requested Gemini model isn't available for this API key."}
+
+
+def check_gemini_features(gemini_api_key: str = "") -> Dict[str, Any]:
+    """Probe both text/vision and image-generation capabilities for a Gemini API key."""
+    api_key = (gemini_api_key or "").strip()
+    if not api_key:
+        err = "Please enter a Gemini API key."
+        return {
+            "valid": False,
+            "error": err,
+            "text_vision": {
+                "ok": False,
+                "model": None,
+                "features": list(TEXT_VISION_FEATURES),
+                "error": err,
+            },
+            "image_gen": {
+                "ok": False,
+                "model": None,
+                "paid_tier_required": False,
+                "features": list(IMAGE_GEN_FEATURES),
+                "error": err,
+            },
+        }
+
+    tv_res = verify_gemini_api_key(api_key)
+    tv_ok = bool(tv_res.get("valid"))
+    tv_err = None if tv_ok else (tv_res.get("error") or "Could not verify Gemini text/vision access.")
+
+    if not tv_ok and tv_err and _is_invalid_key_classified(tv_err):
+        img_url, img_model, img_err = None, None, tv_err
+    else:
+        img_url, img_model, img_err = _call_gemini_image_detailed(
+            api_key, FEATURE_CHECK_SWATCH_PROMPT, timeout=20
+        )
+
+    img_ok = bool(img_url)
+    paid_req = bool(not img_ok and img_err and _is_paid_tier_message(img_err))
+    valid = tv_ok or img_ok
+    return {
+        "valid": valid,
+        "error": None if valid else (tv_err or img_err),
+        "text_vision": {
+            "ok": tv_ok,
+            "model": tv_res.get("model") if tv_ok else None,
+            "features": list(TEXT_VISION_FEATURES),
+            "error": tv_err,
+        },
+        "image_gen": {
+            "ok": img_ok,
+            "model": img_model if img_ok else None,
+            "paid_tier_required": paid_req,
+            "features": list(IMAGE_GEN_FEATURES),
+            "error": None if img_ok else img_err,
+        },
+    }
 
 
 PACKING_STRATEGIES: Dict[str, Dict[str, str]] = {
