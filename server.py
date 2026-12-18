@@ -236,7 +236,18 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 self._send_json(200 if access["allowed"] else 403, access)
                 return
 
-            if path in ("/api/ai/verify-key", "/api/ai/check-features", "/api/analyze", "/api/recommend", "/api/trip-plan", "/api/suggest-pieces"):
+            if path in (
+                "/api/ai/verify-key",
+                "/api/ai/check-features",
+                "/api/analyze",
+                "/api/recommend",
+                "/api/trip-plan",
+                "/api/suggest-pieces",
+                "/api/explore-generate",
+                "/api/explore-weekly",
+                "/api/validate-person-photo",
+                "/api/explore-tryon",
+            ):
                 user_email = str(
                     self.headers.get("X-Atelier-User-Email")
                     or body.get("user_email")
@@ -263,6 +274,16 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         {
                             "error": "Piece Suggester is a Tier 2 feature. Sign in with a Tier 2 allowlisted account to unlock it.",
                             "required_tier": 2,
+                            "current_tier": access.get("tier", 0),
+                        },
+                    )
+                    return
+                if path in ("/api/explore-generate", "/api/explore-weekly", "/api/explore-tryon") and not access.get("features", {}).get("fashion_trends"):
+                    self._send_json(
+                        403,
+                        {
+                            "error": "Fashion Trends is a Tier 1+ feature. Sign in with an allowlisted Google account to unlock it.",
+                            "required_tier": 1,
                             "current_tier": access.get("tier", 0),
                         },
                     )
@@ -372,11 +393,6 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/explore-generate":
-                user_email = self.headers.get("X-Atelier-User-Email") or body.get("user_email") or ""
-                access = evaluate_access(str(user_email))
-                if not access["allowed"]:
-                    self._send_json(403, access)
-                    return
                 try:
                     look = generate_explore_look(
                         gender=str(body.get("gender", "female")),
@@ -391,11 +407,6 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/explore-weekly":
-                user_email = self.headers.get("X-Atelier-User-Email") or body.get("user_email") or ""
-                access = evaluate_access(str(user_email))
-                if not access["allowed"]:
-                    self._send_json(403, access)
-                    return
                 try:
                     model_photo = str(body.get("model_photo_data", ""))
                     looks = generate_weekly_explore_looks(
@@ -422,11 +433,6 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/validate-person-photo":
-                user_email = self.headers.get("X-Atelier-User-Email") or body.get("user_email") or ""
-                access = evaluate_access(str(user_email))
-                if not access["allowed"]:
-                    self._send_json(403, access)
-                    return
                 res = validate_person_photo(
                     image_data=str(body.get("image_data", "")),
                     gemini_api_key=str(body.get("gemini_api_key", "")),
@@ -438,11 +444,6 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/explore-tryon":
-                user_email = self.headers.get("X-Atelier-User-Email") or body.get("user_email") or ""
-                access = evaluate_access(str(user_email))
-                if not access["allowed"]:
-                    self._send_json(403, access)
-                    return
                 try:
                     res = generate_trend_tryon(
                         title=str(body.get("title", "")),

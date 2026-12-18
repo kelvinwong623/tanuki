@@ -956,6 +956,7 @@ export async function recommendOutfits({
   anchorItemId = null,
   limit = 3,
   geminiApiKey = "",
+  timeOfDay = "all_day",
   env = {},
 }) {
   if (!wardrobe.length) {
@@ -966,9 +967,24 @@ export async function recommendOutfits({
     };
   }
 
+  const todLabels = {
+    all_day: "All Day",
+    day: "Daytime",
+    night: "Nighttime",
+    morning: "Morning",
+    afternoon: "Afternoon",
+    evening: "Evening",
+  };
+  const todKey = String(timeOfDay || "all_day").trim().toLowerCase();
+  const todLabel = todLabels[todKey] || "All Day";
+  const effectiveOccasion =
+    !occasion && (todKey === "night" || todKey === "evening")
+      ? "Evening / Night Out"
+      : occasion;
+
   const { scored, byCat } = buildScoredOutfitCandidates({
     wardrobe,
-    occasion,
+    occasion: effectiveOccasion,
     tempF,
     condition,
     trend,
@@ -1013,7 +1029,7 @@ export async function recommendOutfits({
     }));
     const prompt =
       "You are a modern personal fashion stylist. Write one crisp, practical 2-sentence styling insight " +
-      `for each outfit below tailored to: Occasion='${occasion || "Everyday"}', Temp=${tempF}F, ` +
+      `for each outfit below tailored to: Occasion='${effectiveOccasion || "Everyday"}', TimeOfDay='${todLabel}', Temp=${tempF}F, ` +
       `Weather=${condition}, Trend='${(TREND_PROFILES[trend] || TREND_PROFILES.balanced).label}'.\n` +
       `Outfits: ${JSON.stringify(summaryPayload)}\n` +
       'Return ONLY JSON: {"notes": ["note 0", "note 1", "note 2"]}';
@@ -1030,7 +1046,7 @@ export async function recommendOutfits({
   picked.forEach((o, idx) => {
     if (!o.stylist_note) {
       const piecesStr = o.items.slice(0, 3).map((i) => i.name).join(" + ");
-      o.stylist_note = `${o.harmony_type}: ${piecesStr} balances color, ${tempF}°F comfort, and ${(TREND_PROFILES[trend] || TREND_PROFILES.balanced).label} proportions.`;
+      o.stylist_note = `${o.harmony_type}: ${piecesStr} balances color, ${todLabel.toLowerCase()} ${tempF}°F comfort, and ${(TREND_PROFILES[trend] || TREND_PROFILES.balanced).label} proportions.`;
     }
     o.rank = idx + 1;
   });

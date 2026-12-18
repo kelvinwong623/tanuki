@@ -187,6 +187,34 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertGreaterEqual(len(cities["cities"]), 1)
         self.assertTrue(any("Tokyo" in c["name"] for c in cities["cities"]))
 
+        # Verify time_of_day forwarding & fashion_trends tier/dev-override gating on server.py
+        status, night_rec = api_req(
+            self.base_url,
+            "POST",
+            "/api/recommend",
+            {
+                "wardrobe": light_wardrobe,
+                "occasion": "",
+                "temp_f": 60,
+                "condition": "clear",
+                "time_of_day": "night",
+                "limit": 1,
+            },
+            extra_headers=auth_headers,
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("nighttime", night_rec["outfits"][0]["stylist_note"].lower())
+
+        st, denied_t0 = api_req(
+            self.base_url,
+            "POST",
+            "/api/explore-tryon",
+            {"title": "Test Look", "pieces": [], "model_photo_data": TINY_DATA_URL},
+            extra_headers={**auth_headers, "X-Atelier-Dev-Tier": "0"},
+        )
+        self.assertEqual(st, 403)
+        self.assertEqual(denied_t0.get("required_tier"), 1)
+
         self.assertFalse((ROOT / "data").exists())
 
     def test_gemini_model_lists_and_generation_config(self) -> None:
@@ -520,6 +548,10 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertNotIn("/api/explore-tryon", get_section)
         self.assertIn('path === "/api/ai/check-features"', js_router)
         self.assertIn("checkGeminiFeatures", js_router)
+        post_section = js_router.split('if (method === "POST")')[1]
+        self.assertIn('path === "/api/validate-person-photo"', post_section)
+        self.assertIn('path === "/api/explore-tryon"', post_section)
+        self.assertIn("timeOfDay", js_router)
         self.assertIn('["TEXT", "IMAGE"]', js_ai)
         for m in GEMINI_TEXT_VISION_MODELS:
             self.assertIn(f'"{m}"', js_ai)
@@ -625,12 +657,118 @@ try {{
   globalThis.fetch = origFetch;
 }}
 
-// Verify GET /api/validate-person-photo returns 404 (not ReferenceError 500)
+// Verify GET /api/validate-person-photo & GET /api/explore-tryon return 404 (not ReferenceError 500)
 const getValidateResp = await onRequest({{
   request: new Request("https://example.test/api/validate-person-photo", {{ method: "GET" }}),
   env: {{}},
 }});
 assert.equal(getValidateResp.status, 404);
+
+const getTryOnResp = await onRequest({{
+  request: new Request("https://example.test/api/explore-tryon", {{ method: "GET" }}),
+  env: {{}},
+}});
+assert.equal(getTryOnResp.status, 404);
+
+// Verify POST /api/validate-person-photo is routed (200 on valid local stats, 400 on empty)
+const postValidateOk = await onRequest({{
+  request: new Request("https://example.test/api/validate-person-photo", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    body: JSON.stringify({{
+      image_data: "{TINY_DATA_URL}",
+      stats: {{ width: 320, height: 480, uniqueBuckets: 40, skinRatio: 0.12 }},
+    }}),
+  }}),
+  env: {{}},
+}});
+assert.equal(postValidateOk.status, 200);
+const postValidateOkJson = await postValidateOk.json();
+assert.equal(postValidateOkJson.valid, true);
+
+const postValidateEmpty = await onRequest({{
+  request: new Request("https://example.test/api/validate-person-photo", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    body: JSON.stringify({{ image_data: "" }}),
+  }}),
+  env: {{}},
+}});
+assert.equal(postValidateEmpty.status, 400);
+
+// Verify POST /api/explore-tryon is routed & tier-gated (403 on Tier 0, 400 on missing key, 200 with mocked image)
+const postTryOnTier0 = await onRequest({{
+  request: new Request("https://example.test/api/explore-tryon", {{
+    method: "POST",
+    headers: {{
+      "Content-Type": "application/json",
+      "X-Atelier-User-Email": "kelvinwong623@gmail.com",
+      "X-Atelier-Dev-Tier": "0",
+    }},
+    body: JSON.stringify({{ title: "Test Look", pieces: [], model_photo_data: "{TINY_DATA_URL}" }}),
+  }}),
+  env: {{}},
+}});
+assert.equal(postTryOnTier0.status, 403);
+
+const postTryOnNoKey = await onRequest({{
+  request: new Request("https://example.test/api/explore-tryon", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    body: JSON.stringify({{ title: "Test Look", pieces: [], model_photo_data: "{TINY_DATA_URL}" }}),
+  }}),
+  env: {{}},
+}});
+assert.equal(postTryOnNoKey.status, 400);
+
+const origTryOnFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async () => new Response(JSON.stringify({{
+    candidates: [{{ content: {{ parts: [{{ inlineData: {{ mimeType: "image/png", data: "{TINY_PNG_B64}" }} }}] }} }}],
+  }}), {{ status: 200 }});
+  const postTryOnOk = await onRequest({{
+    request: new Request("https://example.test/api/explore-tryon", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+      body: JSON.stringify({{
+        title: "Minimalist Coat",
+        pieces: [{{ colorName: "Camel", name: "Overcoat" }}],
+        model_photo_data: "{TINY_DATA_URL}",
+        gemini_api_key: "test-key",
+      }}),
+    }}),
+    env: {{}},
+  }});
+  assert.equal(postTryOnOk.status, 200);
+  const tryOnJson = await postTryOnOk.json();
+  assert.equal(tryOnJson.imageUrl, "data:image/png;base64,{TINY_PNG_B64}");
+}} finally {{
+  globalThis.fetch = origTryOnFetch;
+}}
+
+// Verify POST /api/recommend forwards time_of_day cleanly
+const recNightResp = await onRequest({{
+  request: new Request("https://example.test/api/recommend", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    body: JSON.stringify({{
+      wardrobe: [
+        {{ id: "t1", name: "Black Shirt", category: "tops", primary_color: "Black", primary_hex: "#18181B" }},
+        {{ id: "b1", name: "Dark Trousers", category: "bottoms", primary_color: "Charcoal", primary_hex: "#3F3F46" }},
+        {{ id: "s1", name: "Chelsea Boots", category: "shoes", primary_color: "Black", primary_hex: "#18181B" }},
+      ],
+      occasion: "",
+      temp_f: 60,
+      condition: "clear",
+      time_of_day: "night",
+      limit: 1,
+    }}),
+  }}),
+  env: {{}},
+}});
+assert.equal(recNightResp.status, 200);
+const recNightJson = await recNightResp.json();
+assert.match(recNightJson.outfits[0].stylist_note.toLowerCase(), /nighttime/);
 
 // Verify POST /api/ai/check-features enforces auth & rejects empty key cleanly
 const blockedResp = await onRequest({{

@@ -229,6 +229,7 @@ export async function onRequest(context) {
           anchorItemId: body.anchor_item_id || null,
           limit: Number(body.limit ?? 3),
           geminiApiKey: String(body.gemini_api_key || ""),
+          timeOfDay: String(body.time_of_day || "all_day"),
           env,
         });
         return jsonResponse(200, result);
@@ -304,6 +305,30 @@ export async function onRequest(context) {
           return jsonResponse(200, { looks, shared_on_site: !modelPhoto.trim() });
         } catch (err) {
           return jsonResponse(400, { error: err.message || "Weekly trends generation failed." });
+        }
+      }
+
+      if (path === "/api/validate-person-photo") {
+        const result = await validatePersonPhoto({
+          imageData: String(body.image_data || ""),
+          geminiApiKey: String(body.gemini_api_key || ""),
+          stats: body.stats || null,
+        });
+        if (!result.valid) result.error = result.reason;
+        return jsonResponse(result.valid ? 200 : 400, result);
+      }
+
+      if (path === "/api/explore-tryon") {
+        try {
+          const result = await generateTrendTryOn({
+            title: String(body.title || ""),
+            pieces: Array.isArray(body.pieces) ? body.pieces : [],
+            modelPhotoData: String(body.model_photo_data || ""),
+            geminiApiKey: String(body.gemini_api_key || ""),
+          });
+          return jsonResponse(200, result);
+        } catch (err) {
+          return jsonResponse(400, { error: err.message || "Try-on generation failed." });
         }
       }
 
