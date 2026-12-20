@@ -177,7 +177,7 @@
               <span>Personal Gemini API Key (Optional)</span>
               <input type="password" id="setup-gemini-key" placeholder="Paste Gemini API key or leave blank" autocomplete="off" />
               <small class="field-hint">
-                Want smarter AI? Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio → API keys</a>, click <strong>+ Create API key</strong> (top-right), and copy the key (starts with <code>AQ.</code> or <code>AIza</code>). Saved only in your storage.
+                Want smarter AI? Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio → API keys</a>, click <strong>+ Create API key</strong> (top-right), and copy the key (starts with <code>AQ.</code> or <code>AIza</code>). Saved only in your storage. Free keys power Photo Scan, Stylist, Trip Planner, and Look Concepts; custom AI Lookbook photos &amp; Virtual Try-On require Google AI Studio Paid Tier billing.
               </small>
               <p id="setup-gemini-error" class="form-error hidden"></p>
             </label>
@@ -663,9 +663,10 @@
         </div>
 
         <div id="explore-api-reminder" class="info-banner api-reminder-banner hidden" style="margin-bottom:16px;">
-          <span><strong>Want to generate custom looks?</strong> Weekly trends work automatically. Add a free Gemini key in Settings to create new AI looks or try them on.</span>
+          <span><strong>Want custom AI looks?</strong> Weekly trends work automatically. A <strong>free</strong> Gemini key generates AI look concepts (shown with curated stock photos); <strong>AI-generated photos &amp; Virtual Try-On</strong> require Google AI Studio <strong>Paid Tier</strong> billing.</span>
           <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
         </div>
+        <div id="explore-tier-info" class="explore-tier-info hidden" style="margin-bottom:16px;" role="note" aria-live="polite"></div>
 
         <!-- SECTION 1: SAVED TRENDS -->
         <div id="saved-trends-section" class="trends-section">
@@ -707,7 +708,7 @@
                 <button type="button" class="pill" data-explore-gender="male">Male</button>
               </div>
               <input type="file" id="explore-model-photo-input" accept="image/*" class="hidden" />
-              <button type="button" id="explore-upload-photo-btn" class="btn btn-sm btn-secondary" title="Upload a photo of a person to use as your AI lookbook model">
+              <button type="button" id="explore-upload-photo-btn" class="btn btn-sm btn-secondary" title="Upload a photo of a person to verify (Free Tier) and use with Virtual Try-On (requires Gemini Paid Tier billing)">
                 + My Model Photo
               </button>
               <div id="explore-custom-model-chip" class="explore-custom-model-chip hidden">
@@ -987,7 +988,7 @@
                     <button type="button" id="setting-remove-model-btn" class="btn btn-sm btn-danger hidden">Remove Photo</button>
                   </div>
                 </div>
-                <small id="setting-model-photo-hint" class="field-hint">Stored only in your own browser or Google Drive. Used when clicking Try On (My Photo) on Fashion Trends with your Gemini key.</small>
+                <small id="setting-model-photo-hint" class="field-hint">Stored only in your own browser or Google Drive. Photo verification works on Gemini Free Tier; generating Virtual Try-On images requires Google AI Studio Paid Tier billing.</small>
               </div>
               <div class="two-col">
                 <label class="field">
@@ -1056,6 +1057,16 @@
                     <div id="gemini-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">No Gemini key added yet. Built-in scanning &amp; styling work without a key.</div>
                   </div>
                   <button type="button" id="gemini-open-modal-btn" class="btn btn-sm btn-secondary">+ Add Gemini API Key</button>
+                </div>
+                <div class="gemini-tier-guide" role="note" aria-label="Gemini API Free vs Paid Tier feature guide">
+                  <div class="gemini-tier-guide-row">
+                    <span class="gemini-tier-pill is-free">Free &amp; Paid Tier</span>
+                    <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
+                  </div>
+                  <div class="gemini-tier-guide-row">
+                    <span class="gemini-tier-pill is-paid">Paid Tier Only</span>
+                    <span class="gemini-tier-guide-text">Custom AI Lookbook Photos &amp; Virtual Try-On (requires billing enabled in <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>). Free Tier keys still generate AI look concepts paired with curated stock photos.</span>
+                  </div>
                 </div>
               </div>
               <div id="guest-ai-notice" class="info-banner hidden">
@@ -1455,13 +1466,23 @@
           <p id="modal-gemini-error" class="form-error hidden"></p>
         </label>
         <details id="gemini-key-instructions" class="setup-details" open>
-          <summary>How to get a free Gemini API key (1-minute setup)</summary>
+          <summary>How to get a Gemini API key (1-minute setup)</summary>
           <ol style="margin:8px 0 0;padding-left:18px;font-size:0.84rem;line-height:1.5;">
             <li>Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio (aistudio.google.com/app/apikey)</a> and sign in with your Google account. <em>(If it opens the Build page, click <strong>Dashboard → API keys</strong> in the bottom-left.)</em></li>
             <li>Click <strong>+ Create API key</strong> (top-right) and select <strong>Create API key in new project</strong> (or an existing project).</li>
             <li>Click <strong>Copy key</strong> (starts with <code>AQ.</code> or <code>AIza</code>), paste it above, and click <strong>Verify &amp; Save Key</strong>.</li>
           </ol>
         </details>
+        <div class="gemini-tier-guide is-compact" role="note" aria-label="Gemini API tier feature breakdown">
+          <div class="gemini-tier-guide-row">
+            <span class="gemini-tier-pill is-free">Free Tier</span>
+            <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
+          </div>
+          <div class="gemini-tier-guide-row">
+            <span class="gemini-tier-pill is-paid">Paid Tier Only</span>
+            <span class="gemini-tier-guide-text">Custom AI Lookbook Photos &amp; Virtual Try-On (requires Google AI Studio billing enabled).</span>
+          </div>
+        </div>
         <small class="field-hint" id="modal-gemini-quota-note">Free-tier quota estimate: ~755–910 tokens per 1-photo scan (~1,020–1,175 Front + Back), typically allowing ~15 scans/min and ~500–1,000 scans/day (varies by project). Remaining batch items auto-fallback to Local Smart Scan if quota is reached.</small>
         <div class="modal-footer-actions">
           <button type="button" id="gemini-modal-cancel-btn" class="btn btn-secondary" data-close-modal="gemini-key-modal">Cancel</button>

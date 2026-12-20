@@ -1416,13 +1416,50 @@ async function verifyGeminiKeyBeforeSave(keyVal, errorEl, submitBtn, idleLabel) 
 }
 
 let lastCheckedGeminiKey = "";
+let lastGeminiFeatureResult = null;
+
+function renderExploreTierInfo() {
+  const bar = $("#explore-tier-info");
+  if (!bar) return;
+  const isGuest = Boolean(state.access?.is_guest);
+  const hasGemini = isGeminiAiActive();
+  bar.classList.remove("is-paid-ready", "is-free-only");
+  if (isGuest || !hasGemini) {
+    bar.innerHTML = "";
+    bar.classList.add("hidden");
+    return;
+  }
+  const currentKey = getUserGeminiKey();
+  const hasFreshCheck = Boolean(lastGeminiFeatureResult && lastCheckedGeminiKey === currentKey);
+  const ig = hasFreshCheck ? (lastGeminiFeatureResult.image_gen || {}) : null;
+
+  if (ig?.ok) {
+    bar.classList.add("is-paid-ready");
+    bar.innerHTML = `<span class="explore-tier-info-body"><strong>✓ Gemini Paid Tier Image AI Ready:</strong> Your key supports AI look concepts, custom AI Lookbook photos, and Virtual Try-On.</span>`;
+  } else if (ig?.paid_tier_required) {
+    bar.classList.add("is-free-only");
+    bar.innerHTML = `
+      <span class="explore-tier-info-body"><strong>Free Tier Gemini Key Detected:</strong> <strong>+ Generate AI Look</strong> creates AI styling concepts with curated stock photos. Enable Google AI Studio Paid Tier billing to unlock custom AI photos &amp; Virtual Try-On.</span>
+      <button type="button" class="btn btn-sm btn-secondary" data-check-gemini-features="true">View Details in Settings →</button>
+    `;
+  } else {
+    bar.innerHTML = `
+      <span class="explore-tier-info-body"><strong>Gemini Tier Note:</strong> Free keys generate AI look concepts (paired with curated stock photos) &amp; verify your model photo. Custom AI look photos &amp; Virtual Try-On require Google AI Studio <strong>Paid Tier</strong> billing.</span>
+      <button type="button" class="btn btn-sm btn-secondary" data-check-gemini-features="true">Test Key Tier in Settings →</button>
+    `;
+  }
+  bar.classList.remove("hidden");
+}
 
 function resetGeminiFeatureCheck() {
   lastCheckedGeminiKey = "";
+  lastGeminiFeatureResult = null;
   const box = $("#gemini-feature-check-results");
-  if (!box) return;
-  box.innerHTML = "";
-  box.classList.add("hidden");
+  if (box) {
+    box.innerHTML = "";
+    box.classList.add("hidden");
+  }
+  renderExploreTierInfo();
 }
 
 function renderGeminiFeatureCheckRow(label, statusClass, statusText, detail = "") {
@@ -1436,8 +1473,12 @@ function renderGeminiFeatureCheckRow(label, statusClass, statusText, detail = ""
 }
 
 function renderGeminiFeatureCheckResults(res) {
+  lastGeminiFeatureResult = res || null;
   const box = $("#gemini-feature-check-results");
-  if (!box) return;
+  if (!box) {
+    renderExploreTierInfo();
+    return;
+  }
   const tv = res?.text_vision || {};
   const ig = res?.image_gen || {};
   const tvOk = Boolean(tv.ok);
@@ -1453,23 +1494,77 @@ function renderGeminiFeatureCheckResults(res) {
   const igStatusText = igOk
     ? (ig.model ? `✓ Working (${ig.model})` : "✓ Working")
     : (ig.paid_tier_required ? "Paid Tier Required" : "Unavailable");
-  const igDetail = igOk ? "" : (ig.error || "");
+  const igDetail = igOk
+    ? ""
+    : (ig.paid_tier_required
+        ? (ig.error
+            ? `${ig.error} Free Tier keys still generate AI look concepts paired with curated stock photos; enable billing in Google AI Studio to unlock custom AI photos & Virtual Try-On.`
+            : "Free Tier keys still generate AI look concepts paired with curated stock photos. Enable Paid Tier billing in Google AI Studio to unlock custom AI photos & Virtual Try-On.")
+        : (ig.error || ""));
 
   box.innerHTML = [
     renderGeminiFeatureCheckRow(
-      "Photo Scan, Stylist, Trip Planner & Piece Suggester",
+      "Photo Scan, Stylist, Trip Planner, Piece Suggester & Look Concepts",
       tvStatusClass,
       tvStatusText,
       tvDetail
     ),
     renderGeminiFeatureCheckRow(
-      "AI Look Images & Virtual Try-On",
+      "AI Lookbook Photos & Virtual Try-On",
       igStatusClass,
       igStatusText,
       igDetail
     ),
   ].join("");
   box.classList.remove("hidden");
+  renderExploreTierInfo();
+}
+
+async function runGeminiFeatureCheck({ silentToast = false } = {}) {
+  const btn = $("#gemini-test-features-btn");
+  const box = $("#gemini-feature-check-results");
+  const apiKey = getUserGeminiKey();
+  if (!apiKey) {
+    resetGeminiFeatureCheck();
+    if (!silentToast) toast("Add a Gemini API key in Settings first.", true);
+    return null;
+  }
+  if (btn?.disabled) return null;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Testing...";
+  }
+  lastCheckedGeminiKey = "";
+  lastGeminiFeatureResult = null;
+  if (box) {
+    box.innerHTML = `<div class="gemini-feature-detail">Checking which AI features your Gemini key supports...</div>`;
+    box.classList.remove("hidden");
+  }
+  try {
+    const res = await api("/api/ai/check-features", {
+      method: "POST",
+      body: JSON.stringify({ gemini_api_key: apiKey }),
+    });
+    if (getUserGeminiKey() !== apiKey) return null;
+    lastCheckedGeminiKey = apiKey;
+    renderGeminiFeatureCheckResults(res);
+    return res;
+  } catch (err) {
+    if (getUserGeminiKey() !== apiKey) return null;
+    const msg = err?.message || "Could not test Gemini AI features.";
+    lastCheckedGeminiKey = apiKey;
+    renderGeminiFeatureCheckResults({
+      text_vision: { ok: false, error: msg },
+      image_gen: { ok: false, paid_tier_required: false, error: msg },
+    });
+    if (!silentToast) toast(msg, true);
+    return null;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Test AI Features";
+    }
+  }
 }
 
 function syncUserUI() {
@@ -1492,6 +1587,7 @@ function syncUserUI() {
   $("#upload-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   $("#stylist-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   $("#explore-api-reminder")?.classList.toggle("hidden", !showApiReminder);
+  renderExploreTierInfo();
   $("#trip-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   $("#suggester-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   $("#trip-ai-active-banner")?.classList.toggle("hidden", !hasGemini);
@@ -1508,7 +1604,9 @@ function syncUserUI() {
   const genBtn = $("#explore-generate-btn");
   if (genBtn) {
     genBtn.disabled = !hasGemini;
-    genBtn.title = hasGemini ? "" : "Add a Gemini API key in Settings to enable";
+    genBtn.title = hasGemini
+      ? "Generates an AI look concept (Free Tier uses curated stock photos; Paid Tier generates a custom AI photo)"
+      : "Add a Gemini API key in Settings (Free Tier for concepts; Paid Tier for AI photos)";
   }
   const instr = $("#gemini-key-instructions");
   if (instr) instr.open = !hasGemini;
@@ -1587,7 +1685,7 @@ function syncUserUI() {
   }
   if ($("#gemini-key-saved-meta")) {
     $("#gemini-key-saved-meta").textContent = hasGemini
-      ? `Saved key (${masked}) in your ${state.storageMode === "gdrive" ? "Google Drive" : "browser"}.`
+      ? `Saved key (${masked}) in your ${state.storageMode === "gdrive" ? "Google Drive" : "browser"}. Text & vision AI active — use "Test AI Features" to verify Paid Tier image support.`
       : "";
   }
   if ($("#gemini-key-status")) {
@@ -3533,7 +3631,7 @@ function renderExploreCardHtml(ex, { isSavedSection = false } = {}) {
           ${
             isSavedSection
               ? `<button type="button" class="btn btn-danger btn-sm" data-remove-saved-trend="${esc(ex.id)}">Remove</button>`
-              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${getUserGeminiKey() ? "" : 'disabled title="Add a Gemini API key in Settings to enable"'}>Try On (My Photo)</button>`}
+              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${getUserGeminiKey() ? 'title="Requires a Gemini Paid Tier key in Google AI Studio"' : 'disabled title="Add a Paid Tier Gemini API key in Settings to enable Virtual Try-On"'}>Try On (My Photo)</button>`}
                  <button type="button" class="btn btn-secondary btn-sm" data-toggle-save-trend="${esc(ex.id)}">${saved ? "Saved ✓" : "Save Trend"}</button>`
           }
         </div>
@@ -6348,7 +6446,7 @@ function bindEvents() {
       state.tryOnImages = {};
       applyAppearanceSettings();
       await persistSettingsOnly();
-      toast("Person photo verified! Click 'Try On (My Photo)' on any weekly trend card.");
+      toast("Person photo verified! Click 'Try On (My Photo)' on any weekly trend card (requires Gemini Paid Tier billing for AI try-on images).");
     } catch (err) {
       toast(err.message || "Could not verify person photo.", true);
     }
@@ -6413,7 +6511,7 @@ function bindEvents() {
   $("#explore-generate-btn")?.addEventListener("click", async () => {
     const userKey = String(state.settings.gemini_api_key || "").trim();
     if (!userKey) {
-      toast("Add your own free Gemini API key in Settings to generate new AI Fashion Trends looks.", true);
+      toast("Add a Gemini API key in Settings to generate AI Fashion Trends looks (Free Tier creates concepts; Paid Tier enables AI photos).", true);
       switchView("account");
       openGeminiKeyModal();
       return;
@@ -6479,7 +6577,7 @@ function bindEvents() {
       }
       const userKey = String(state.settings.gemini_api_key || "").trim();
       if (!userKey) {
-        toast("Add your own free Gemini API key in Settings to generate a try-on image with your photo.", true);
+        toast("Add a Paid Tier Gemini API key in Settings to generate Virtual Try-On images with your photo.", true);
         switchView("account");
         openGeminiKeyModal();
         return;
@@ -6682,6 +6780,16 @@ function bindEvents() {
     if (jumpGeminiBtn) {
       switchView("account");
       openGeminiKeyModal();
+      return;
+    }
+    const checkGeminiBtn = e.target.closest("[data-check-gemini-features]");
+    if (checkGeminiBtn) {
+      switchView("account");
+      const wrap = $("#gemini-key-field-wrap");
+      wrap?.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (lastCheckedGeminiKey !== getUserGeminiKey() || !lastGeminiFeatureResult) {
+        runGeminiFeatureCheck({ silentToast: false });
+      }
     }
   });
 
@@ -6728,39 +6836,8 @@ function bindEvents() {
 
   $("#gemini-open-modal-btn")?.addEventListener("click", openGeminiKeyModal);
   $("#gemini-replace-key-btn")?.addEventListener("click", openGeminiKeyModal);
-  $("#gemini-test-features-btn")?.addEventListener("click", async () => {
-    const btn = $("#gemini-test-features-btn");
-    const apiKey = getUserGeminiKey();
-    if (!apiKey) {
-      resetGeminiFeatureCheck();
-      toast("Add a Gemini API key in Settings first.", true);
-      return;
-    }
-    if (!btn || btn.disabled) return;
-    btn.disabled = true;
-    btn.textContent = "Testing...";
-    resetGeminiFeatureCheck();
-    try {
-      const res = await api("/api/ai/check-features", {
-        method: "POST",
-        body: JSON.stringify({ gemini_api_key: apiKey }),
-      });
-      if (getUserGeminiKey() !== apiKey) return;
-      lastCheckedGeminiKey = apiKey;
-      renderGeminiFeatureCheckResults(res);
-    } catch (err) {
-      if (getUserGeminiKey() !== apiKey) return;
-      const msg = err?.message || "Could not test Gemini AI features.";
-      lastCheckedGeminiKey = apiKey;
-      renderGeminiFeatureCheckResults({
-        text_vision: { ok: false, error: msg },
-        image_gen: { ok: false, paid_tier_required: false, error: msg },
-      });
-      toast(msg, true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Test AI Features";
-    }
+  $("#gemini-test-features-btn")?.addEventListener("click", () => {
+    runGeminiFeatureCheck({ silentToast: false });
   });
 
   $("#gemini-key-modal-form")?.addEventListener("submit", async (e) => {
@@ -6801,7 +6878,8 @@ function bindEvents() {
         syncUserUI();
         state.verifyingGeminiKey = false;
         closeModal("gemini-key-modal");
-        toast("Gemini API key verified and saved! All AI features are now enabled.");
+        toast("Gemini API key verified and saved! Checking which AI features your key supports...");
+        runGeminiFeatureCheck({ silentToast: true });
       }
     } finally {
       state.verifyingGeminiKey = false;
