@@ -1415,15 +1415,19 @@ const AI_PROVIDER_META = {
     capabilitiesHtml: `
       <div class="gemini-tier-guide-row">
         <span class="gemini-tier-pill is-free">Free Tier</span>
-        <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
+        <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts (~15/min, ~500–1,000/day). Note: Google may use Free Tier prompts to improve models.</span>
       </div>
       <div class="gemini-tier-guide-row">
         <span class="gemini-tier-pill is-paid">Paid Tier Only</span>
-        <span class="gemini-tier-guide-text">Studio Garment Photos, Custom AI Lookbook Photos &amp; Virtual Try-On (requires Google AI Studio billing enabled).</span>
+        <span class="gemini-tier-guide-text">Studio Garment Photos, AI Lookbook Photos &amp; Virtual Try-On (~$0.034–$0.04/photo; ~$13.60–$16.00 per 400 photos). Scans cost ~$0.20–$0.30 per 400 on Paid Tier.</span>
+      </div>
+      <div class="gemini-tier-guide-row">
+        <span class="gemini-tier-pill is-neutral">Specs &amp; Limits</span>
+        <span class="gemini-tier-guide-text">Models: <code>gemini-3.5-flash-lite</code> / <code>4-hydrogen</code> &amp; <code>3.1-flash-lite-image</code>. Requires Google AI Studio billing (separate from Google One AI Premium). <a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer">Official pricing ↗</a></span>
       </div>
     `,
     quotaNote:
-      "Free-tier quota estimate: ~755–910 tokens per 1-photo scan (~1,020–1,175 Front + Back), typically allowing ~15 scans/min and ~500–1,000 scans/day (varies by project). Remaining batch items auto-fallback to Local Smart Scan if quota is reached.",
+      "Estimates only — check ai.google.dev/gemini-api/docs/pricing for exact rates. Free-tier scans use ~755–910 tokens/photo (~1,020–1,175 Front + Back); if quota runs out mid-batch, remaining scans fall back to Local Smart Scan.",
   },
   openai: {
     name: "ChatGPT (OpenAI)",
@@ -1439,15 +1443,19 @@ const AI_PROVIDER_META = {
     capabilitiesHtml: `
       <div class="gemini-tier-guide-row">
         <span class="gemini-tier-pill is-free">Vision &amp; Text</span>
-        <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
+        <span class="gemini-tier-guide-text">Photo Scan, Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; Look Concepts (~$0.25–$0.40/1M in, $1.60–$2.00/1M out; ~$0.21–$0.40 per 400 scans).</span>
       </div>
       <div class="gemini-tier-guide-row">
         <span class="gemini-tier-pill is-paid">Image Gen</span>
-        <span class="gemini-tier-guide-text">Studio Garment Photos (blank background Front &amp; Back), Custom AI Lookbook Photos &amp; Virtual Try-On via GPT Image (~$0.01–$0.05/image on low/standard quality).</span>
+        <span class="gemini-tier-guide-text">Studio Garment Photos (blank background Front &amp; Back), AI Lookbook Photos &amp; Try-On (~$0.01–$0.05/photo; ~$4–$8 low mini, up to ~$16–$20 standard per 400 photos).</span>
+      </div>
+      <div class="gemini-tier-guide-row">
+        <span class="gemini-tier-pill is-neutral">Specs &amp; Limits</span>
+        <span class="gemini-tier-guide-text">Models: <code>gpt-5-mini</code> / <code>4.1-mini</code> &amp; <code>gpt-image-1-mini</code> (1024×1024 JPEG, <code>low</code> quality). No free API tier; requires prepaid credits (<strong>separate from ChatGPT Plus</strong>). <a href="https://openai.com/api/pricing/" target="_blank" rel="noopener noreferrer">Official pricing ↗</a></span>
       </div>
     `,
     quotaNote:
-      "OpenAI API is pay-as-you-go using platform.openai.com billing credits (separate from ChatGPT Plus). Tanuki uses compact mini models for scanning and low-quality 1024px JPEG outputs for studio photos to minimize cost.",
+      "Estimates only — check openai.com/api/pricing for exact rates. Tanuki uses mini models for scanning and low-quality 1024px JPEG outputs for studio photos (compressed to 720px locally) to keep credit usage low.",
   },
   claude: {
     name: "Claude (Anthropic)",
@@ -1463,15 +1471,19 @@ const AI_PROVIDER_META = {
     capabilitiesHtml: `
       <div class="gemini-tier-guide-row">
         <span class="gemini-tier-pill is-free">Vision &amp; Text</span>
-        <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
+        <span class="gemini-tier-guide-text">Photo Scan, Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; Look Concepts (Haiku 5.5: ~$0.10/1M in, $0.50/1M out; ~$0.07–$0.15 per 400 scans, legacy 4.5 ~$0.70/400).</span>
       </div>
       <div class="gemini-tier-guide-row">
         <span class="gemini-tier-pill is-neutral">No Image Gen</span>
-        <span class="gemini-tier-guide-text">Claude does not natively generate images. Pair it with a Paid Gemini or ChatGPT (OpenAI) key for Studio Garment Photos, AI Lookbook Photos &amp; Virtual Try-On.</span>
+        <span class="gemini-tier-guide-text">No native image generation API. Pair with a Paid Gemini or ChatGPT (OpenAI) key for Studio Garment Photos, AI Lookbook Photos &amp; Virtual Try-On.</span>
+      </div>
+      <div class="gemini-tier-guide-row">
+        <span class="gemini-tier-pill is-neutral">Specs &amp; Limits</span>
+        <span class="gemini-tier-guide-text">Models: <code>claude-haiku-5-5</code> / <code>sonnet-5-6</code> / <code>haiku-4-5</code>. No free API tier; requires prepaid credits (<strong>separate from Claude Pro</strong>). <a href="https://docs.anthropic.com/en/docs/about-claude/pricing" target="_blank" rel="noopener noreferrer">Official pricing ↗</a></span>
       </div>
     `,
     quotaNote:
-      "Anthropic API is pay-as-you-go using console.anthropic.com credits (separate from Claude Pro). Tanuki automatically selects fast Haiku models first to keep scan costs low.",
+      "Estimates only — check docs.anthropic.com pricing for exact rates. Tanuki selects fast Haiku models first to keep vision scan costs low.",
   },
 };
 
@@ -1615,25 +1627,45 @@ function syncStudioPhotoOptionUI() {
   const hint = $("#scan-studio-photo-hint");
   const activeImg = getActiveImageProvider();
   const hasImgKey = Boolean(activeImg.key);
+  const enabled = state.settings.auto_studio_photos !== false && hasImgKey;
   if (toggle) {
-    toggle.checked = state.settings.auto_studio_photos !== false && hasImgKey;
+    toggle.checked = enabled;
     toggle.disabled = !hasImgKey;
   }
   if (!hint) return;
   if (!hasImgKey) {
     hint.textContent = getProviderKey("claude")
-      ? "Claude does not generate images. Add a Paid Gemini or ChatGPT (OpenAI) key in Settings to enable blank-background studio photos."
-      : "Requires a Paid Gemini or ChatGPT (OpenAI) API key in Settings.";
+      ? "Claude does not generate images. Add a Paid Gemini (~$0.034–$0.04/photo) or OpenAI (~$0.01–$0.05/photo) key in Settings."
+      : "Requires a Paid Gemini (~$0.034–$0.04/photo) or OpenAI (~$0.01–$0.05/photo) API key in Settings.";
+    return;
+  }
+  if (!enabled) {
+    hint.textContent = "Off ($0 image gen cost) — original photos will be kept as-is.";
     return;
   }
   const checked = lastFeatureResults[activeImg.provider];
   const isFresh = checked && lastCheckedKeys[activeImg.provider] === activeImg.key;
+  if (isFresh && checked.image_gen?.paid_tier_required) {
+    hint.textContent = `${activeImg.label} Free Tier detected — enable Paid Tier billing (~$0.034–$0.04/photo) or add an OpenAI key for blank-background studio photos.`;
+    return;
+  }
+  const frontCount = state.stagedItems.length;
+  const backCount = state.stagedItems.filter((s) => Boolean(s.back)).length;
+  const totalPhotos = frontCount + backCount;
+  if (totalPhotos > 0) {
+    const lo = activeImg.provider === "openai" ? 0.01 : 0.034;
+    const hi = activeImg.provider === "openai" ? 0.05 : 0.04;
+    const range = `~$${(totalPhotos * lo).toFixed(2)}–$${(totalPhotos * hi).toFixed(2)}`;
+    hint.textContent =
+      activeImg.provider === "openai"
+        ? `Est. ~$0.01–$0.05/photo · ${range} for ${totalPhotos} staged photo${totalPhotos === 1 ? "" : "s"} (OpenAI API credits).`
+        : `Est. ~$0.034–$0.04/photo · ${range} for ${totalPhotos} staged photo${totalPhotos === 1 ? "" : "s"} (Gemini Paid Tier).`;
+    return;
+  }
   if (isFresh && checked.image_gen?.ok) {
-    hint.textContent = `Ready — uses ${activeImg.label} (${checked.image_gen.model || "image model"}) for Front & Back photos.`;
-  } else if (isFresh && checked.image_gen?.paid_tier_required) {
-    hint.textContent = `${activeImg.label} Free Tier detected — enable Paid Tier billing or add an OpenAI key for blank-background studio photos.`;
+    hint.textContent = `Ready — uses ${activeImg.label} (${checked.image_gen.model || "image model"}) · est. ${activeImg.provider === "openai" ? "~$0.01–$0.05" : "~$0.034–$0.04"}/photo.`;
   } else {
-    hint.textContent = `Will use ${activeImg.label} for clean blank-background Front & Back photos${activeImg.provider === "gemini" ? " (requires Gemini Paid Tier billing)" : " (uses OpenAI API credits)"}.`;
+    hint.textContent = `Will use ${activeImg.label} for Front & Back blank-background photos · est. ${activeImg.provider === "openai" ? "~$0.01–$0.05/photo (OpenAI API credits)" : "~$0.034–$0.04/photo (requires Gemini Paid Tier billing)"}.`;
   }
 }
 
@@ -1980,10 +2012,10 @@ function syncUserUI() {
     if (hasGemini) {
       quotaDisclaimer.innerHTML =
         activeTxt.provider === "openai"
-          ? "<strong>OpenAI API Note:</strong> Scan &amp; Studio Photos use pay-as-you-go platform.openai.com API credits (separate from ChatGPT Plus). Generating blank-background studio product photos uses GPT Image (~$0.01–$0.05 per photo on low/standard quality)."
+          ? "<strong>OpenAI API Specs &amp; Est. Cost:</strong> Vision scans cost ~$0.21–$0.40 per 400 photos (384px JPEG, mini models). Blank-background Studio Photos use GPT Image 1024px JPEG at <code>low</code> quality (~$0.01–$0.05/photo; ~$4–$20 per 400). Uses prepaid <code>platform.openai.com</code> credits — separate from ChatGPT Plus."
           : activeTxt.provider === "claude"
-          ? "<strong>Claude API Note:</strong> Photo Scan uses pay-as-you-go console.anthropic.com credits (separate from Claude Pro). Claude does not generate images — pair it with OpenAI or Paid Gemini for blank-background Studio Garment Photos."
-          : "<strong>Gemini Quota Disclaimer:</strong> Each 1-photo scan uses ~755–910 tokens (~1,020–1,175 for Front + Back). Typical Google AI Studio free-tier keys allow ~15 scans/min and ~500–1,000 scans/day before hitting quota. Studio Garment Photos require Paid Tier billing; if quota runs out mid-batch, remaining scans auto-fallback to Local Smart Scan.";
+          ? "<strong>Claude API Specs &amp; Est. Cost:</strong> Vision scans use fast Haiku models (~$0.07–$0.15 per 400 photos on Haiku 5.5; legacy Haiku 4.5 ~$0.70/400). Uses prepaid <code>console.anthropic.com</code> credits — separate from Claude Pro. Claude has no native image generation; pair with OpenAI or Paid Gemini for Studio Garment Photos."
+          : "<strong>Gemini API Specs &amp; Est. Cost:</strong> Vision scans resize to 384px (~755–910 tokens/photo) — <strong>$0 on Free Tier</strong> (~15/min, ~500–1,000/day; Google may train on Free Tier prompts) or ~$0.20–$0.30 per 400 scans on Paid Tier. Studio Garment Photos require Paid Tier billing (~$0.034–$0.04/photo; ~$13.60–$16.00 per 400).";
     } else {
       quotaDisclaimer.innerHTML = "";
     }
@@ -2633,6 +2665,7 @@ function renderStagedItems() {
     })
     .join("");
   updateStagedPairButton();
+  syncStudioPhotoOptionUI();
 }
 
 async function runStagedBatchScan() {
@@ -2968,6 +3001,7 @@ function renderScanQueue() {
                     <button type="button" class="btn btn-primary btn-sm" data-q-rebuild-run="${idx}:${q.rebuildSide}">Generate</button>
                     <button type="button" class="btn btn-secondary btn-sm" data-q-rebuild-cancel="${idx}">Cancel</button>
                   </div>
+                  <small class="rebuild-cost-note">Uses 1 image gen (~$0.034–$0.04 Paid Gemini · ~$0.01–$0.05 OpenAI).</small>
                 </div>`
               : ""
           }
@@ -7472,6 +7506,7 @@ function bindEvents() {
   });
   $("#scan-studio-photo-toggle")?.addEventListener("change", async (e) => {
     state.settings.auto_studio_photos = e.target.checked;
+    syncStudioPhotoOptionUI();
     await persistSettingsOnly();
   });
 

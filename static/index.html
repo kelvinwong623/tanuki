@@ -1135,20 +1135,50 @@
                   </div>
                 </div>
 
-                <div class="gemini-tier-guide" role="note" aria-label="AI Provider feature comparison">
-                  <div class="gemini-tier-guide-row">
-                    <span class="gemini-tier-pill is-free">Gemini</span>
-                    <span class="gemini-tier-guide-text"><strong>Free Tier:</strong> Scan, Stylist, Trip Planner, Piece Suggester &amp; Look Concepts. <strong>Paid Tier:</strong> adds Studio Garment Photos, AI Lookbook Photos &amp; Virtual Try-On (<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>).</span>
+                <details class="ai-specs-details" open>
+                  <summary>API Specifications, Limitations &amp; Estimated Costs</summary>
+                  <div class="ai-specs-table-wrap">
+                    <table class="ai-specs-table" aria-label="AI provider specifications, limitations, and estimated costs">
+                      <thead>
+                        <tr>
+                          <th>Provider</th>
+                          <th>Models &amp; Specs</th>
+                          <th>Scan / Text Cost (est.)</th>
+                          <th>Studio Photo / Try-On (est.)</th>
+                          <th>Limitations &amp; Billing</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td><strong>Google Gemini</strong><br /><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
+                          <td><code>gemini-3.5-flash-lite</code> / <code>4-hydrogen</code> / <code>3.1-flash-lite</code> (vision/text); <code>gemini-3.1-flash-lite-image</code> / <code>nano-banana-2.1</code> (1K images)</td>
+                          <td><strong>$0 Free Tier</strong> (~15/min, ~500–1,000/day)<br />Paid: ~$0.25–$0.30/1M in, $1.50–$2.50/1M out (~$0.20–$0.30 per 400 scans)</td>
+                          <td><strong>Paid Tier only:</strong> ~$0.034–$0.04/photo (~$13.60–$16.00 per 400 photos)</td>
+                          <td>Google may train on Free Tier prompts. Paid Tier requires Google AI Studio billing (separate from Google One AI Premium).</td>
+                        </tr>
+                        <tr>
+                          <td><strong>ChatGPT (OpenAI)</strong><br /><a href="https://openai.com/api/pricing/" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
+                          <td><code>gpt-5-mini</code> / <code>4.1-mini</code> / <code>4o-mini</code> (vision/text); <code>gpt-image-1-mini</code> / <code>gpt-image-1</code> (1024×1024 JPEG, <code>low</code> quality)</td>
+                          <td>~$0.25–$0.40/1M in, $1.60–$2.00/1M out (~$0.21–$0.40 per 400 scans)</td>
+                          <td>~$0.01–$0.05/photo (~$4–$8 low mini, up to ~$16–$20 standard per 400 photos)</td>
+                          <td>No free API tier. Requires prepaid credits at <code>platform.openai.com</code> (<strong>separate from ChatGPT Plus</strong>).</td>
+                        </tr>
+                        <tr>
+                          <td><strong>Claude (Anthropic)</strong><br /><a href="https://docs.anthropic.com/en/docs/about-claude/pricing" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
+                          <td><code>claude-haiku-5-5</code> / <code>sonnet-5-6</code> / <code>haiku-4-5</code> (vision/text only)</td>
+                          <td>Haiku 5.5: ~$0.10/1M in, $0.50/1M out (~$0.07–$0.15 per 400 scans; legacy Haiku 4.5 ~$0.70/400)</td>
+                          <td><strong>Not supported</strong> (no native image generation API)</td>
+                          <td>No free API tier. Requires prepaid credits at <code>console.anthropic.com</code> (<strong>separate from Claude Pro</strong>). Pair with OpenAI or Paid Gemini for images.</td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
-                  <div class="gemini-tier-guide-row">
-                    <span class="gemini-tier-pill is-paid">OpenAI</span>
-                    <span class="gemini-tier-guide-text">Pay-as-you-go API credits on <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">platform.openai.com</a> (separate from ChatGPT Plus). Supports <strong>both</strong> Vision/Text and Studio Garment Photos / Lookbook / Try-On.</span>
-                  </div>
-                  <div class="gemini-tier-guide-row">
-                    <span class="gemini-tier-pill is-neutral">Claude</span>
-                    <span class="gemini-tier-guide-text">Pay-as-you-go API credits on <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a> (separate from Claude Pro). Vision &amp; Text only — pair with OpenAI or Paid Gemini for image generation.</span>
-                  </div>
-                </div>
+                  <ul class="ai-specs-footnotes">
+                    <li><strong>Image sizing specs:</strong> Scans resize to <code>384px</code> JPEG (~755–910 tokens/photo) to cut token cost. Studio Photo references send <code>768px</code> JPEG and save outputs compressed to <code>720px</code> JPEG (~35–55 KB) in your browser or Google Drive.</li>
+                    <li><strong>Billing rules:</strong> Front + Back paired items use <strong>2</strong> studio photo generations; each <strong>Rebuild</strong> uses <strong>1</strong> new generation. Once saved, browsing, filtering, and local outfit matching cost <strong>$0</strong>.</li>
+                    <li><strong>Safety tip:</strong> Tanuki never stores keys on a server and never charges you directly — set a monthly spend cap or budget alert (e.g., $5–$20) in your provider's billing console. All estimates are approximate and may change with provider pricing.</li>
+                  </ul>
+                </details>
               </div>
               <div id="guest-ai-notice" class="info-banner hidden">
                 <strong>Guest Mode:</strong> Uses built-in Local Color &amp; Smart Scan and deterministic outfit rules. Sign in with an allowlisted Google account to connect Gemini, ChatGPT (OpenAI), or Claude API keys.
@@ -1282,6 +1312,7 @@
                 <button type="button" id="edit-rebuild-revert-btn" class="btn btn-secondary btn-sm hidden">Revert Original</button>
                 <button type="button" id="edit-rebuild-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
               </div>
+              <small class="rebuild-cost-note">Uses 1 image generation (~$0.034–$0.04 on Paid Gemini or ~$0.01–$0.05 on OpenAI). Original photo is kept so you can revert anytime.</small>
             </div>
             <div class="wear-counter-row" role="group" aria-label="Wear count">
               <span class="wear-counter-label">Wears</span>

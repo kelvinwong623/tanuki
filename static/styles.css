@@ -4176,6 +4176,104 @@ body.light-theme .ai-quota-disclaimer strong {
   }
 }
 
+/* API SPECS, LIMITATIONS & PRICING TABLE */
+.ai-specs-details {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  padding: 10px 12px;
+}
+.ai-specs-details > summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--ink);
+  list-style-position: inside;
+  user-select: none;
+}
+.ai-specs-table-wrap {
+  margin-top: 10px;
+  overflow-x: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.ai-specs-table {
+  width: 100%;
+  min-width: 620px;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  line-height: 1.42;
+  color: var(--ink-muted);
+}
+.ai-specs-table th,
+.ai-specs-table td {
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+.ai-specs-table thead th {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ink);
+  background: var(--surface-alt);
+  white-space: nowrap;
+}
+.ai-specs-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.ai-specs-table td strong {
+  color: var(--ink);
+}
+.ai-specs-table a {
+  color: var(--ink);
+  text-decoration: underline;
+  font-weight: 600;
+  font-size: 0.74rem;
+}
+.ai-specs-table code {
+  font-size: 0.72rem;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+.ai-specs-footnotes {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 0.77rem;
+  line-height: 1.48;
+  color: var(--ink-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ai-specs-footnotes strong {
+  color: var(--ink);
+}
+.ai-specs-footnotes code {
+  font-size: 0.72rem;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.rebuild-cost-note {
+  display: block;
+  font-size: 0.73rem;
+  line-height: 1.38;
+  color: var(--ink-muted);
+}
+[data-theme="dark"] .ai-specs-table-wrap {
+  background: rgba(255, 255, 255, 0.02);
+}
+[data-theme="dark"] .ai-specs-table thead th {
+  background: rgba(255, 255, 255, 0.04);
+}
+
 /* TRIP PLANNER (TIER 2) */
 .trip-summary-top {
   display: flex;
