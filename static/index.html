@@ -177,7 +177,7 @@
               <span>Personal Gemini API Key (Optional)</span>
               <input type="password" id="setup-gemini-key" placeholder="Paste Gemini API key or leave blank" autocomplete="off" />
               <small class="field-hint">
-                Want smarter AI? Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio → API keys</a>, click <strong>+ Create API key</strong> (top-right), and copy the key (starts with <code>AQ.</code> or <code>AIza</code>). Saved only in your storage. Free keys power Photo Scan, Stylist, Trip Planner, and Look Concepts; custom AI Lookbook photos &amp; Virtual Try-On require Google AI Studio Paid Tier billing.
+                Want smarter AI? Paste a Gemini key below (or add <strong>Gemini</strong>, <strong>ChatGPT / OpenAI</strong>, or <strong>Claude</strong> later in Settings). Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio → API keys</a>, click <strong>+ Create API key</strong>, and copy the key (<code>AQ.</code> or <code>AIza</code>). Free Gemini keys power Photo Scan, Stylist, Trip Planner &amp; Look Concepts; blank-background Studio Photos, AI Lookbook photos &amp; Virtual Try-On require Paid Gemini or OpenAI API credits.
               </small>
               <p id="setup-gemini-error" class="form-error hidden"></p>
             </label>
@@ -450,7 +450,7 @@
           <div id="ai-status-banner" class="info-banner"></div>
           <div id="ai-quota-disclaimer" class="ai-quota-disclaimer hidden"></div>
           <div id="upload-api-reminder" class="info-banner api-reminder-banner hidden">
-            <span><strong>Want smarter photo scanning?</strong> Add a free Gemini API key in Settings for richer garment, fabric, and style descriptions.</span>
+            <span><strong>Want smarter photo scanning?</strong> Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings for richer garment, fabric, and style descriptions.</span>
             <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
           </div>
           <div id="batch-progress-banner" class="batch-progress hidden" aria-live="polite">
@@ -476,6 +476,13 @@
               <button type="button" id="clear-staged-btn" class="btn btn-secondary">Clear Staged</button>
               <button type="button" id="start-staged-scan-btn" class="btn btn-primary">Scan 0 Pieces (Local Fallback)</button>
             </div>
+          </div>
+          <div id="studio-photo-option-bar" class="studio-photo-option-bar">
+            <label class="studio-photo-toggle-label">
+              <input type="checkbox" id="scan-studio-photo-toggle" checked />
+              <span><strong>Generate clean studio product photos</strong> (blank background for Front &amp; Back)</span>
+            </label>
+            <span id="scan-studio-photo-hint" class="muted" style="font-size:0.8rem;">Requires a Paid Gemini or ChatGPT (OpenAI) API key in Settings.</span>
           </div>
           <div id="staged-grid" class="staged-grid"></div>
         </div>
@@ -632,7 +639,7 @@
         </div>
 
         <div id="stylist-api-reminder" class="info-banner api-reminder-banner hidden">
-          <span><strong>Want custom AI styling notes?</strong> Outfits still match by color and weather. Add a free Gemini key in Settings for personalized notes.</span>
+          <span><strong>Want custom AI styling notes?</strong> Outfits still match by color and weather. Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings for personalized notes.</span>
           <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
         </div>
 
@@ -663,7 +670,7 @@
         </div>
 
         <div id="explore-api-reminder" class="info-banner api-reminder-banner hidden" style="margin-bottom:16px;">
-          <span><strong>Want custom AI looks?</strong> Weekly trends work automatically. A <strong>free</strong> Gemini key generates AI look concepts (shown with curated stock photos); <strong>AI-generated photos &amp; Virtual Try-On</strong> require Google AI Studio <strong>Paid Tier</strong> billing.</span>
+          <span><strong>Want custom AI looks?</strong> Weekly trends work automatically. A <strong>free Gemini</strong> key (or <strong>Claude</strong>) generates AI look concepts with curated stock photos; <strong>blank-background Studio Photos, AI Lookbook photos &amp; Virtual Try-On</strong> require <strong>Paid Gemini</strong> or <strong>ChatGPT (OpenAI)</strong> API credits.</span>
           <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
         </div>
         <div id="explore-tier-info" class="explore-tier-info hidden" style="margin-bottom:16px;" role="note" aria-live="polite"></div>
@@ -748,7 +755,7 @@
             <button type="button" class="btn btn-sm btn-ghost" data-jump-gemini-settings="true">Manage Key in Settings →</button>
           </div>
           <div id="trip-api-reminder" class="info-banner api-reminder-banner hidden">
-            <span><strong>Want smarter trip notes?</strong> Tanuki packs using built-in rules. Add a free Gemini key in Settings for custom day-by-day styling tips.</span>
+            <span><strong>Want smarter trip notes?</strong> Tanuki packs using built-in rules. Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings for custom day-by-day styling tips.</span>
             <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
           </div>
           <form id="trip-form" class="card stack-form">
@@ -849,7 +856,7 @@
             <button type="button" class="btn btn-sm btn-ghost" data-jump-gemini-settings="true">Manage Key in Settings →</button>
           </div>
           <div id="suggester-api-reminder" class="info-banner api-reminder-banner hidden">
-            <span><strong>Want custom AI shopping ideas?</strong> Tanuki uses built-in gap matching. Add a free Gemini key in Settings for tailored suggestions.</span>
+            <span><strong>Want custom AI shopping ideas?</strong> Tanuki uses built-in gap matching. Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings for tailored suggestions.</span>
             <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
           </div>
           <form id="suggester-form" class="card suggester-form-card">
@@ -1038,39 +1045,113 @@
                   </div>
                 </div>
               </div>
-              <div id="gemini-key-field-wrap" class="stack-form">
-                <div id="gemini-key-saved-card" class="info-banner ai-active-banner hidden">
-                  <div>
-                    <strong>✓ Gemini API Key Active</strong>
-                    <div id="gemini-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
+              <div id="gemini-key-field-wrap" class="ai-providers-stack">
+                <div id="ai-provider-routing" class="ai-provider-routing-grid hidden">
+                  <label class="field">
+                    <span>Active Text &amp; Scan Provider</span>
+                    <select id="set-ai-provider">
+                      <option value="auto">Auto (First Connected)</option>
+                      <option value="gemini">Google Gemini</option>
+                      <option value="openai">ChatGPT (OpenAI)</option>
+                      <option value="claude">Claude (Anthropic)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Active Image Gen Provider</span>
+                    <select id="set-image-provider">
+                      <option value="auto">Auto (OpenAI → Gemini)</option>
+                      <option value="openai">ChatGPT (OpenAI)</option>
+                      <option value="gemini">Google Gemini (Paid Tier)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <!-- GOOGLE GEMINI -->
+                <div class="ai-provider-block" data-ai-provider="gemini">
+                  <div id="gemini-key-saved-card" class="info-banner ai-active-banner hidden">
+                    <div>
+                      <strong>✓ Google Gemini API Key Active</strong>
+                      <div id="gemini-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
+                    </div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                      <button type="button" id="gemini-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
+                      <button type="button" id="gemini-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
+                      <button type="button" id="gemini-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
+                    </div>
                   </div>
-                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <button type="button" id="gemini-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
-                    <button type="button" id="gemini-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
-                    <button type="button" id="gemini-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
+                  <div id="gemini-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
+                  <div id="gemini-key-empty-card" class="info-banner api-reminder-banner">
+                    <div>
+                      <strong>Google Gemini API Key (Optional)</strong>
+                      <div id="gemini-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">Free Tier for scanning &amp; styling; Paid Tier required for Studio Photos &amp; Try-On.</div>
+                    </div>
+                    <button type="button" id="gemini-open-modal-btn" class="btn btn-sm btn-secondary">+ Add Gemini Key</button>
                   </div>
                 </div>
-                <div id="gemini-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
-                <div id="gemini-key-empty-card" class="info-banner api-reminder-banner">
-                  <div>
-                    <strong>Gemini API Key (Optional)</strong>
-                    <div id="gemini-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">No Gemini key added yet. Built-in scanning &amp; styling work without a key.</div>
+
+                <!-- OPENAI (CHATGPT) -->
+                <div class="ai-provider-block" data-ai-provider="openai">
+                  <div id="openai-key-saved-card" class="info-banner ai-active-banner hidden">
+                    <div>
+                      <strong>✓ ChatGPT (OpenAI) API Key Active</strong>
+                      <div id="openai-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
+                    </div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                      <button type="button" id="openai-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
+                      <button type="button" id="openai-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
+                      <button type="button" id="openai-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
+                    </div>
                   </div>
-                  <button type="button" id="gemini-open-modal-btn" class="btn btn-sm btn-secondary">+ Add Gemini API Key</button>
+                  <div id="openai-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
+                  <div id="openai-key-empty-card" class="info-banner api-reminder-banner">
+                    <div>
+                      <strong>ChatGPT / OpenAI API Key (Optional)</strong>
+                      <div id="openai-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">Pay-as-you-go API credits (separate from ChatGPT Plus). Supports scanning, styling, Studio Photos &amp; Try-On.</div>
+                    </div>
+                    <button type="button" id="openai-open-modal-btn" class="btn btn-sm btn-secondary">+ Add OpenAI Key</button>
+                  </div>
                 </div>
-                <div class="gemini-tier-guide" role="note" aria-label="Gemini API Free vs Paid Tier feature guide">
+
+                <!-- ANTHROPIC (CLAUDE) -->
+                <div class="ai-provider-block" data-ai-provider="claude">
+                  <div id="claude-key-saved-card" class="info-banner ai-active-banner hidden">
+                    <div>
+                      <strong>✓ Claude (Anthropic) API Key Active</strong>
+                      <div id="claude-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
+                    </div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                      <button type="button" id="claude-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
+                      <button type="button" id="claude-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
+                      <button type="button" id="claude-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
+                    </div>
+                  </div>
+                  <div id="claude-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
+                  <div id="claude-key-empty-card" class="info-banner api-reminder-banner">
+                    <div>
+                      <strong>Claude / Anthropic API Key (Optional)</strong>
+                      <div id="claude-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">Pay-as-you-go API credits (separate from Claude Pro). Scanning &amp; styling only (no native image generation).</div>
+                    </div>
+                    <button type="button" id="claude-open-modal-btn" class="btn btn-sm btn-secondary">+ Add Claude Key</button>
+                  </div>
+                </div>
+
+                <div class="gemini-tier-guide" role="note" aria-label="AI Provider feature comparison">
                   <div class="gemini-tier-guide-row">
-                    <span class="gemini-tier-pill is-free">Free &amp; Paid Tier</span>
-                    <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
+                    <span class="gemini-tier-pill is-free">Gemini</span>
+                    <span class="gemini-tier-guide-text"><strong>Free Tier:</strong> Scan, Stylist, Trip Planner, Piece Suggester &amp; Look Concepts. <strong>Paid Tier:</strong> adds Studio Garment Photos, AI Lookbook Photos &amp; Virtual Try-On (<a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>).</span>
                   </div>
                   <div class="gemini-tier-guide-row">
-                    <span class="gemini-tier-pill is-paid">Paid Tier Only</span>
-                    <span class="gemini-tier-guide-text">Custom AI Lookbook Photos &amp; Virtual Try-On (requires billing enabled in <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>). Free Tier keys still generate AI look concepts paired with curated stock photos.</span>
+                    <span class="gemini-tier-pill is-paid">OpenAI</span>
+                    <span class="gemini-tier-guide-text">Pay-as-you-go API credits on <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">platform.openai.com</a> (separate from ChatGPT Plus). Supports <strong>both</strong> Vision/Text and Studio Garment Photos / Lookbook / Try-On.</span>
+                  </div>
+                  <div class="gemini-tier-guide-row">
+                    <span class="gemini-tier-pill is-neutral">Claude</span>
+                    <span class="gemini-tier-guide-text">Pay-as-you-go API credits on <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a> (separate from Claude Pro). Vision &amp; Text only — pair with OpenAI or Paid Gemini for image generation.</span>
                   </div>
                 </div>
               </div>
               <div id="guest-ai-notice" class="info-banner hidden">
-                <strong>Guest Mode:</strong> Uses built-in Local Color &amp; Smart Scan and deterministic outfit rules. Sign in with an allowlisted Google account to use your own Gemini API key.
+                <strong>Guest Mode:</strong> Uses built-in Local Color &amp; Smart Scan and deterministic outfit rules. Sign in with an allowlisted Google account to connect Gemini, ChatGPT (OpenAI), or Claude API keys.
               </div>
               <button type="submit" class="btn btn-primary">Save Preferences</button>
             </form>
@@ -1190,6 +1271,18 @@
             <button type="button" id="edit-back-photo-btn" class="btn btn-secondary btn-sm btn-full">+ Add Back Photo</button>
             <button type="button" id="edit-remove-back-btn" class="btn btn-secondary btn-sm btn-full hidden">Remove Back Photo</button>
             <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Local Fallback)</button>
+            <button type="button" id="edit-rebuild-photo-toggle-btn" class="btn btn-secondary btn-sm btn-full">✨ Rebuild Front Photo</button>
+            <div id="edit-rebuild-photo-box" class="rebuild-photo-box hidden">
+              <label class="field">
+                <span>Extra Context (Optional)</span>
+                <input type="text" id="edit-rebuild-context" placeholder="e.g. navy zip hoodie, keep chest logo, remove hanger..." />
+              </label>
+              <div class="rebuild-photo-actions">
+                <button type="button" id="edit-rebuild-run-btn" class="btn btn-primary btn-sm">Generate Studio Photo</button>
+                <button type="button" id="edit-rebuild-revert-btn" class="btn btn-secondary btn-sm hidden">Revert Original</button>
+                <button type="button" id="edit-rebuild-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
+              </div>
+            </div>
             <div class="wear-counter-row" role="group" aria-label="Wear count">
               <span class="wear-counter-label">Wears</span>
               <div class="wear-counter-controls">
@@ -1460,27 +1553,27 @@
       </div>
       <form id="gemini-key-modal-form" class="modal-body stack-form">
         <label class="field">
-          <span>Gemini API Key</span>
+          <span id="gemini-key-modal-label">Gemini API Key</span>
           <input type="password" id="modal-gemini-key" required placeholder="Paste your AQ. or AIza... Gemini API key" autocomplete="off" />
           <small class="field-hint">Saved only in your browser or Google Drive—never on Tanuki's server.</small>
           <p id="modal-gemini-error" class="form-error hidden"></p>
         </label>
         <details id="gemini-key-instructions" class="setup-details" open>
-          <summary>How to get a Gemini API key (1-minute setup)</summary>
-          <ol style="margin:8px 0 0;padding-left:18px;font-size:0.84rem;line-height:1.5;">
+          <summary id="gemini-key-instructions-summary">How to get a Gemini API key (1-minute setup)</summary>
+          <ol id="gemini-key-instructions-list" style="margin:8px 0 0;padding-left:18px;font-size:0.84rem;line-height:1.5;">
             <li>Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio (aistudio.google.com/app/apikey)</a> and sign in with your Google account. <em>(If it opens the Build page, click <strong>Dashboard → API keys</strong> in the bottom-left.)</em></li>
             <li>Click <strong>+ Create API key</strong> (top-right) and select <strong>Create API key in new project</strong> (or an existing project).</li>
             <li>Click <strong>Copy key</strong> (starts with <code>AQ.</code> or <code>AIza</code>), paste it above, and click <strong>Verify &amp; Save Key</strong>.</li>
           </ol>
         </details>
-        <div class="gemini-tier-guide is-compact" role="note" aria-label="Gemini API tier feature breakdown">
+        <div id="modal-provider-capabilities" class="gemini-tier-guide is-compact" role="note" aria-label="AI provider capabilities">
           <div class="gemini-tier-guide-row">
             <span class="gemini-tier-pill is-free">Free Tier</span>
             <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
           </div>
           <div class="gemini-tier-guide-row">
             <span class="gemini-tier-pill is-paid">Paid Tier Only</span>
-            <span class="gemini-tier-guide-text">Custom AI Lookbook Photos &amp; Virtual Try-On (requires Google AI Studio billing enabled).</span>
+            <span class="gemini-tier-guide-text">Studio Garment Photos, Custom AI Lookbook Photos &amp; Virtual Try-On (requires Google AI Studio billing enabled).</span>
           </div>
         </div>
         <small class="field-hint" id="modal-gemini-quota-note">Free-tier quota estimate: ~755–910 tokens per 1-photo scan (~1,020–1,175 Front + Back), typically allowing ~15 scans/min and ~500–1,000 scans/day (varies by project). Remaining batch items auto-fallback to Local Smart Scan if quota is reached.</small>

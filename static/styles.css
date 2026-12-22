@@ -4068,6 +4068,114 @@ body.light-theme .ai-quota-disclaimer strong {
   }
 }
 
+.gemini-tier-pill.is-neutral {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--ink-muted);
+}
+
+/* MULTI-PROVIDER AI SETTINGS */
+.ai-providers-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ai-provider-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-provider-routing-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+/* STUDIO PRODUCT PHOTO OPTIONS & REBUILD CONTROLS */
+.studio-photo-option-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+.studio-photo-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: var(--ink);
+  cursor: pointer;
+}
+.studio-photo-toggle-label input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent, #D97706);
+  cursor: pointer;
+}
+.queue-photo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.queue-photo-actions .btn {
+  flex: 1 1 auto;
+  justify-content: center;
+  font-size: 0.75rem;
+  padding: 4px 8px;
+}
+.studio-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: #DCFCE7;
+  color: #166534;
+  border: 1px solid rgba(21, 128, 61, 0.35);
+}
+[data-theme="dark"] .studio-badge {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86EFAC;
+  border-color: rgba(74, 222, 128, 0.42);
+}
+.queue-rebuild-panel,
+.rebuild-photo-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+.rebuild-photo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rebuild-photo-actions .btn {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+@media (max-width: 640px) {
+  .ai-provider-routing-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* TRIP PLANNER (TIER 2) */
 .trip-summary-top {
   display: flex;

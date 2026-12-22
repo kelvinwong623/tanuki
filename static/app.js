@@ -75,6 +75,11 @@ const state = {
     preferred_unit: "F",
     default_city: "",
     gemini_api_key: "",
+    openai_api_key: "",
+    claude_api_key: "",
+    ai_provider: "auto",
+    image_provider: "auto",
+    auto_studio_photos: true,
     custom_subcategories: {},
     theme: localStorage.getItem("atelier_theme") || "light",
     font_size: localStorage.getItem("atelier_font_size") || "md",
@@ -359,6 +364,11 @@ function migrateSettings(raw = {}, fallbacks = {}) {
     preferred_unit: s.preferred_unit || "F",
     default_city: s.default_city || "",
     gemini_api_key: s.gemini_api_key || "",
+    openai_api_key: s.openai_api_key || "",
+    claude_api_key: s.claude_api_key || "",
+    ai_provider: ["auto", "gemini", "openai", "claude"].includes(s.ai_provider) ? s.ai_provider : "auto",
+    image_provider: ["auto", "openai", "gemini"].includes(s.image_provider) ? s.image_provider : "auto",
+    auto_studio_photos: s.auto_studio_photos !== false,
     custom_subcategories: s.custom_subcategories && typeof s.custom_subcategories === "object" ? s.custom_subcategories : {},
     theme: s.theme || localStorage.getItem("atelier_theme") || "light",
     font_size: s.font_size || localStorage.getItem("atelier_font_size") || "md",
@@ -1126,6 +1136,11 @@ async function enterLocalStorage(overrideEmail = "") {
     preferred_unit: (sameAccount && existing.settings?.preferred_unit) || "F",
     default_city: (sameAccount && existing.settings?.default_city) || "",
     gemini_api_key: (sameAccount && existing.settings?.gemini_api_key) || "",
+    openai_api_key: (sameAccount && existing.settings?.openai_api_key) || "",
+    claude_api_key: (sameAccount && existing.settings?.claude_api_key) || "",
+    ai_provider: (sameAccount && existing.settings?.ai_provider) || "auto",
+    image_provider: (sameAccount && existing.settings?.image_provider) || "auto",
+    auto_studio_photos: sameAccount ? existing.settings?.auto_studio_photos !== false : true,
     custom_subcategories: (sameAccount && existing.settings?.custom_subcategories) || {},
     theme: (sameAccount && existing.settings?.theme) || localStorage.getItem("atelier_theme") || "light",
     font_size: (sameAccount && existing.settings?.font_size) || localStorage.getItem("atelier_font_size") || "md",
@@ -1166,6 +1181,11 @@ async function enterGuestMode(silentResume = false) {
     preferred_unit: (isGuestData && existing.settings?.preferred_unit) || "F",
     default_city: (isGuestData && existing.settings?.default_city) || "",
     gemini_api_key: (isGuestData && existing.settings?.gemini_api_key) || "",
+    openai_api_key: (isGuestData && existing.settings?.openai_api_key) || "",
+    claude_api_key: (isGuestData && existing.settings?.claude_api_key) || "",
+    ai_provider: (isGuestData && existing.settings?.ai_provider) || "auto",
+    image_provider: (isGuestData && existing.settings?.image_provider) || "auto",
+    auto_studio_photos: isGuestData ? existing.settings?.auto_studio_photos !== false : true,
     custom_subcategories: (isGuestData && existing.settings?.custom_subcategories) || {},
     theme: (isGuestData && existing.settings?.theme) || localStorage.getItem("atelier_theme") || "light",
     font_size: (isGuestData && existing.settings?.font_size) || localStorage.getItem("atelier_font_size") || "md",
@@ -1268,6 +1288,11 @@ async function enterGoogleDriveStorage(clientId) {
     preferred_unit: "F",
     default_city: "",
     gemini_api_key: "",
+    openai_api_key: "",
+    claude_api_key: "",
+    ai_provider: "auto",
+    image_provider: "auto",
+    auto_studio_photos: true,
     custom_subcategories: {},
     theme: localStorage.getItem("atelier_theme") || "light",
     font_size: localStorage.getItem("atelier_font_size") || "md",
@@ -1375,32 +1400,165 @@ function hasPieceSuggesterAccess() {
   return Boolean(state.access?.features?.piece_suggester);
 }
 
+const AI_PROVIDER_META = {
+  gemini: {
+    name: "Google Gemini",
+    shortName: "Gemini",
+    keyField: "gemini_api_key",
+    placeholder: "Paste your AQ. or AIza... Gemini API key",
+    setupSummary: "How to get a Gemini API key (1-minute setup)",
+    setupStepsHtml: `
+      <li>Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio (aistudio.google.com/app/apikey)</a> and sign in with your Google account. <em>(If it opens the Build page, click <strong>Dashboard → API keys</strong> in the bottom-left.)</em></li>
+      <li>Click <strong>+ Create API key</strong> (top-right) and select <strong>Create API key in new project</strong> (or an existing project).</li>
+      <li>Click <strong>Copy key</strong> (starts with <code>AQ.</code> or <code>AIza</code>), paste it above, and click <strong>Verify &amp; Save Key</strong>.</li>
+    `,
+    capabilitiesHtml: `
+      <div class="gemini-tier-guide-row">
+        <span class="gemini-tier-pill is-free">Free Tier</span>
+        <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
+      </div>
+      <div class="gemini-tier-guide-row">
+        <span class="gemini-tier-pill is-paid">Paid Tier Only</span>
+        <span class="gemini-tier-guide-text">Studio Garment Photos, Custom AI Lookbook Photos &amp; Virtual Try-On (requires Google AI Studio billing enabled).</span>
+      </div>
+    `,
+    quotaNote:
+      "Free-tier quota estimate: ~755–910 tokens per 1-photo scan (~1,020–1,175 Front + Back), typically allowing ~15 scans/min and ~500–1,000 scans/day (varies by project). Remaining batch items auto-fallback to Local Smart Scan if quota is reached.",
+  },
+  openai: {
+    name: "ChatGPT (OpenAI)",
+    shortName: "OpenAI",
+    keyField: "openai_api_key",
+    placeholder: "Paste your sk-... OpenAI API key",
+    setupSummary: "How to get an OpenAI (ChatGPT) API key (1-minute setup)",
+    setupStepsHtml: `
+      <li>Open <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">OpenAI Platform (platform.openai.com/api-keys)</a> and sign in.</li>
+      <li>Open <strong>Settings → Billing</strong> and add pay-as-you-go API credits (note: a <strong>ChatGPT Plus</strong> subscription does <em>not</em> include API credits).</li>
+      <li>Go back to <strong>API keys</strong>, click <strong>+ Create new secret key</strong>, copy the <code>sk-...</code> key, paste it above, and click <strong>Verify &amp; Save Key</strong>.</li>
+    `,
+    capabilitiesHtml: `
+      <div class="gemini-tier-guide-row">
+        <span class="gemini-tier-pill is-free">Vision &amp; Text</span>
+        <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
+      </div>
+      <div class="gemini-tier-guide-row">
+        <span class="gemini-tier-pill is-paid">Image Gen</span>
+        <span class="gemini-tier-guide-text">Studio Garment Photos (blank background Front &amp; Back), Custom AI Lookbook Photos &amp; Virtual Try-On via GPT Image (~$0.01–$0.05/image on low/standard quality).</span>
+      </div>
+    `,
+    quotaNote:
+      "OpenAI API is pay-as-you-go using platform.openai.com billing credits (separate from ChatGPT Plus). Tanuki uses compact mini models for scanning and low-quality 1024px JPEG outputs for studio photos to minimize cost.",
+  },
+  claude: {
+    name: "Claude (Anthropic)",
+    shortName: "Claude",
+    keyField: "claude_api_key",
+    placeholder: "Paste your sk-ant-... Anthropic API key",
+    setupSummary: "How to get a Claude (Anthropic) API key (1-minute setup)",
+    setupStepsHtml: `
+      <li>Open <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">Anthropic Console (console.anthropic.com/settings/keys)</a> and sign in.</li>
+      <li>Open <strong>Plans &amp; Billing</strong> and add pay-as-you-go API credits (note: a <strong>Claude Pro</strong> subscription does <em>not</em> include API credits).</li>
+      <li>Return to <strong>API Keys</strong>, click <strong>Create Key</strong>, copy the <code>sk-ant-...</code> key, paste it above, and click <strong>Verify &amp; Save Key</strong>.</li>
+    `,
+    capabilitiesHtml: `
+      <div class="gemini-tier-guide-row">
+        <span class="gemini-tier-pill is-free">Vision &amp; Text</span>
+        <span class="gemini-tier-guide-text">Photo Scan, Outfit Stylist, Trip Planner, Piece Suggester, Verify Person Photo &amp; AI Lookbook Concepts.</span>
+      </div>
+      <div class="gemini-tier-guide-row">
+        <span class="gemini-tier-pill is-neutral">No Image Gen</span>
+        <span class="gemini-tier-guide-text">Claude does not natively generate images. Pair it with a Paid Gemini or ChatGPT (OpenAI) key for Studio Garment Photos, AI Lookbook Photos &amp; Virtual Try-On.</span>
+      </div>
+    `,
+    quotaNote:
+      "Anthropic API is pay-as-you-go using console.anthropic.com credits (separate from Claude Pro). Tanuki automatically selects fast Haiku models first to keep scan costs low.",
+  },
+};
+
+function getProviderKey(provider) {
+  if (state.access?.is_guest) return "";
+  const meta = AI_PROVIDER_META[provider];
+  if (!meta) return "";
+  return String(state.settings[meta.keyField] || "").trim();
+}
+
 function getUserGeminiKey() {
-  return state.access?.is_guest ? "" : String(state.settings.gemini_api_key || "").trim();
+  return getProviderKey("gemini");
+}
+
+function getConnectedProviders() {
+  return ["gemini", "openai", "claude"].filter((p) => Boolean(getProviderKey(p)));
+}
+
+function getActiveTextProvider() {
+  const pref = String(state.settings.ai_provider || "auto").toLowerCase();
+  if (AI_PROVIDER_META[pref] && getProviderKey(pref)) {
+    return { provider: pref, key: getProviderKey(pref), label: AI_PROVIDER_META[pref].shortName };
+  }
+  for (const p of ["gemini", "openai", "claude"]) {
+    const key = getProviderKey(p);
+    if (key) return { provider: p, key, label: AI_PROVIDER_META[p].shortName };
+  }
+  return { provider: "", key: "", label: "" };
+}
+
+function getActiveImageProvider() {
+  const prefImg = String(state.settings.image_provider || "auto").toLowerCase();
+  if (["openai", "gemini"].includes(prefImg) && getProviderKey(prefImg)) {
+    return { provider: prefImg, key: getProviderKey(prefImg), label: AI_PROVIDER_META[prefImg].shortName };
+  }
+  const prefTxt = String(state.settings.ai_provider || "auto").toLowerCase();
+  if (["openai", "gemini"].includes(prefTxt) && getProviderKey(prefTxt)) {
+    return { provider: prefTxt, key: getProviderKey(prefTxt), label: AI_PROVIDER_META[prefTxt].shortName };
+  }
+  if (getProviderKey("openai")) {
+    return { provider: "openai", key: getProviderKey("openai"), label: AI_PROVIDER_META.openai.shortName };
+  }
+  if (getProviderKey("gemini")) {
+    return { provider: "gemini", key: getProviderKey("gemini"), label: AI_PROVIDER_META.gemini.shortName };
+  }
+  return { provider: "", key: "", label: "" };
+}
+
+function isAnyAiActive() {
+  return Boolean(getActiveTextProvider().key);
 }
 
 function isGeminiAiActive() {
-  return Boolean(getUserGeminiKey());
+  return isAnyAiActive();
 }
 
-async function verifyGeminiKeyBeforeSave(keyVal, errorEl, submitBtn, idleLabel) {
+function getAiPayload() {
+  return {
+    ai_provider: String(state.settings.ai_provider || "auto"),
+    image_provider: String(state.settings.image_provider || "auto"),
+    gemini_api_key: getProviderKey("gemini"),
+    openai_api_key: getProviderKey("openai"),
+    claude_api_key: getProviderKey("claude"),
+  };
+}
+
+let activeKeyModalProvider = "gemini";
+
+async function verifyProviderKeyBeforeSave(provider, keyVal, errorEl, submitBtn, idleLabel) {
   if (errorEl) {
     errorEl.textContent = "";
     errorEl.classList.add("hidden");
   }
   if (!keyVal) return true;
+  const provName = AI_PROVIDER_META[provider]?.name || "AI";
   if (submitBtn) {
     submitBtn.disabled = true;
-    submitBtn.textContent = "Verifying Gemini API key...";
+    submitBtn.textContent = `Verifying ${provName} key...`;
   }
   try {
     await api("/api/ai/verify-key", {
       method: "POST",
-      body: JSON.stringify({ gemini_api_key: keyVal }),
+      body: JSON.stringify({ provider, api_key: keyVal }),
     });
     return true;
   } catch (err) {
-    const msg = err?.message || "Could not verify Gemini API key.";
+    const msg = err?.message || `Could not verify ${provName} API key.`;
     if (errorEl) {
       errorEl.textContent = msg;
       errorEl.classList.remove("hidden");
@@ -1415,51 +1573,128 @@ async function verifyGeminiKeyBeforeSave(keyVal, errorEl, submitBtn, idleLabel) 
   }
 }
 
-let lastCheckedGeminiKey = "";
-let lastGeminiFeatureResult = null;
+async function verifyGeminiKeyBeforeSave(keyVal, errorEl, submitBtn, idleLabel) {
+  return verifyProviderKeyBeforeSave("gemini", keyVal, errorEl, submitBtn, idleLabel);
+}
+
+const lastCheckedKeys = { gemini: "", openai: "", claude: "" };
+const lastFeatureResults = { gemini: null, openai: null, claude: null };
+
+async function requestStudioPhoto({
+  sourceDataUrl,
+  side = "front",
+  itemName = "",
+  category = "",
+  subcategory = "",
+  primaryColor = "",
+  extraContext = "",
+} = {}) {
+  const refDataUrl = await shrinkDataUrlForScan(sourceDataUrl, 768, 0.85);
+  const res = await api("/api/studio-photo", {
+    method: "POST",
+    body: JSON.stringify({
+      image_data: refDataUrl,
+      side,
+      item_name: itemName,
+      category,
+      subcategory,
+      primary_color: primaryColor,
+      extra_context: extraContext,
+      ...getAiPayload(),
+    }),
+  });
+  if (res.imageUrl) {
+    const compactStudio = await shrinkDataUrlForScan(res.imageUrl, 720, 0.86);
+    return { ...res, imageUrl: compactStudio };
+  }
+  return res;
+}
+
+function syncStudioPhotoOptionUI() {
+  const toggle = $("#scan-studio-photo-toggle");
+  const hint = $("#scan-studio-photo-hint");
+  const activeImg = getActiveImageProvider();
+  const hasImgKey = Boolean(activeImg.key);
+  if (toggle) {
+    toggle.checked = state.settings.auto_studio_photos !== false && hasImgKey;
+    toggle.disabled = !hasImgKey;
+  }
+  if (!hint) return;
+  if (!hasImgKey) {
+    hint.textContent = getProviderKey("claude")
+      ? "Claude does not generate images. Add a Paid Gemini or ChatGPT (OpenAI) key in Settings to enable blank-background studio photos."
+      : "Requires a Paid Gemini or ChatGPT (OpenAI) API key in Settings.";
+    return;
+  }
+  const checked = lastFeatureResults[activeImg.provider];
+  const isFresh = checked && lastCheckedKeys[activeImg.provider] === activeImg.key;
+  if (isFresh && checked.image_gen?.ok) {
+    hint.textContent = `Ready — uses ${activeImg.label} (${checked.image_gen.model || "image model"}) for Front & Back photos.`;
+  } else if (isFresh && checked.image_gen?.paid_tier_required) {
+    hint.textContent = `${activeImg.label} Free Tier detected — enable Paid Tier billing or add an OpenAI key for blank-background studio photos.`;
+  } else {
+    hint.textContent = `Will use ${activeImg.label} for clean blank-background Front & Back photos${activeImg.provider === "gemini" ? " (requires Gemini Paid Tier billing)" : " (uses OpenAI API credits)"}.`;
+  }
+}
 
 function renderExploreTierInfo() {
   const bar = $("#explore-tier-info");
   if (!bar) return;
   const isGuest = Boolean(state.access?.is_guest);
-  const hasGemini = isGeminiAiActive();
+  const hasAnyAi = isAnyAiActive();
   bar.classList.remove("is-paid-ready", "is-free-only");
-  if (isGuest || !hasGemini) {
+  if (isGuest || !hasAnyAi) {
     bar.innerHTML = "";
     bar.classList.add("hidden");
     return;
   }
-  const currentKey = getUserGeminiKey();
-  const hasFreshCheck = Boolean(lastGeminiFeatureResult && lastCheckedGeminiKey === currentKey);
-  const ig = hasFreshCheck ? (lastGeminiFeatureResult.image_gen || {}) : null;
+  const activeImg = getActiveImageProvider();
+  const activeTxt = getActiveTextProvider();
+  if (!activeImg.key) {
+    bar.classList.add("is-free-only");
+    bar.innerHTML = `
+      <span class="explore-tier-info-body"><strong>${esc(activeTxt.label || "AI")} Text/Vision Only:</strong> <strong>+ Generate AI Look</strong> creates AI styling concepts with curated stock photos. Add a <strong>ChatGPT (OpenAI)</strong> or <strong>Paid Gemini</strong> key in Settings to unlock Studio Garment Photos, AI Lookbook photos &amp; Virtual Try-On.</span>
+      <button type="button" class="btn btn-sm btn-secondary" data-check-gemini-features="true">Manage AI Keys →</button>
+    `;
+    bar.classList.remove("hidden");
+    return;
+  }
+  const hasFreshCheck = Boolean(lastFeatureResults[activeImg.provider] && lastCheckedKeys[activeImg.provider] === activeImg.key);
+  const ig = hasFreshCheck ? (lastFeatureResults[activeImg.provider].image_gen || {}) : null;
 
   if (ig?.ok) {
     bar.classList.add("is-paid-ready");
-    bar.innerHTML = `<span class="explore-tier-info-body"><strong>✓ Gemini Paid Tier Image AI Ready:</strong> Your key supports AI look concepts, custom AI Lookbook photos, and Virtual Try-On.</span>`;
+    bar.innerHTML = `<span class="explore-tier-info-body"><strong>✓ ${esc(activeImg.label)} Image AI Ready:</strong> Your key supports Studio Garment Photos, AI look concepts, custom AI Lookbook photos, and Virtual Try-On.</span>`;
   } else if (ig?.paid_tier_required) {
     bar.classList.add("is-free-only");
     bar.innerHTML = `
-      <span class="explore-tier-info-body"><strong>Free Tier Gemini Key Detected:</strong> <strong>+ Generate AI Look</strong> creates AI styling concepts with curated stock photos. Enable Google AI Studio Paid Tier billing to unlock custom AI photos &amp; Virtual Try-On.</span>
+      <span class="explore-tier-info-body"><strong>Free Tier Gemini Key Detected:</strong> <strong>+ Generate AI Look</strong> creates AI styling concepts with curated stock photos. Enable Google AI Studio Paid Tier billing or add an OpenAI key to unlock custom AI photos &amp; Virtual Try-On.</span>
       <button type="button" class="btn btn-sm btn-secondary" data-check-gemini-features="true">View Details in Settings →</button>
     `;
   } else {
     bar.innerHTML = `
-      <span class="explore-tier-info-body"><strong>Gemini Tier Note:</strong> Free keys generate AI look concepts (paired with curated stock photos) &amp; verify your model photo. Custom AI look photos &amp; Virtual Try-On require Google AI Studio <strong>Paid Tier</strong> billing.</span>
+      <span class="explore-tier-info-body"><strong>AI Image Note (${esc(activeImg.label)}):</strong> ${activeImg.provider === "gemini" ? "Free Gemini keys generate look concepts (stock photos) &amp; verify your model photo. Studio Garment Photos, custom AI look photos &amp; Virtual Try-On require Paid Tier billing." : "OpenAI API credits power Studio Garment Photos, custom AI look photos &amp; Virtual Try-On (separate from ChatGPT Plus)."}</span>
       <button type="button" class="btn btn-sm btn-secondary" data-check-gemini-features="true">Test Key Tier in Settings →</button>
     `;
   }
   bar.classList.remove("hidden");
 }
 
-function resetGeminiFeatureCheck() {
-  lastCheckedGeminiKey = "";
-  lastGeminiFeatureResult = null;
-  const box = $("#gemini-feature-check-results");
+function resetProviderFeatureCheck(provider) {
+  if (!AI_PROVIDER_META[provider]) return;
+  lastCheckedKeys[provider] = "";
+  lastFeatureResults[provider] = null;
+  const box = $(`#${provider}-feature-check-results`);
   if (box) {
     box.innerHTML = "";
     box.classList.add("hidden");
   }
   renderExploreTierInfo();
+  syncStudioPhotoOptionUI();
+}
+
+function resetGeminiFeatureCheck() {
+  resetProviderFeatureCheck("gemini");
 }
 
 function renderGeminiFeatureCheckRow(label, statusClass, statusText, detail = "") {
@@ -1472,11 +1707,12 @@ function renderGeminiFeatureCheckRow(label, statusClass, statusText, detail = ""
   `;
 }
 
-function renderGeminiFeatureCheckResults(res) {
-  lastGeminiFeatureResult = res || null;
-  const box = $("#gemini-feature-check-results");
+function renderProviderFeatureCheckResults(provider, res) {
+  lastFeatureResults[provider] = res || null;
+  const box = $(`#${provider}-feature-check-results`);
   if (!box) {
     renderExploreTierInfo();
+    syncStudioPhotoOptionUI();
     return;
   }
   const tv = res?.text_vision || {};
@@ -1490,17 +1726,27 @@ function renderGeminiFeatureCheckResults(res) {
     : "Unavailable";
   const tvDetail = tvOk ? "" : (tv.error || "Text and vision check failed.");
 
-  const igStatusClass = igOk ? "is-pass" : (ig.paid_tier_required ? "is-warn" : "is-fail");
+  const igStatusClass = igOk
+    ? "is-pass"
+    : ig.paid_tier_required || ig.unsupported_by_provider
+    ? "is-warn"
+    : "is-fail";
   const igStatusText = igOk
     ? (ig.model ? `✓ Working (${ig.model})` : "✓ Working")
-    : (ig.paid_tier_required ? "Paid Tier Required" : "Unavailable");
+    : ig.unsupported_by_provider
+    ? "Not Supported"
+    : ig.paid_tier_required
+    ? "Paid Tier Required"
+    : "Unavailable";
   const igDetail = igOk
     ? ""
-    : (ig.paid_tier_required
-        ? (ig.error
-            ? `${ig.error} Free Tier keys still generate AI look concepts paired with curated stock photos; enable billing in Google AI Studio to unlock custom AI photos & Virtual Try-On.`
-            : "Free Tier keys still generate AI look concepts paired with curated stock photos. Enable Paid Tier billing in Google AI Studio to unlock custom AI photos & Virtual Try-On.")
-        : (ig.error || ""));
+    : ig.unsupported_by_provider
+    ? (ig.error || "This provider does not offer native image generation.")
+    : ig.paid_tier_required
+    ? (ig.error
+        ? `${ig.error} Free Tier keys still generate AI look concepts paired with curated stock photos; enable billing in Google AI Studio or add an OpenAI key to unlock Studio Garment Photos, custom AI photos & Virtual Try-On.`
+        : "Free Tier keys still generate AI look concepts paired with curated stock photos. Enable Paid Tier billing in Google AI Studio or add an OpenAI key to unlock Studio Garment Photos, custom AI photos & Virtual Try-On.")
+    : (ig.error || "");
 
   box.innerHTML = [
     renderGeminiFeatureCheckRow(
@@ -1510,7 +1756,7 @@ function renderGeminiFeatureCheckResults(res) {
       tvDetail
     ),
     renderGeminiFeatureCheckRow(
-      "AI Lookbook Photos & Virtual Try-On",
+      "Studio Garment Photos, AI Lookbook Photos & Virtual Try-On",
       igStatusClass,
       igStatusText,
       igDetail
@@ -1518,15 +1764,18 @@ function renderGeminiFeatureCheckResults(res) {
   ].join("");
   box.classList.remove("hidden");
   renderExploreTierInfo();
+  syncStudioPhotoOptionUI();
 }
 
-async function runGeminiFeatureCheck({ silentToast = false } = {}) {
-  const btn = $("#gemini-test-features-btn");
-  const box = $("#gemini-feature-check-results");
-  const apiKey = getUserGeminiKey();
+async function runProviderFeatureCheck(provider, { silentToast = false } = {}) {
+  const meta = AI_PROVIDER_META[provider];
+  if (!meta) return null;
+  const btn = $(`#${provider}-test-features-btn`);
+  const box = $(`#${provider}-feature-check-results`);
+  const apiKey = getProviderKey(provider);
   if (!apiKey) {
-    resetGeminiFeatureCheck();
-    if (!silentToast) toast("Add a Gemini API key in Settings first.", true);
+    resetProviderFeatureCheck(provider);
+    if (!silentToast) toast(`Add a ${meta.name} API key in Settings first.`, true);
     return null;
   }
   if (btn?.disabled) return null;
@@ -1534,28 +1783,28 @@ async function runGeminiFeatureCheck({ silentToast = false } = {}) {
     btn.disabled = true;
     btn.textContent = "Testing...";
   }
-  lastCheckedGeminiKey = "";
-  lastGeminiFeatureResult = null;
+  lastCheckedKeys[provider] = "";
+  lastFeatureResults[provider] = null;
   if (box) {
-    box.innerHTML = `<div class="gemini-feature-detail">Checking which AI features your Gemini key supports...</div>`;
+    box.innerHTML = `<div class="gemini-feature-detail">Checking which AI features your ${esc(meta.shortName)} key supports...</div>`;
     box.classList.remove("hidden");
   }
   try {
     const res = await api("/api/ai/check-features", {
       method: "POST",
-      body: JSON.stringify({ gemini_api_key: apiKey }),
+      body: JSON.stringify({ provider, api_key: apiKey }),
     });
-    if (getUserGeminiKey() !== apiKey) return null;
-    lastCheckedGeminiKey = apiKey;
-    renderGeminiFeatureCheckResults(res);
+    if (getProviderKey(provider) !== apiKey) return null;
+    lastCheckedKeys[provider] = apiKey;
+    renderProviderFeatureCheckResults(provider, res);
     return res;
   } catch (err) {
-    if (getUserGeminiKey() !== apiKey) return null;
-    const msg = err?.message || "Could not test Gemini AI features.";
-    lastCheckedGeminiKey = apiKey;
-    renderGeminiFeatureCheckResults({
+    if (getProviderKey(provider) !== apiKey) return null;
+    const msg = err?.message || `Could not test ${meta.name} AI features.`;
+    lastCheckedKeys[provider] = apiKey;
+    renderProviderFeatureCheckResults(provider, {
       text_vision: { ok: false, error: msg },
-      image_gen: { ok: false, paid_tier_required: false, error: msg },
+      image_gen: { ok: false, paid_tier_required: false, unsupported_by_provider: provider === "claude", error: msg },
     });
     if (!silentToast) toast(msg, true);
     return null;
@@ -1567,13 +1816,19 @@ async function runGeminiFeatureCheck({ silentToast = false } = {}) {
   }
 }
 
+async function runGeminiFeatureCheck(opts) {
+  return runProviderFeatureCheck("gemini", opts);
+}
+
 function syncUserUI() {
   const s = state.settings;
   const isGuest = Boolean(state.access?.is_guest);
-  const hasGemini = isGeminiAiActive();
+  const activeTxt = getActiveTextProvider();
+  const activeImg = getActiveImageProvider();
+  const hasGemini = Boolean(activeTxt.key);
   $("#sidebar-user-name").textContent = s.name || "My Wardrobe";
   $("#sidebar-avatar").textContent = (s.name || "T").charAt(0).toUpperCase();
-  $("#sidebar-ai-mode").textContent = hasGemini ? "Gemini Vision Active" : "Local Fallback Scan";
+  $("#sidebar-ai-mode").textContent = hasGemini ? `${activeTxt.label} Vision Active` : "Local Fallback Scan";
 
   $("#gemini-key-field-wrap")?.classList.toggle("hidden", isGuest);
   $("#guest-ai-notice")?.classList.toggle("hidden", !isGuest);
@@ -1597,7 +1852,7 @@ function syncUserUI() {
     $("#suggester-ai-pill"),
   ].forEach((pill) => {
     if (!pill) return;
-    pill.textContent = hasGemini ? "Gemini AI Enabled" : "Local Fallback";
+    pill.textContent = hasGemini ? `${activeTxt.label} AI Enabled` : "Local Fallback";
     pill.classList.toggle("ai-active-pill", hasGemini);
     pill.classList.toggle("ai-fallback-pill", !hasGemini);
   });
@@ -1605,8 +1860,10 @@ function syncUserUI() {
   if (genBtn) {
     genBtn.disabled = !hasGemini;
     genBtn.title = hasGemini
-      ? "Generates an AI look concept (Free Tier uses curated stock photos; Paid Tier generates a custom AI photo)"
-      : "Add a Gemini API key in Settings (Free Tier for concepts; Paid Tier for AI photos)";
+      ? activeImg.key
+        ? `Generates an AI look concept (${activeTxt.label}) & custom photo (${activeImg.label})`
+        : `Generates an AI look concept (${activeTxt.label}); add OpenAI or Paid Gemini for custom AI photos`
+      : "Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings";
   }
   const instr = $("#gemini-key-instructions");
   if (instr) instr.open = !hasGemini;
@@ -1677,20 +1934,34 @@ function syncUserUI() {
   $("#set-unit").value = s.preferred_unit || "F";
   $("#set-city").value = s.default_city || "";
 
-  const masked = s.gemini_api_key?.length >= 4 ? `••••${s.gemini_api_key.slice(-4)}` : "";
-  $("#gemini-key-saved-card")?.classList.toggle("hidden", !hasGemini);
-  $("#gemini-key-empty-card")?.classList.toggle("hidden", hasGemini);
-  if (!hasGemini || getUserGeminiKey() !== lastCheckedGeminiKey) {
-    resetGeminiFeatureCheck();
+  const connectedProviders = getConnectedProviders();
+  $("#ai-provider-routing")?.classList.toggle("hidden", connectedProviders.length === 0);
+  if ($("#set-ai-provider")) $("#set-ai-provider").value = s.ai_provider || "auto";
+  if ($("#set-image-provider")) $("#set-image-provider").value = s.image_provider || "auto";
+
+  for (const prov of ["gemini", "openai", "claude"]) {
+    const keyVal = getProviderKey(prov);
+    const hasProv = Boolean(keyVal);
+    const masked = keyVal.length >= 4 ? `••••${keyVal.slice(-4)}` : "";
+    $(`#${prov}-key-saved-card`)?.classList.toggle("hidden", !hasProv);
+    $(`#${prov}-key-empty-card`)?.classList.toggle("hidden", hasProv);
+    if (!hasProv || keyVal !== lastCheckedKeys[prov]) {
+      resetProviderFeatureCheck(prov);
+    }
+    const metaEl = $(`#${prov}-key-saved-meta`);
+    if (metaEl) {
+      metaEl.textContent = hasProv
+        ? `Saved key (${masked}) in your ${state.storageMode === "gdrive" ? "Google Drive" : "browser"}. ${
+            prov === "claude"
+              ? "Text & vision AI active (no native image generation)."
+              : prov === "openai"
+              ? 'Use "Test AI Features" to verify Vision & GPT Image credits.'
+              : 'Text & vision AI active — use "Test AI Features" to verify Paid Tier image support.'
+          }`
+        : "";
+    }
   }
-  if ($("#gemini-key-saved-meta")) {
-    $("#gemini-key-saved-meta").textContent = hasGemini
-      ? `Saved key (${masked}) in your ${state.storageMode === "gdrive" ? "Google Drive" : "browser"}. Text & vision AI active — use "Test AI Features" to verify Paid Tier image support.`
-      : "";
-  }
-  if ($("#gemini-key-status")) {
-    $("#gemini-key-status").textContent = "No Gemini key added yet. Built-in scanning & styling work without a key.";
-  }
+  syncStudioPhotoOptionUI();
 
   $("#temp-unit-label").textContent = s.preferred_unit === "C" ? "°C" : "°F";
   if (s.default_city && !$("#wx-city").value) {
@@ -1698,17 +1969,24 @@ function syncUserUI() {
   }
 
   $("#ai-status-banner").innerHTML = hasGemini
-    ? "<strong>Gemini AI Vision Ready:</strong> Your photos are scanned with your personal AI key and saved only to your storage."
+    ? `<strong>${esc(activeTxt.label)} AI Vision Ready:</strong> Your photos are scanned with your personal ${esc(activeTxt.label)} key${activeImg.key ? ` and clean blank-background studio photos use <strong>${esc(activeImg.label)}</strong>` : ""}. Saved only to your storage.`
     : isGuest
-    ? "<strong>Local Fallback Scan (Guest):</strong> Works right away on this device as a local fallback. Sign in with Google if you want to add a personal Gemini AI key."
-    : "<strong>Local Fallback Scan Active:</strong> No Gemini API key is set, so Tanuki is using its built-in local color &amp; garment scanner as a fallback.";
+    ? "<strong>Local Fallback Scan (Guest):</strong> Works right away on this device as a local fallback. Sign in with Google if you want to connect Gemini, OpenAI, or Claude keys."
+    : "<strong>Local Fallback Scan Active:</strong> No AI API key is set, so Tanuki is using its built-in local color &amp; garment scanner as a fallback.";
 
   const quotaDisclaimer = $("#ai-quota-disclaimer");
   if (quotaDisclaimer) {
     quotaDisclaimer.classList.toggle("hidden", !hasGemini);
-    quotaDisclaimer.innerHTML = hasGemini
-      ? "<strong>Gemini Quota Disclaimer:</strong> Each 1-photo scan uses ~755–910 tokens (~1,020–1,175 for Front + Back). Typical Google AI Studio free-tier keys allow ~15 scans/minute and ~500–1,000 scans/day before hitting quota (exact limits vary by project). Selecting a category first cuts prompt tokens further; if quota runs out mid-batch, completed AI scans are kept and the rest automatically fall back to Local Smart Scan."
-      : "";
+    if (hasGemini) {
+      quotaDisclaimer.innerHTML =
+        activeTxt.provider === "openai"
+          ? "<strong>OpenAI API Note:</strong> Scan &amp; Studio Photos use pay-as-you-go platform.openai.com API credits (separate from ChatGPT Plus). Generating blank-background studio product photos uses GPT Image (~$0.01–$0.05 per photo on low/standard quality)."
+          : activeTxt.provider === "claude"
+          ? "<strong>Claude API Note:</strong> Photo Scan uses pay-as-you-go console.anthropic.com credits (separate from Claude Pro). Claude does not generate images — pair it with OpenAI or Paid Gemini for blank-background Studio Garment Photos."
+          : "<strong>Gemini Quota Disclaimer:</strong> Each 1-photo scan uses ~755–910 tokens (~1,020–1,175 for Front + Back). Typical Google AI Studio free-tier keys allow ~15 scans/min and ~500–1,000 scans/day before hitting quota. Studio Garment Photos require Paid Tier billing; if quota runs out mid-batch, remaining scans auto-fallback to Local Smart Scan.";
+    } else {
+      quotaDisclaimer.innerHTML = "";
+    }
   }
 
   if ($("#upload-view-title")) {
@@ -2093,16 +2371,24 @@ function syncEditModalPhotoUI(item) {
   if (backBtn) backBtn.textContent = hasBack ? "↻ Replace Back Photo" : "+ Add Back Photo";
   if (rmBackBtn) rmBackBtn.classList.toggle("hidden", !hasBack);
   if (!hasBack) state.editPhotoSide = "front";
+  const side = state.editPhotoSide === "back" && hasBack ? "back" : "front";
   $$("#edit-photo-tabs [data-edit-photo-side]").forEach((btn) => {
-    const active = btn.dataset.editPhotoSide === state.editPhotoSide;
+    const active = btn.dataset.editPhotoSide === side;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-pressed", String(active));
   });
   const imgEl = $("#edit-img");
   if (imgEl) {
-    imgEl.src = state.editPhotoSide === "back" && hasBack ? item.back_image_data : item.image_data;
-    imgEl.alt = `${item.name || "Garment"} (${state.editPhotoSide === "back" && hasBack ? "Back" : "Front"})`;
+    imgEl.src = side === "back" ? item.back_image_data : item.image_data;
+    imgEl.alt = `${item.name || "Garment"} (${side === "back" ? "Back" : "Front"})`;
   }
+  const rebuildBtn = $("#edit-rebuild-photo-toggle-btn");
+  if (rebuildBtn) {
+    rebuildBtn.textContent = side === "back" ? "✨ Rebuild Back Photo" : "✨ Rebuild Front Photo";
+  }
+  const origUrl = side === "back" ? item?.original_back_image_data : item?.original_image_data;
+  const curUrl = side === "back" ? item?.back_image_data : item?.image_data;
+  $("#edit-rebuild-revert-btn")?.classList.toggle("hidden", !origUrl || origUrl === curUrl);
 }
 
 function syncEditCategoryMetadataFields(category) {
@@ -2165,27 +2451,46 @@ function closeModal(id) {
   $(`#${id}`).classList.add("hidden");
 }
 
-function openGeminiKeyModal() {
+function openAiKeyModal(provider = "gemini") {
   if (state.access?.is_guest) {
-    toast("Sign in with Google to add a personal Gemini API key.", true);
+    toast("Sign in with Google to connect personal AI API keys.", true);
     return;
   }
-  const hasGemini = isGeminiAiActive();
+  const prov = AI_PROVIDER_META[provider] ? provider : "gemini";
+  const meta = AI_PROVIDER_META[prov];
+  activeKeyModalProvider = prov;
+  const hasKey = Boolean(getProviderKey(prov));
+
   const titleEl = $("#gemini-key-modal-title");
-  if (titleEl) {
-    titleEl.textContent = hasGemini ? "Replace Gemini API Key" : "Add Gemini API Key";
+  if (titleEl) titleEl.textContent = `${hasKey ? "Replace" : "Add"} ${meta.name} API Key`;
+  const labelEl = $("#gemini-key-modal-label");
+  if (labelEl) labelEl.textContent = `${meta.name} API Key`;
+  const input = $("#modal-gemini-key");
+  if (input) {
+    input.value = "";
+    input.placeholder = meta.placeholder;
   }
   const instr = $("#gemini-key-instructions");
-  if (instr) instr.open = !hasGemini;
-  const input = $("#modal-gemini-key");
+  if (instr) instr.open = !hasKey;
+  const summaryEl = $("#gemini-key-instructions-summary");
+  if (summaryEl) summaryEl.textContent = meta.setupSummary;
+  const listEl = $("#gemini-key-instructions-list");
+  if (listEl) listEl.innerHTML = meta.setupStepsHtml;
+  const capEl = $("#modal-provider-capabilities");
+  if (capEl) capEl.innerHTML = meta.capabilitiesHtml;
+  const quotaEl = $("#modal-gemini-quota-note");
+  if (quotaEl) quotaEl.textContent = meta.quotaNote;
   const errEl = $("#modal-gemini-error");
-  if (input) input.value = "";
   if (errEl) {
     errEl.textContent = "";
     errEl.classList.add("hidden");
   }
   $("#gemini-key-modal")?.classList.remove("hidden");
   input?.focus();
+}
+
+function openGeminiKeyModal() {
+  openAiKeyModal("gemini");
 }
 
 /* ---------- UPLOAD & AI SCAN QUEUE ---------- */
@@ -2347,11 +2652,14 @@ async function runStagedBatchScan() {
 
   const itemsToScan = [...state.stagedItems];
   const total = itemsToScan.length;
-  const hadUserKey = isGeminiAiActive();
+  const activeTxt = getActiveTextProvider();
+  const activeImg = getActiveImageProvider();
+  const hadUserKey = Boolean(activeTxt.key);
+  const wantStudioPhotos = Boolean($("#scan-studio-photo-toggle")?.checked && activeImg.key);
   let completed = 0;
   const updateProgress = () => {
     const pct = Math.round((completed / total) * 100);
-    progText.textContent = `${hadUserKey ? "AI scanning" : "Local scanning"} ${completed} of ${total} ${total === 1 ? "piece" : "pieces"}...`;
+    progText.textContent = `${hadUserKey ? `${activeTxt.label} scanning` : "Local scanning"}${wantStudioPhotos ? " + studio photos" : ""} ${completed} of ${total} ${total === 1 ? "piece" : "pieces"}...`;
     progPct.textContent = `${pct}%`;
     progFill.style.width = `${pct}%`;
   };
@@ -2362,6 +2670,9 @@ async function runStagedBatchScan() {
   let cursor = 0;
   let batchAiWarning = null;
   let quotaHit = false;
+  let studioImageBlocked = false;
+  let studioWarning = null;
+  let studioGeneratedCount = 0;
   const concurrency = Math.min(3, total);
 
   const worker = async () => {
@@ -2369,6 +2680,7 @@ async function runStagedBatchScan() {
       const idx = cursor++;
       const staged = itemsToScan[idx];
       const usedKeyThisItem = hadUserKey && !quotaHit;
+      const aiPayload = usedKeyThisItem ? getAiPayload() : {};
       try {
         const res = await api("/api/analyze", {
           method: "POST",
@@ -2383,22 +2695,30 @@ async function runStagedBatchScan() {
             secondary_hex: staged.front.secondaryHex,
             extracted_hexes: staged.front.extractedHexes,
             existing_subcategories: subcatMap,
-            gemini_api_key: usedKeyThisItem ? getUserGeminiKey() : "",
+            ...aiPayload,
           }),
         });
         const analysis = res.analysis || {};
         if (analysis.ai_warning) {
           if (!batchAiWarning) batchAiWarning = analysis.ai_warning;
-          if (/quota|rate limit|429|resource_exhausted/i.test(analysis.ai_warning)) {
+          if (/quota|rate limit|429|resource_exhausted|insufficient/i.test(analysis.ai_warning)) {
             quotaHit = true;
           }
         }
-        const fellBackFromAi = hadUserKey && analysis.ai_source !== "gemini" && analysis.quality_ok !== false && (quotaHit || Boolean(analysis.ai_warning));
+        const fellBackFromAi =
+          hadUserKey &&
+          !["gemini", "openai", "claude"].includes(analysis.ai_source) &&
+          analysis.quality_ok !== false &&
+          (quotaHit || Boolean(analysis.ai_warning));
         if (analysis.quality_ok === false) {
           results[idx] = {
             tempId: uid(),
             image_data: staged.front.dataUrl,
             back_image_data: staged.back?.dataUrl || "",
+            original_image_data: staged.front.scanDataUrl || staged.front.dataUrl,
+            original_back_image_data: staged.back ? (staged.back.scanDataUrl || staged.back.dataUrl) : "",
+            studio_generated_front: false,
+            studio_generated_back: false,
             fingerprint: staged.front.fingerprint,
             qualityRejected: true,
             qualityReason:
@@ -2422,10 +2742,59 @@ async function runStagedBatchScan() {
             ai_source: analysis.ai_source || "quality-check",
           };
         } else {
+          let frontImgUrl = staged.front.dataUrl;
+          let backImgUrl = staged.back?.dataUrl || "";
+          let studioFrontDone = false;
+          let studioBackDone = false;
+          const origFront = staged.front.scanDataUrl || staged.front.dataUrl;
+          const origBack = staged.back ? (staged.back.scanDataUrl || staged.back.dataUrl) : "";
+
+          if (wantStudioPhotos && !studioImageBlocked) {
+            const normColors = normalizeItemColors(analysis);
+            const commonMeta = {
+              itemName: analysis.name || "",
+              category: analysis.category || staged.userCategory || "",
+              subcategory: analysis.subcategory || "",
+              primaryColor: normColors[0]?.name || "",
+            };
+            try {
+              const jobs = [
+                requestStudioPhoto({ sourceDataUrl: origFront, side: "front", ...commonMeta }),
+              ];
+              if (origBack) {
+                jobs.push(requestStudioPhoto({ sourceDataUrl: origBack, side: "back", ...commonMeta }));
+              }
+              const [frontStudio, backStudio] = await Promise.all(jobs);
+              if (frontStudio?.imageUrl) {
+                frontImgUrl = frontStudio.imageUrl;
+                studioFrontDone = true;
+                studioGeneratedCount += 1;
+              } else if (frontStudio?.warning) {
+                if (!studioWarning) studioWarning = frontStudio.warning;
+                if (frontStudio.paid_tier_required || frontStudio.unsupported_by_provider || /quota|credit|billing|429/i.test(frontStudio.warning)) {
+                  studioImageBlocked = true;
+                }
+              }
+              if (backStudio?.imageUrl) {
+                backImgUrl = backStudio.imageUrl;
+                studioBackDone = true;
+                studioGeneratedCount += 1;
+              } else if (backStudio?.warning && !studioWarning) {
+                studioWarning = backStudio.warning;
+              }
+            } catch (studioErr) {
+              if (!studioWarning) studioWarning = studioErr?.message || "Studio photo generation failed.";
+            }
+          }
+
           results[idx] = {
             tempId: uid(),
-            image_data: staged.front.dataUrl,
-            back_image_data: staged.back?.dataUrl || "",
+            image_data: frontImgUrl,
+            back_image_data: backImgUrl,
+            original_image_data: origFront,
+            original_back_image_data: origBack,
+            studio_generated_front: studioFrontDone,
+            studio_generated_back: studioBackDone,
             fingerprint: staged.front.fingerprint,
             ...analysis,
             usedQuotaFallback: fellBackFromAi,
@@ -2469,15 +2838,24 @@ async function runStagedBatchScan() {
   await Promise.all(Array.from({ length: concurrency }, worker));
   const quotaBanner = $("#scan-quota-banner");
   const validResults = results.filter(Boolean);
-  const geminiScannedCount = validResults.filter((r) => r.ai_source === "gemini").length;
+  const geminiScannedCount = validResults.filter((r) => ["gemini", "openai", "claude"].includes(r.ai_source)).length;
   const fallbackScannedCount = validResults.filter((r) => r.usedQuotaFallback).length;
 
   if (quotaBanner) {
+    const notes = [];
     if (fallbackScannedCount > 0) {
       const keptPart = geminiScannedCount
-        ? `${geminiScannedCount} ${geminiScannedCount === 1 ? "piece was" : "pieces were"} scanned by Gemini AI and kept.`
+        ? `${geminiScannedCount} ${geminiScannedCount === 1 ? "piece was" : "pieces were"} scanned by AI and kept.`
         : "";
-      quotaBanner.innerHTML = `<span><strong>Gemini Quota Reached Mid-Batch:</strong> ${keptPart} ${fallbackScannedCount} ${fallbackScannedCount === 1 ? "piece" : "pieces"} fell back to <strong>Local Smart Scan</strong> so nothing was lost.</span>`;
+      notes.push(`<strong>AI Quota Reached Mid-Batch:</strong> ${keptPart} ${fallbackScannedCount} ${fallbackScannedCount === 1 ? "piece" : "pieces"} fell back to <strong>Local Smart Scan</strong> so nothing was lost.`);
+    }
+    if (studioWarning) {
+      notes.push(`<strong>Studio Photo Notice:</strong> Kept original photo(s) — ${esc(studioWarning)}`);
+    } else if (studioGeneratedCount > 0) {
+      notes.push(`<strong>✓ Generated ${studioGeneratedCount} clean studio ${studioGeneratedCount === 1 ? "photo" : "photos"}</strong> on a blank background. Use <strong>Rebuild</strong> on any card to adjust with extra context or revert.`);
+    }
+    if (notes.length) {
+      quotaBanner.innerHTML = `<span>${notes.join("<br />")}</span>`;
       quotaBanner.classList.remove("hidden");
     } else {
       quotaBanner.classList.add("hidden");
@@ -2485,7 +2863,7 @@ async function runStagedBatchScan() {
     }
   }
   if (batchAiWarning) {
-    toast(`Gemini AI fallback: ${batchAiWarning} Used Local Smart Scan for remaining pieces.`, true);
+    toast(`AI fallback: ${batchAiWarning} Used Local Smart Scan for remaining pieces.`, true);
   }
   if (validResults.length) {
     let dupCount = 0;
@@ -2556,6 +2934,43 @@ function renderScanQueue() {
                 : ""
             }
           </div>
+          ${
+            q.studio_generated_front || q.studio_generated_back
+              ? `<div style="margin-top:6px;"><span class="studio-badge">✓ Studio Clean</span></div>`
+              : ""
+          }
+          <div class="queue-photo-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-q-rebuild-toggle="${idx}:front" title="Regenerate front photo on a clean blank studio background">✨ Rebuild Front</button>
+            ${
+              q.back_image_data
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-q-rebuild-toggle="${idx}:back" title="Regenerate back photo on a clean blank studio background">✨ Rebuild Back</button>`
+                : ""
+            }
+            ${
+              q.original_image_data && q.image_data !== q.original_image_data
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-q-revert-photo="${idx}:front">Revert Front</button>`
+                : ""
+            }
+            ${
+              q.original_back_image_data && q.back_image_data && q.back_image_data !== q.original_back_image_data
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-q-revert-photo="${idx}:back">Revert Back</button>`
+                : ""
+            }
+          </div>
+          ${
+            q.rebuildSide
+              ? `<div class="queue-rebuild-panel">
+                  <label class="field">
+                    <span style="font-size:0.76rem;">Extra Context for ${q.rebuildSide === "back" ? "Back" : "Front"} (Optional)</span>
+                    <input type="text" data-q-rebuild-input="${idx}:${q.rebuildSide}" placeholder="e.g. navy hoodie, keep logo..." />
+                  </label>
+                  <div class="rebuild-photo-actions">
+                    <button type="button" class="btn btn-primary btn-sm" data-q-rebuild-run="${idx}:${q.rebuildSide}">Generate</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-q-rebuild-cancel="${idx}">Cancel</button>
+                  </div>
+                </div>`
+              : ""
+          }
         </div>
         <div class="queue-fields">
           ${
@@ -2619,7 +3034,7 @@ function renderScanQueue() {
           }
           <div class="queue-top-row">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span class="source-pill">${q.manualBackup ? "Manual Entry" : q.usedQuotaFallback ? "Local Fallback (Quota)" : q.ai_source === "gemini" ? "Gemini Vision Scan" : "Color + Smart Scan"}</span>
+              <span class="source-pill">${q.manualBackup ? "Manual Entry" : q.usedQuotaFallback ? "Local Fallback (Quota)" : q.ai_source === "gemini" ? "Gemini Vision Scan" : q.ai_source === "openai" ? "OpenAI Vision Scan" : q.ai_source === "claude" ? "Claude Vision Scan" : "Color + Smart Scan"}</span>
               ${q.back_image_data ? `<span class="source-pill">Front + Back</span>` : ""}
               ${
                 dup && q.duplicateConfirmed
@@ -2877,6 +3292,10 @@ async function saveQueueItem(idx) {
     notes: edited.notes || "",
     image_data: edited.image_data,
     back_image_data: edited.back_image_data || "",
+    original_image_data: edited.original_image_data || "",
+    original_back_image_data: edited.original_back_image_data || "",
+    studio_generated_front: Boolean(edited.studio_generated_front),
+    studio_generated_back: Boolean(edited.studio_generated_back),
     ai_source: edited.ai_source || "local-smart-scan",
     ai_confidence: edited.ai_confidence || 0.8,
     manually_edited: true,
@@ -2982,7 +3401,7 @@ async function generateOutfits() {
         trend: $("#trend-select").value || "balanced",
         anchor_item_id: $("#anchor-select").value || null,
         limit: 3,
-        gemini_api_key: state.settings.gemini_api_key || "",
+        ...getAiPayload(),
       }),
     });
 
@@ -2999,7 +3418,7 @@ async function generateOutfits() {
     }));
     renderStylistResults();
     if (data.ai_warning) {
-      toast(`Gemini Stylist fallback: ${data.ai_warning} Used built-in styling notes.`, true);
+      toast(`AI Stylist fallback: ${data.ai_warning} Used built-in styling notes.`, true);
     }
   } catch (err) {
     toast(err.message, true);
@@ -3068,7 +3487,7 @@ async function generateSurpriseOutfit() {
         trend: randTrend.key,
         anchor_item_id: randAnchor,
         limit: 3,
-        gemini_api_key: state.settings.gemini_api_key || "",
+        ...getAiPayload(),
       }),
     });
 
@@ -3631,7 +4050,7 @@ function renderExploreCardHtml(ex, { isSavedSection = false } = {}) {
           ${
             isSavedSection
               ? `<button type="button" class="btn btn-danger btn-sm" data-remove-saved-trend="${esc(ex.id)}">Remove</button>`
-              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${getUserGeminiKey() ? 'title="Requires a Gemini Paid Tier key in Google AI Studio"' : 'disabled title="Add a Paid Tier Gemini API key in Settings to enable Virtual Try-On"'}>Try On (My Photo)</button>`}
+              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${getActiveImageProvider().key ? `title="Generates try-on using ${esc(getActiveImageProvider().label)} (Paid Gemini or OpenAI API credits required)"` : 'disabled title="Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to enable Virtual Try-On"'}>Try On (My Photo)</button>`}
                  <button type="button" class="btn btn-secondary btn-sm" data-toggle-save-trend="${esc(ex.id)}">${saved ? "Saved ✓" : "Save Trend"}</button>`
           }
         </div>
@@ -4662,7 +5081,7 @@ function bindEvents() {
               dominant_hex: colors[0]?.hex || item.primary_hex,
               extracted_hexes: colors.map((c) => c.hex),
               existing_subcategories: subcatMap,
-              gemini_api_key: useKey ? getUserGeminiKey() : "",
+              ...(useKey ? getAiPayload() : {}),
             }),
           });
           const a = res.analysis || {};
@@ -4920,7 +5339,7 @@ function bindEvents() {
           dominant_hex: state.editColors[0]?.hex || item.primary_hex,
           extracted_hexes: state.editColors.map((c) => c.hex),
           existing_subcategories: getAllSubcategoriesMap(),
-          gemini_api_key: getUserGeminiKey(),
+          ...getAiPayload(),
         }),
       });
       const a = res.analysis || {};
@@ -5076,12 +5495,101 @@ function bindEvents() {
   $("#edit-remove-back-btn")?.addEventListener("click", async () => {
     const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
     if (!item || !item.back_image_data) return;
-    const updated = { ...item, back_image_data: "", updated_at: new Date().toISOString() };
+    const updated = { ...item, back_image_data: "", original_back_image_data: "", studio_generated_back: false, updated_at: new Date().toISOString() };
     await persistItem(updated);
     state.editPhotoSide = "front";
     syncEditModalPhotoUI(updated);
     renderWardrobe();
     toast("Removed back photo.");
+  });
+
+  $("#edit-rebuild-photo-toggle-btn")?.addEventListener("click", () => {
+    const box = $("#edit-rebuild-photo-box");
+    if (!box) return;
+    const opening = box.classList.contains("hidden");
+    box.classList.toggle("hidden", !opening);
+    if (opening) $("#edit-rebuild-context")?.focus();
+  });
+
+  $("#edit-rebuild-cancel-btn")?.addEventListener("click", () => {
+    $("#edit-rebuild-photo-box")?.classList.add("hidden");
+  });
+
+  $("#edit-rebuild-revert-btn")?.addEventListener("click", async () => {
+    const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
+    if (!item) return;
+    const side = state.editPhotoSide === "back" && item.back_image_data ? "back" : "front";
+    const orig = side === "back" ? item.original_back_image_data : item.original_image_data;
+    if (!orig) return;
+    const updated = {
+      ...item,
+      ...(side === "back"
+        ? { back_image_data: orig, studio_generated_back: false }
+        : { image_data: orig, studio_generated_front: false }),
+      updated_at: new Date().toISOString(),
+    };
+    await persistItem(updated);
+    syncEditModalPhotoUI(updated);
+    renderWardrobe();
+    toast(`Reverted ${side} photo to original.`);
+  });
+
+  $("#edit-rebuild-run-btn")?.addEventListener("click", async () => {
+    const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
+    if (!item) return;
+    if (!getActiveImageProvider().key) {
+      toast("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to rebuild studio photos.", true);
+      return;
+    }
+    const side = state.editPhotoSide === "back" && item.back_image_data ? "back" : "front";
+    const sourceUrl =
+      side === "back"
+        ? item.original_back_image_data || item.back_image_data
+        : item.original_image_data || item.image_data;
+    const btn = $("#edit-rebuild-run-btn");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Generating...";
+    }
+    try {
+      const res = await requestStudioPhoto({
+        sourceDataUrl: sourceUrl,
+        side,
+        itemName: $("#edit-name")?.value.trim() || item.name,
+        category: $("#edit-category")?.value || item.category,
+        subcategory: $("#edit-subcategory")?.value || item.subcategory,
+        primaryColor: state.editColors[0]?.name || item.primary_color || "",
+        extraContext: $("#edit-rebuild-context")?.value.trim() || "",
+      });
+      if (!res?.imageUrl) {
+        toast(res?.warning || "Could not generate studio photo.", true);
+        return;
+      }
+      const origKeep =
+        side === "back"
+          ? item.original_back_image_data || item.back_image_data
+          : item.original_image_data || item.image_data;
+      const updated = {
+        ...item,
+        ...(side === "back"
+          ? { back_image_data: res.imageUrl, original_back_image_data: origKeep, studio_generated_back: true }
+          : { image_data: res.imageUrl, original_image_data: origKeep, studio_generated_front: true }),
+        updated_at: new Date().toISOString(),
+      };
+      await persistItem(updated);
+      syncEditModalPhotoUI(updated);
+      renderWardrobe();
+      $("#edit-rebuild-photo-box")?.classList.add("hidden");
+      if ($("#edit-rebuild-context")) $("#edit-rebuild-context").value = "";
+      toast(`Rebuilt ${side} studio photo with ${res.provider === "openai" ? "OpenAI" : "Gemini"}!`);
+    } catch (err) {
+      toast(err.message || "Could not generate studio photo.", true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Generate Studio Photo";
+      }
+    }
   });
 
   // Upload & Dropzone -> Stage Photos
@@ -5245,6 +5753,104 @@ function bindEvents() {
   });
 
   $("#scan-queue").addEventListener("click", async (e) => {
+    const rebuildToggleBtn = e.target.closest("[data-q-rebuild-toggle]");
+    if (rebuildToggleBtn) {
+      const [idxStr, side] = rebuildToggleBtn.dataset.qRebuildToggle.split(":");
+      const idx = Number(idxStr);
+      const q = state.scanQueue[idx];
+      if (q) {
+        syncQueueDomFieldsToState(idx);
+        q.rebuildSide = q.rebuildSide === side ? "" : side;
+        renderScanQueue();
+        if (q.rebuildSide) {
+          document.querySelector(`[data-q-rebuild-input="${idx}:${q.rebuildSide}"]`)?.focus();
+        }
+      }
+      return;
+    }
+    const rebuildCancelBtn = e.target.closest("[data-q-rebuild-cancel]");
+    if (rebuildCancelBtn) {
+      const idx = Number(rebuildCancelBtn.dataset.qRebuildCancel);
+      const q = state.scanQueue[idx];
+      if (q) {
+        syncQueueDomFieldsToState(idx);
+        q.rebuildSide = "";
+        renderScanQueue();
+      }
+      return;
+    }
+    const revertPhotoBtn = e.target.closest("[data-q-revert-photo]");
+    if (revertPhotoBtn) {
+      const [idxStr, side] = revertPhotoBtn.dataset.qRevertPhoto.split(":");
+      const idx = Number(idxStr);
+      const q = state.scanQueue[idx];
+      if (q) {
+        syncQueueDomFieldsToState(idx);
+        if (side === "back" && q.original_back_image_data) {
+          q.back_image_data = q.original_back_image_data;
+          q.studio_generated_back = false;
+        } else if (q.original_image_data) {
+          q.image_data = q.original_image_data;
+          q.studio_generated_front = false;
+        }
+        renderScanQueue();
+        toast(`Reverted ${side} photo to original.`);
+      }
+      return;
+    }
+    const rebuildRunBtn = e.target.closest("[data-q-rebuild-run]");
+    if (rebuildRunBtn) {
+      const [idxStr, side] = rebuildRunBtn.dataset.qRebuildRun.split(":");
+      const idx = Number(idxStr);
+      const q = state.scanQueue[idx];
+      if (!q) return;
+      if (!getActiveImageProvider().key) {
+        toast("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to rebuild studio photos.", true);
+        return;
+      }
+      syncQueueDomFieldsToState(idx);
+      const ctxInput = document.querySelector(`[data-q-rebuild-input="${idx}:${side}"]`);
+      const extraContext = ctxInput?.value.trim() || "";
+      const sourceUrl =
+        side === "back"
+          ? q.original_back_image_data || q.back_image_data
+          : q.original_image_data || q.image_data;
+      rebuildRunBtn.disabled = true;
+      rebuildRunBtn.textContent = "Generating...";
+      try {
+        const res = await requestStudioPhoto({
+          sourceDataUrl: sourceUrl,
+          side,
+          itemName: q.name || "",
+          category: q.category || "",
+          subcategory: q.subcategory || "",
+          primaryColor: normalizeItemColors(q)[0]?.name || "",
+          extraContext,
+        });
+        if (!res?.imageUrl) {
+          toast(res?.warning || "Could not generate studio photo.", true);
+          return;
+        }
+        if (side === "back") {
+          if (!q.original_back_image_data) q.original_back_image_data = q.back_image_data;
+          q.back_image_data = res.imageUrl;
+          q.studio_generated_back = true;
+        } else {
+          if (!q.original_image_data) q.original_image_data = q.image_data;
+          q.image_data = res.imageUrl;
+          q.studio_generated_front = true;
+        }
+        q.rebuildSide = "";
+        renderScanQueue();
+        toast(`Rebuilt ${side} studio photo!`);
+      } catch (err) {
+        toast(err.message || "Could not generate studio photo.", true);
+      } finally {
+        rebuildRunBtn.disabled = false;
+        rebuildRunBtn.textContent = "Generate";
+      }
+      return;
+    }
     const rmBtn = e.target.closest("[data-q-remove]");
     if (rmBtn) {
       state.scanQueue.splice(Number(rmBtn.dataset.qRemove), 1);
@@ -6320,12 +6926,12 @@ function bindEvents() {
           deal_pref: $("#suggester-deals")?.value || "any",
           max_budget: $("#suggester-budget")?.value || "",
           style_note: $("#suggester-note").value.trim(),
-          gemini_api_key: getUserGeminiKey(),
+          ...getAiPayload(),
         }),
       });
       renderSuggesterResults(data);
       if (data.ai_warning) {
-        toast(`Gemini Suggester fallback: ${data.ai_warning} Used Smart Gap Engine instead.`, true);
+        toast(`AI Suggester fallback: ${data.ai_warning} Used Smart Gap Engine instead.`, true);
       } else {
         toast(`Found ${data.suggestions?.length || 0} new piece ideas for your wardrobe!`);
       }
@@ -6363,12 +6969,12 @@ function bindEvents() {
           temp_f: inputTempToF($("#trip-temp").value),
           condition: $("#trip-condition").value || "mild",
           strategy: $("#trip-strategy").value || "minimalist",
-          gemini_api_key: getUserGeminiKey(),
+          ...getAiPayload(),
         }),
       });
       renderTripPlanResults(plan);
       if (plan.ai_warning) {
-        toast(`Gemini Packing Tips fallback: ${plan.ai_warning}`, true);
+        toast(`AI Packing Tips fallback: ${plan.ai_warning}`, true);
       } else {
         toast(`Built ${plan.summary?.total_days || 0}-day trip plan with ${plan.summary?.unique_pieces || 0} pieces!`);
       }
@@ -6435,7 +7041,7 @@ function bindEvents() {
         body: JSON.stringify({
           image_data: dataUrl,
           stats,
-          gemini_api_key: state.settings.gemini_api_key || "",
+          ...getAiPayload(),
         }),
       });
       if (!check.valid) {
@@ -6446,7 +7052,7 @@ function bindEvents() {
       state.tryOnImages = {};
       applyAppearanceSettings();
       await persistSettingsOnly();
-      toast("Person photo verified! Click 'Try On (My Photo)' on any weekly trend card (requires Gemini Paid Tier billing for AI try-on images).");
+      toast("Person photo verified! Click 'Try On (My Photo)' on any weekly trend card (requires Paid Gemini or OpenAI API credits).");
     } catch (err) {
       toast(err.message || "Could not verify person photo.", true);
     }
@@ -6509,11 +7115,11 @@ function bindEvents() {
   });
 
   $("#explore-generate-btn")?.addEventListener("click", async () => {
-    const userKey = String(state.settings.gemini_api_key || "").trim();
-    if (!userKey) {
-      toast("Add a Gemini API key in Settings to generate AI Fashion Trends looks (Free Tier creates concepts; Paid Tier enables AI photos).", true);
+    const activeTxt = getActiveTextProvider();
+    if (!activeTxt.key) {
+      toast("Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings to generate AI Fashion Trends looks.", true);
       switchView("account");
-      openGeminiKeyModal();
+      openAiKeyModal("gemini");
       return;
     }
     const btn = $("#explore-generate-btn");
@@ -6527,7 +7133,7 @@ function bindEvents() {
           gender: state.settings.explore_model_gender || "female",
           category: state.exploreCategory || "all",
           model_photo_data: state.settings.explore_model_photo || "",
-          gemini_api_key: userKey,
+          ...getAiPayload(),
         }),
       });
       if (data.look) {
@@ -6539,7 +7145,7 @@ function bindEvents() {
         renderExploreGrid();
         if (data.look.image_warning) {
           showExploreAiNotice({
-            title: "Look concept generated with your Gemini key",
+            title: `Look concept generated with ${activeTxt.label}`,
             detail: `Showing stock preview image for "${data.look.title}": ${data.look.image_warning}`,
             kind: "warn",
           });
@@ -6548,8 +7154,8 @@ function bindEvents() {
           hideExploreAiNotice();
           toast(
             data.look.imageGeneratedByUserKey
-              ? `Generated "${data.look.title}" using your Gemini API quota!`
-              : `Generated "${data.look.title}" concept using your Gemini API key!`
+              ? `Generated "${data.look.title}" using your ${data.look.imageProvider === "openai" ? "OpenAI" : "Gemini"} API key!`
+              : `Generated "${data.look.title}" concept using your ${activeTxt.label} API key!`
           );
         }
       }
@@ -6575,11 +7181,11 @@ function bindEvents() {
         toast("Upload a photo of a person first using '+ My Model Photo' above.", true);
         return;
       }
-      const userKey = String(state.settings.gemini_api_key || "").trim();
-      if (!userKey) {
-        toast("Add a Paid Tier Gemini API key in Settings to generate Virtual Try-On images with your photo.", true);
+      const activeImg = getActiveImageProvider();
+      if (!activeImg.key) {
+        toast("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate Virtual Try-On images.", true);
         switchView("account");
-        openGeminiKeyModal();
+        openAiKeyModal("openai");
         return;
       }
       const found = getWeeklyTrendsPool().find((t) => t.id === id);
@@ -6594,16 +7200,16 @@ function bindEvents() {
             title: found.title,
             pieces: found.pieces || [],
             model_photo_data: customPhoto,
-            gemini_api_key: userKey,
+            ...getAiPayload(),
           }),
         });
         if (res.imageUrl) {
           state.tryOnImages[id] = res.imageUrl;
           renderExploreGrid();
           hideExploreAiNotice();
-          toast(`Generated "${found.title}" on your photo using your Gemini quota!`);
+          toast(`Generated "${found.title}" on your photo using ${res.provider === "openai" ? "OpenAI" : "Gemini"}!`);
         } else {
-          const msg = res.image_warning || res.error || "Could not generate try-on image with your Gemini API key.";
+          const msg = res.image_warning || res.error || "Could not generate try-on image with your API key.";
           showExploreAiNotice({
             title: `Try-on image failed for "${found.title}"`,
             detail: msg,
@@ -6787,8 +7393,10 @@ function bindEvents() {
       switchView("account");
       const wrap = $("#gemini-key-field-wrap");
       wrap?.scrollIntoView({ behavior: "smooth", block: "center" });
-      if (lastCheckedGeminiKey !== getUserGeminiKey() || !lastGeminiFeatureResult) {
-        runGeminiFeatureCheck({ silentToast: false });
+      const activeImg = getActiveImageProvider();
+      const targetProv = activeImg.provider || getActiveTextProvider().provider || "gemini";
+      if (getProviderKey(targetProv) && (lastCheckedKeys[targetProv] !== getProviderKey(targetProv) || !lastFeatureResults[targetProv])) {
+        runProviderFeatureCheck(targetProv, { silentToast: false });
       }
     }
   });
@@ -6834,20 +7442,49 @@ function bindEvents() {
     $("#setup-gemini-error")?.classList.add("hidden");
   });
 
-  $("#gemini-open-modal-btn")?.addEventListener("click", openGeminiKeyModal);
-  $("#gemini-replace-key-btn")?.addEventListener("click", openGeminiKeyModal);
-  $("#gemini-test-features-btn")?.addEventListener("click", () => {
-    runGeminiFeatureCheck({ silentToast: false });
+  for (const prov of ["gemini", "openai", "claude"]) {
+    $(`#${prov}-open-modal-btn`)?.addEventListener("click", () => openAiKeyModal(prov));
+    $(`#${prov}-replace-key-btn`)?.addEventListener("click", () => openAiKeyModal(prov));
+    $(`#${prov}-test-features-btn`)?.addEventListener("click", () => {
+      runProviderFeatureCheck(prov, { silentToast: false });
+    });
+    $(`#${prov}-remove-key-btn`)?.addEventListener("click", async () => {
+      const meta = AI_PROVIDER_META[prov];
+      state.settings[meta.keyField] = "";
+      resetProviderFeatureCheck(prov);
+      await persistAll();
+      syncUserUI();
+      toast(`${meta.name} API key removed.`);
+    });
+  }
+
+  $("#set-ai-provider")?.addEventListener("change", async (e) => {
+    state.settings.ai_provider = e.target.value;
+    await persistSettingsOnly();
+    syncUserUI();
+    toast("Updated active text & scan AI provider.");
+  });
+  $("#set-image-provider")?.addEventListener("change", async (e) => {
+    state.settings.image_provider = e.target.value;
+    await persistSettingsOnly();
+    syncUserUI();
+    toast("Updated active image generation AI provider.");
+  });
+  $("#scan-studio-photo-toggle")?.addEventListener("change", async (e) => {
+    state.settings.auto_studio_photos = e.target.checked;
+    await persistSettingsOnly();
   });
 
   $("#gemini-key-modal-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (state.verifyingGeminiKey) return;
+    const prov = activeKeyModalProvider;
+    const meta = AI_PROVIDER_META[prov] || AI_PROVIDER_META.gemini;
     const keyVal = $("#modal-gemini-key").value.trim();
     const errEl = $("#modal-gemini-error");
     if (!keyVal) {
       if (errEl) {
-        errEl.textContent = "Please paste a valid Gemini API key.";
+        errEl.textContent = `Please paste a valid ${meta.name} API key.`;
         errEl.classList.remove("hidden");
       }
       $("#modal-gemini-key")?.focus();
@@ -6865,21 +7502,22 @@ function bindEvents() {
 
     let ok = false;
     try {
-      ok = await verifyGeminiKeyBeforeSave(
+      ok = await verifyProviderKeyBeforeSave(
+        prov,
         keyVal,
         $("#modal-gemini-error"),
         submitBtn,
         "Verify & Save Key"
       );
       if (ok) {
-        state.settings.gemini_api_key = keyVal;
-        resetGeminiFeatureCheck();
+        state.settings[meta.keyField] = keyVal;
+        resetProviderFeatureCheck(prov);
         await persistAll();
         syncUserUI();
         state.verifyingGeminiKey = false;
         closeModal("gemini-key-modal");
-        toast("Gemini API key verified and saved! Checking which AI features your key supports...");
-        runGeminiFeatureCheck({ silentToast: true });
+        toast(`${meta.name} API key verified and saved! Checking supported features...`);
+        runProviderFeatureCheck(prov, { silentToast: true });
       }
     } finally {
       state.verifyingGeminiKey = false;
@@ -6888,14 +7526,6 @@ function bindEvents() {
       if (closeBtn) closeBtn.disabled = false;
       if (!ok) inputEl?.focus();
     }
-  });
-
-  $("#gemini-remove-key-btn")?.addEventListener("click", async () => {
-    state.settings.gemini_api_key = "";
-    resetGeminiFeatureCheck();
-    await persistAll();
-    syncUserUI();
-    toast("Gemini API key removed. Switched back to built-in scanning & styling.");
   });
 
   $("#settings-form").addEventListener("submit", async (e) => {
@@ -6991,7 +7621,7 @@ function bindEvents() {
     const payload = {
       exported_at: new Date().toISOString(),
       storage_mode: state.storageMode,
-      settings: { ...state.settings, gemini_api_key: "" },
+      settings: { ...state.settings, gemini_api_key: "", openai_api_key: "", claude_api_key: "" },
       items: state.wardrobe,
       outfits: state.outfits,
     };

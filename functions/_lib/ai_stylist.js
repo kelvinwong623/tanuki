@@ -24,6 +24,28 @@ export const GEMINI_IMAGE_MODELS = [
   "gemini-2.5-flash-image",
 ];
 
+export const SUPPORTED_AI_PROVIDERS = ["gemini", "openai", "claude"];
+
+export const OPENAI_TEXT_VISION_MODELS = [
+  "gpt-5-mini",
+  "gpt-4.1-mini",
+  "gpt-4o-mini",
+];
+
+export const OPENAI_IMAGE_MODELS = [
+  "gpt-image-1-mini",
+  "gpt-image-1",
+];
+
+export const CLAUDE_TEXT_VISION_MODELS = [
+  "claude-haiku-5-5",
+  "claude-sonnet-5-6",
+  "claude-haiku-4-5",
+  "claude-sonnet-4-5",
+];
+
+const ANTHROPIC_API_VERSION = "2023-06-01";
+
 const TEXT_VISION_FEATURES = [
   "Photo Scan",
   "Stylist",
@@ -31,11 +53,15 @@ const TEXT_VISION_FEATURES = [
   "Piece Suggester",
   "Look Concepts",
 ];
-const IMAGE_GEN_FEATURES = ["AI Lookbook Images", "Virtual Try-On"];
+const IMAGE_GEN_FEATURES = ["Studio Garment Photos", "AI Lookbook Images", "Virtual Try-On"];
 const FEATURE_CHECK_SWATCH_PROMPT = "A plain minimalist off-white studio fabric swatch";
 const PAID_TIER_BILLING_ERROR =
   "Nano Banana / Gemini image models require Google AI Studio Paid Tier billing. " +
   "Photo Scan, Stylist, Trip Planner, Piece Suggester, and Look Concepts work on the Free Tier.";
+const CLAUDE_NO_IMAGE_ERROR =
+  "Claude (Anthropic) does not offer native image generation. " +
+  "Pair it with a Paid Gemini or ChatGPT (OpenAI) API key for Studio Garment Photos, " +
+  "AI Lookbook Photos, and Virtual Try-On.";
 
 export const DEFAULT_SUBCATEGORIES = {
   tops: ["T-Shirt", "Button-Up Shirt", "Crewneck Sweater", "Turtleneck", "Cardigan", "Hoodie / Sweatshirt", "Knit Top", "Polo", "Tank / Camisole", "Blouse"],
@@ -151,6 +177,605 @@ export function buildGenerationConfig(
     cfg.thinkingConfig = { thinkingLevel: "low" };
   }
   return cfg;
+}
+
+function resolveTextProvider({
+  aiProvider = "",
+  geminiApiKey = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
+} = {}) {
+  const keys = {
+    gemini: String(geminiApiKey || "").trim(),
+    openai: String(openaiApiKey || "").trim(),
+    claude: String(claudeApiKey || "").trim(),
+  };
+  const pref = String(aiProvider || "").trim().toLowerCase();
+  if (SUPPORTED_AI_PROVIDERS.includes(pref) && keys[pref]) {
+    return { provider: pref, apiKey: keys[pref] };
+  }
+  for (const p of SUPPORTED_AI_PROVIDERS) {
+    if (keys[p]) return { provider: p, apiKey: keys[p] };
+  }
+  return { provider: "", apiKey: "" };
+}
+
+function resolveImageProvider({
+  imageProvider = "",
+  aiProvider = "",
+  geminiApiKey = "",
+  openaiApiKey = "",
+} = {}) {
+  const keys = {
+    gemini: String(geminiApiKey || "").trim(),
+    openai: String(openaiApiKey || "").trim(),
+  };
+  const prefImg = String(imageProvider || "").trim().toLowerCase();
+  if (keys[prefImg]) return { provider: prefImg, apiKey: keys[prefImg] };
+  const prefTxt = String(aiProvider || "").trim().toLowerCase();
+  if (keys[prefTxt]) return { provider: prefTxt, apiKey: keys[prefTxt] };
+  if (keys.openai) return { provider: "openai", apiKey: keys.openai };
+  if (keys.gemini) return { provider: "gemini", apiKey: keys.gemini };
+  return { provider: "", apiKey: "" };
+}
+
+function normalizeImageMime(mimeType = "image/jpeg") {
+  const low = String(mimeType || "image/jpeg").trim().toLowerCase();
+  if (["image/jpeg", "image/png", "image/gif", "image/webp"].includes(low)) return low;
+  if (low === "image/jpg") return "image/jpeg";
+  return "image/jpeg";
+}
+
+function base64ToUint8Array(b64) {
+  const clean = String(b64 || "").replace(/\s+/g, "");
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function classifyOpenAiError(status = 0, rawMsg = "") {
+  const msg = String(rawMsg || "").trim();
+  const low = msg.toLowerCase();
+  if (status === 401 || low.includes("invalid_api_key") || low.includes("incorrect api key") || low.includes("invalid api key") || low.includes("unauthorized")) {
+    return "Your OpenAI (ChatGPT) API key is invalid or lacks permission. Check or replace it in Settings.";
+  }
+  if (low.includes("insufficient_quota") || low.includes("billing") || low.includes("not active") || low.includes("credit balance") || low.includes("hard limit")) {
+    return "Your OpenAI API account has insufficient billing credits (ChatGPT Plus does not include API credits). Add credits on platform.openai.com.";
+  }
+  if (status === 429 || low.includes("rate limit") || low.includes("rate_limit")) {
+    return "Your OpenAI API rate limit was temporarily reached. Wait a moment and try again.";
+  }
+  if (status === 404 || low.includes("model_not_found") || low.includes("does not exist") || low.includes("not found") || low.includes("not supported")) {
+    return msg ? `The requested OpenAI model isn't available for this API key (${msg}).` : "The requested OpenAI model isn't available for this API key.";
+  }
+  if (status >= 500) {
+    return "OpenAI's service is temporarily busy. Please try again in a moment.";
+  }
+  return msg || "OpenAI API request failed. Please try again.";
+}
+
+async function readOpenAiHttpError(resp) {
+  let rawMsg = `OpenAI API returned HTTP ${resp.status}`;
+  try {
+    const body = await resp.json();
+    const errObj = body?.error;
+    if (errObj && typeof errObj === "object") {
+      rawMsg = String(errObj.message || rawMsg);
+      const code = String(errObj.code || "");
+      if (code && !rawMsg.toLowerCase().includes(code.toLowerCase())) {
+        rawMsg = `${rawMsg} (${code})`;
+      }
+    }
+  } catch {
+    // ignore parse failure
+  }
+  return classifyOpenAiError(resp.status, rawMsg);
+}
+
+async function listOpenAiModels(apiKey) {
+  const resp = await fetch("https://api.openai.com/v1/models", {
+    headers: { Authorization: `Bearer ${String(apiKey || "").trim()}` },
+    signal: timeoutSignal(8000),
+  });
+  if (!resp.ok) return [];
+  const data = await resp.json();
+  return Array.isArray(data?.data) ? data.data.map((m) => String(m?.id || "")).filter(Boolean) : [];
+}
+
+async function discoverOpenAiChatModel(apiKey) {
+  try {
+    const models = await listOpenAiModels(apiKey);
+    const usable = models.filter(
+      (m) =>
+        /^(gpt-|o1|o3|o4)/i.test(m) &&
+        !/image|audio|realtime|transcribe|tts|whisper|embedding|moderation|search|codex/i.test(m)
+    );
+    const notTried = usable.filter((m) => !OPENAI_TEXT_VISION_MODELS.includes(m));
+    const pool = notTried.length ? notTried : usable;
+    return (
+      pool.find((n) => /gpt-5/i.test(n) && /mini/i.test(n)) ||
+      pool.find((n) => /mini/i.test(n)) ||
+      pool.find((n) => /^gpt-/i.test(n)) ||
+      pool[0] ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function discoverOpenAiImageModel(apiKey) {
+  try {
+    const models = await listOpenAiModels(apiKey);
+    const usable = models.filter((m) => m.toLowerCase().includes("gpt-image"));
+    const notTried = usable.filter((m) => !OPENAI_IMAGE_MODELS.includes(m));
+    const pool = notTried.length ? notTried : usable;
+    return pool.find((n) => n.toLowerCase().includes("mini")) || pool[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+function isOpenAiReasoningModel(model) {
+  return /^(gpt-5|gpt-6|o1|o3|o4)/i.test(String(model || "").trim());
+}
+
+async function callOpenAiWithError(
+  apiKey,
+  prompt,
+  imageB64 = null,
+  mimeType = "image/jpeg",
+  { timeoutMs = 22000, maxOutputTokens = null, extraImages = null, useJson = true } = {}
+) {
+  const key = String(apiKey || "").trim();
+  if (!key) return { data: null, model: null, error: null };
+  const content = [{ type: "text", text: prompt }];
+  if (imageB64) {
+    content.push({
+      type: "image_url",
+      image_url: { url: `data:${normalizeImageMime(mimeType)};base64,${imageB64}` },
+    });
+  }
+  if (Array.isArray(extraImages)) {
+    for (const [imgData, imgMime] of extraImages) {
+      if (imgData) {
+        content.push({
+          type: "image_url",
+          image_url: { url: `data:${normalizeImageMime(imgMime)};base64,${imgData}` },
+        });
+      }
+    }
+  }
+
+  let lastError = null;
+  let sawUnavailable = false;
+
+  const tryModel = async (model) => {
+    const payload = {
+      model,
+      messages: [{ role: "user", content }],
+    };
+    if (isOpenAiReasoningModel(model)) {
+      payload.max_completion_tokens = useJson
+        ? Math.max(Number(maxOutputTokens || 1024), 2048)
+        : Math.max(Number(maxOutputTokens || 16), 32);
+    } else {
+      payload.temperature = useJson ? 0.25 : 0;
+      if (maxOutputTokens !== null && maxOutputTokens !== undefined) {
+        payload.max_completion_tokens = Number(maxOutputTokens);
+      }
+    }
+    if (useJson) payload.response_format = { type: "json_object" };
+
+    try {
+      const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+        body: JSON.stringify(payload),
+        signal: timeoutSignal(timeoutMs),
+      });
+      if (!resp.ok) {
+        const err = await readOpenAiHttpError(resp);
+        if (isInvalidKeyClassified(err)) return { data: null, error: err, retry: false, unavailable: false };
+        const unavail = resp.status === 400 || resp.status === 404 || resp.status >= 500 || err.toLowerCase().includes("model isn't available");
+        return { data: null, error: err, retry: unavail, unavailable: unavail };
+      }
+      const body = await resp.json();
+      const text = String(body?.choices?.[0]?.message?.content || "");
+      if (!text.trim() && useJson) return { data: null, error: "OpenAI returned an empty response.", retry: false, unavailable: false };
+      if (!useJson) return { data: { text: text.trim() }, error: null, retry: false, unavailable: false };
+      const parsed = extractJsonBlock(text);
+      if (!parsed) return { data: null, error: "OpenAI returned an unexpected response format.", retry: false, unavailable: false };
+      return { data: parsed, error: null, retry: false, unavailable: false };
+    } catch (err) {
+      return { data: null, error: `Could not reach OpenAI (${err?.message || "network error"}).`, retry: true, unavailable: false };
+    }
+  };
+
+  for (const model of OPENAI_TEXT_VISION_MODELS) {
+    const r = await tryModel(model);
+    if (r.data) return { data: r.data, model, error: null };
+    if (r.error) lastError = r.error;
+    if (r.unavailable) sawUnavailable = true;
+    if (!r.retry) return { data: null, model: null, error: lastError };
+  }
+  if (sawUnavailable) {
+    const discovered = await discoverOpenAiChatModel(key);
+    if (discovered && !OPENAI_TEXT_VISION_MODELS.includes(discovered)) {
+      const r = await tryModel(discovered);
+      if (r.data) return { data: r.data, model: discovered, error: null };
+      if (r.error) lastError = r.error;
+    }
+  }
+  return { data: null, model: null, error: lastError || "Could not reach OpenAI." };
+}
+
+async function callOpenAiImageWithError(apiKey, prompt, refImageDataUrl = "", timeoutMs = 45000) {
+  const key = String(apiKey || "").trim();
+  if (!key) return { imageUrl: null, model: null, error: "No OpenAI API key provided." };
+  const parsedRef = parseDataUrl(refImageDataUrl);
+  let refBytes = null;
+  let refMime = "image/jpeg";
+  if (parsedRef?.data) {
+    try {
+      refMime = normalizeImageMime(parsedRef.mimeType);
+      refBytes = base64ToUint8Array(parsedRef.data);
+    } catch {
+      refBytes = null;
+    }
+  }
+  const ext = refMime === "image/png" ? "png" : refMime === "image/webp" ? "webp" : "jpg";
+  let lastError = null;
+  let sawUnavailable = false;
+
+  const tryImageModel = async (model) => {
+    try {
+      let resp;
+      if (refBytes) {
+        const form = new FormData();
+        form.append("model", model);
+        form.append("prompt", prompt);
+        form.append("size", "1024x1024");
+        form.append("output_format", "jpeg");
+        form.append("quality", "low");
+        form.append("image", new Blob([refBytes], { type: refMime }), `garment.${ext}`);
+        resp = await fetch("https://api.openai.com/v1/images/edits", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${key}` },
+          body: form,
+          signal: timeoutSignal(timeoutMs),
+        });
+      } else {
+        resp = await fetch("https://api.openai.com/v1/images/generations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+          body: JSON.stringify({
+            model,
+            prompt,
+            size: "1024x1024",
+            output_format: "jpeg",
+            quality: "low",
+          }),
+          signal: timeoutSignal(timeoutMs),
+        });
+      }
+      if (!resp.ok) {
+        const err = await readOpenAiHttpError(resp);
+        if (isInvalidKeyClassified(err)) return { imageUrl: null, error: err, retry: false, unavailable: false };
+        const unavail = resp.status === 400 || resp.status === 404 || resp.status >= 500 || err.toLowerCase().includes("model isn't available");
+        return { imageUrl: null, error: err, retry: true, unavailable: unavail };
+      }
+      const body = await resp.json();
+      const b64 = body?.data?.[0]?.b64_json;
+      if (b64) {
+        return { imageUrl: `data:image/jpeg;base64,${b64}`, error: null, retry: false, unavailable: false };
+      }
+      return { imageUrl: null, error: "OpenAI did not return an image. Try a different prompt or photo.", retry: true, unavailable: false };
+    } catch (err) {
+      return { imageUrl: null, error: `Could not reach OpenAI (${err?.message || "network error"}).`, retry: true, unavailable: false };
+    }
+  };
+
+  for (const model of OPENAI_IMAGE_MODELS) {
+    const r = await tryImageModel(model);
+    if (r.imageUrl) return { imageUrl: r.imageUrl, model, error: null };
+    if (r.error) lastError = r.error;
+    if (r.unavailable) sawUnavailable = true;
+    if (!r.retry) return { imageUrl: null, model: null, error: lastError };
+  }
+  if (sawUnavailable) {
+    const discovered = await discoverOpenAiImageModel(key);
+    if (discovered && !OPENAI_IMAGE_MODELS.includes(discovered)) {
+      const r = await tryImageModel(discovered);
+      if (r.imageUrl) return { imageUrl: r.imageUrl, model: discovered, error: null };
+      if (r.error) lastError = r.error;
+    }
+  }
+  return { imageUrl: null, model: null, error: lastError || "Could not generate image with your OpenAI API key." };
+}
+
+function classifyClaudeError(status = 0, rawMsg = "") {
+  const msg = String(rawMsg || "").trim();
+  const low = msg.toLowerCase();
+  if (status === 401 || status === 403 || low.includes("authentication_error") || low.includes("invalid x-api-key") || low.includes("invalid api key") || low.includes("permission")) {
+    return "Your Claude (Anthropic) API key is invalid or lacks permission. Check or replace it in Settings.";
+  }
+  if (low.includes("credit balance") || low.includes("billing") || low.includes("insufficient")) {
+    return "Your Anthropic API account has insufficient credits (Claude Pro does not include API credits). Add credits on console.anthropic.com.";
+  }
+  if (status === 429 || low.includes("rate_limit") || low.includes("rate limit")) {
+    return "Your Anthropic API rate limit was temporarily reached. Wait a moment and try again.";
+  }
+  if (status === 404 || low.includes("not_found_error") || low.includes("not found")) {
+    return msg ? `The requested Claude model isn't available for this API key (${msg}).` : "The requested Claude model isn't available for this API key.";
+  }
+  if (status === 529 || status >= 500 || low.includes("overloaded")) {
+    return "Anthropic's Claude service is temporarily busy. Please try again in a moment.";
+  }
+  return msg || "Claude API request failed. Please try again.";
+}
+
+async function readClaudeHttpError(resp) {
+  let rawMsg = `Claude API returned HTTP ${resp.status}`;
+  try {
+    const body = await resp.json();
+    const errObj = body?.error;
+    if (errObj && typeof errObj === "object") {
+      rawMsg = String(errObj.message || rawMsg);
+      const errType = String(errObj.type || "");
+      if (errType && !rawMsg.toLowerCase().includes(errType.toLowerCase())) {
+        rawMsg = `${rawMsg} (${errType})`;
+      }
+    }
+  } catch {
+    // ignore parse failure
+  }
+  return classifyClaudeError(resp.status, rawMsg);
+}
+
+async function listClaudeModels(apiKey) {
+  const resp = await fetch("https://api.anthropic.com/v1/models", {
+    headers: {
+      "x-api-key": String(apiKey || "").trim(),
+      "anthropic-version": ANTHROPIC_API_VERSION,
+    },
+    signal: timeoutSignal(8000),
+  });
+  if (!resp.ok) return [];
+  const data = await resp.json();
+  return Array.isArray(data?.data) ? data.data.map((m) => String(m?.id || "")).filter(Boolean) : [];
+}
+
+async function discoverClaudeModel(apiKey) {
+  try {
+    const models = await listClaudeModels(apiKey);
+    const notTried = models.filter((m) => !CLAUDE_TEXT_VISION_MODELS.includes(m));
+    const pool = notTried.length ? notTried : models;
+    return (
+      pool.find((n) => n.toLowerCase().includes("haiku")) ||
+      pool.find((n) => n.toLowerCase().includes("sonnet")) ||
+      pool[0] ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function callClaudeWithError(
+  apiKey,
+  prompt,
+  imageB64 = null,
+  mimeType = "image/jpeg",
+  { timeoutMs = 22000, maxOutputTokens = null, extraImages = null, useJson = true } = {}
+) {
+  const key = String(apiKey || "").trim();
+  if (!key) return { data: null, model: null, error: null };
+  // Anthropic performs best with image blocks BEFORE text blocks.
+  const content = [];
+  if (imageB64) {
+    content.push({
+      type: "image",
+      source: {
+        type: "base64",
+        media_type: normalizeImageMime(mimeType),
+        data: imageB64,
+      },
+    });
+  }
+  if (Array.isArray(extraImages)) {
+    for (const [imgData, imgMime] of extraImages) {
+      if (imgData) {
+        content.push({
+          type: "image",
+          source: {
+            type: "base64",
+            media_type: normalizeImageMime(imgMime),
+            data: imgData,
+          },
+        });
+      }
+    }
+  }
+  content.push({ type: "text", text: prompt });
+
+  let lastError = null;
+  let sawUnavailable = false;
+
+  const tryModel = async (model) => {
+    const payload = {
+      model,
+      max_tokens: useJson
+        ? Math.max(Number(maxOutputTokens || 1024), 1024)
+        : Math.max(Number(maxOutputTokens || 16), 16),
+      messages: [{ role: "user", content }],
+    };
+    try {
+      const resp = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": key,
+          "anthropic-version": ANTHROPIC_API_VERSION,
+        },
+        body: JSON.stringify(payload),
+        signal: timeoutSignal(timeoutMs),
+      });
+      if (!resp.ok) {
+        const err = await readClaudeHttpError(resp);
+        if (isInvalidKeyClassified(err)) return { data: null, error: err, retry: false, unavailable: false };
+        const unavail = resp.status === 400 || resp.status === 404 || resp.status === 529 || resp.status >= 500 || err.toLowerCase().includes("model isn't available");
+        return { data: null, error: err, retry: unavail, unavailable: unavail };
+      }
+      const body = await resp.json();
+      const blocks = Array.isArray(body?.content) ? body.content : [];
+      const text = blocks.filter((b) => b && b.type === "text").map((b) => String(b.text || "")).join("\n");
+      if (!text.trim() && useJson) return { data: null, error: "Claude returned an empty response.", retry: false, unavailable: false };
+      if (!useJson) return { data: { text: text.trim() }, error: null, retry: false, unavailable: false };
+      const parsed = extractJsonBlock(text);
+      if (!parsed) return { data: null, error: "Claude returned an unexpected response format.", retry: false, unavailable: false };
+      return { data: parsed, error: null, retry: false, unavailable: false };
+    } catch (err) {
+      return { data: null, error: `Could not reach Anthropic Claude (${err?.message || "network error"}).`, retry: true, unavailable: false };
+    }
+  };
+
+  for (const model of CLAUDE_TEXT_VISION_MODELS) {
+    const r = await tryModel(model);
+    if (r.data) return { data: r.data, model, error: null };
+    if (r.error) lastError = r.error;
+    if (r.unavailable) sawUnavailable = true;
+    if (!r.retry) return { data: null, model: null, error: lastError };
+  }
+  if (sawUnavailable) {
+    const discovered = await discoverClaudeModel(key);
+    if (discovered && !CLAUDE_TEXT_VISION_MODELS.includes(discovered)) {
+      const r = await tryModel(discovered);
+      if (r.data) return { data: r.data, model: discovered, error: null };
+      if (r.error) lastError = r.error;
+    }
+  }
+  return { data: null, model: null, error: lastError || "Could not reach Anthropic Claude." };
+}
+
+async function callAiWithError(provider, apiKey, prompt, imageB64 = null, mimeType = "image/jpeg", options = {}) {
+  if (!provider || !String(apiKey || "").trim()) return { data: null, error: null };
+  if (provider === "openai") {
+    const res = await callOpenAiWithError(apiKey, prompt, imageB64, mimeType, options);
+    return { data: res.data, error: res.error };
+  }
+  if (provider === "claude") {
+    const res = await callClaudeWithError(apiKey, prompt, imageB64, mimeType, options);
+    return { data: res.data, error: res.error };
+  }
+  return callGeminiWithError(apiKey, prompt, imageB64, mimeType, options);
+}
+
+async function callAiImageWithError(provider, apiKey, prompt, refImageDataUrl = "", timeoutMs = 45000) {
+  if (provider === "claude") {
+    return { imageUrl: null, model: null, error: CLAUDE_NO_IMAGE_ERROR };
+  }
+  if (provider === "openai") {
+    return callOpenAiImageWithError(apiKey, prompt, refImageDataUrl, timeoutMs);
+  }
+  if (provider === "gemini") {
+    return callGeminiImageWithError(apiKey, prompt, refImageDataUrl, timeoutMs);
+  }
+  return {
+    imageUrl: null,
+    model: null,
+    error: "Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate AI images.",
+  };
+}
+
+function buildStudioGarmentPrompt({
+  side = "front",
+  itemName = "",
+  category = "",
+  subcategory = "",
+  primaryColor = "",
+  extraContext = "",
+} = {}) {
+  const cleanSide = String(side || "").trim().toLowerCase() === "back" ? "back view" : "front view";
+  const details = [primaryColor, subcategory || category, itemName].map((s) => String(s || "").trim()).filter(Boolean).join(", ");
+  let prompt =
+    `Create a clean e-commerce studio product photograph showing ONLY the exact clothing/footwear/accessory item ` +
+    `from the reference photo (${cleanSide}${details ? `; item: ${details}` : ""}). ` +
+    "Preserve its exact color, fabric texture, stitching, logos, graphics, buttons, zippers, shape, and proportions faithfully. " +
+    "Completely remove any person, skin, hands, hanger, mannequin, bed, floor, shadows from clutter, and original background. " +
+    "Present the item neatly centered as a flat-lay or invisible ghost-mannequin product shot on a completely plain seamless solid off-white studio background (#F7F7F5) with soft, even studio lighting. " +
+    "No props, no text, no watermarks.";
+  const ctx = String(extraContext || "").trim();
+  if (ctx) {
+    prompt += ` User correction / extra context (follow closely): ${ctx}.`;
+  }
+  return prompt;
+}
+
+export async function generateStudioGarmentPhoto({
+  imageData = "",
+  side = "front",
+  itemName = "",
+  category = "",
+  subcategory = "",
+  primaryColor = "",
+  extraContext = "",
+  aiProvider = "",
+  imageProvider = "",
+  geminiApiKey = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
+} = {}) {
+  if (!String(imageData || "").trim()) {
+    return {
+      imageUrl: null,
+      provider: null,
+      model: null,
+      paid_tier_required: false,
+      unsupported_by_provider: false,
+      warning: "No reference photo was provided to rebuild.",
+    };
+  }
+  const { provider: imgProvider, apiKey: imgKey } = resolveImageProvider({
+    imageProvider,
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+  });
+  if (!imgKey) {
+    const hasClaude = Boolean(String(claudeApiKey || "").trim());
+    return {
+      imageUrl: null,
+      provider: null,
+      model: null,
+      paid_tier_required: false,
+      unsupported_by_provider: hasClaude,
+      warning: hasClaude
+        ? CLAUDE_NO_IMAGE_ERROR
+        : "Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate clean blank-background studio photos.",
+    };
+  }
+  const prompt = buildStudioGarmentPrompt({
+    side,
+    itemName,
+    category,
+    subcategory,
+    primaryColor,
+    extraContext,
+  });
+  const res = await callAiImageWithError(imgProvider, imgKey, prompt, imageData, 45000);
+  const paidReq = Boolean(!res.imageUrl && imgProvider === "gemini" && res.error && isPaidTierMessage(res.error));
+  return {
+    imageUrl: res.imageUrl || null,
+    provider: imgProvider,
+    model: res.imageUrl ? (res.model || null) : null,
+    paid_tier_required: paidReq,
+    unsupported_by_provider: false,
+    warning: res.imageUrl ? null : (res.error || "Could not generate studio photo."),
+  };
 }
 
 function timeoutSignal(timeoutMs) {
@@ -603,6 +1228,9 @@ export async function analyzeGarment({
   extractedHexes = null,
   existingSubcategories = null,
   geminiApiKey = "",
+  aiProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
   env = {},
 }) {
   if (imageStats && typeof imageStats === "object") {
@@ -636,7 +1264,12 @@ export async function analyzeGarment({
   const trimmedUserCat = String(userCategory || "").trim().toLowerCase();
   const cleanUserCat = CATEGORIES.includes(trimmedUserCat) ? trimmedUserCat : "";
 
-  const apiKey = String(geminiApiKey || "").trim();
+  const { provider, apiKey } = resolveTextProvider({
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+    claudeApiKey,
+  });
   let aiWarning = null;
   if (apiKey && imageB64) {
     const prompt = buildGarmentScanPrompt({
@@ -646,8 +1279,8 @@ export async function analyzeGarment({
       existingSubcategories,
     });
     const extraImages = backImageB64 ? [[backImageB64, backMimeType || "image/jpeg"]] : null;
-    const aiRes = await callGeminiWithError(apiKey, prompt, imageB64, mimeType, {
-      timeoutMs: 20000,
+    const aiRes = await callAiWithError(provider, apiKey, prompt, imageB64, mimeType, {
+      timeoutMs: 22000,
       maxOutputTokens: 450,
       extraImages,
     });
@@ -657,14 +1290,14 @@ export async function analyzeGarment({
         return {
           quality_ok: false,
           quality_reason: String(aiRaw.quality_reason || "Photo is not clear enough for AI scan. Please retake or enter details manually."),
-          ai_source: "gemini",
+          ai_source: provider,
         };
       }
       if (cleanUserCat && !aiRaw.category) aiRaw.category = cleanUserCat;
       const normalized = normalizeGarmentFields(aiRaw, dominantHex);
       if (cleanUserCat) normalized.category = cleanUserCat;
       normalized.quality_ok = true;
-      normalized.ai_source = "gemini";
+      normalized.ai_source = provider;
       normalized.ai_confidence = 0.94;
       normalized.clarification_question = String(aiRaw.clarification_question || "").trim();
       normalized.clarification_field = String(aiRaw.clarification_field || "").trim();
@@ -956,6 +1589,9 @@ export async function recommendOutfits({
   anchorItemId = null,
   limit = 3,
   geminiApiKey = "",
+  aiProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
   timeOfDay = "all_day",
   env = {},
 }) {
@@ -1019,8 +1655,14 @@ export async function recommendOutfits({
     }
   }
 
-  const apiKey = String(geminiApiKey || "").trim();
+  const { provider, apiKey } = resolveTextProvider({
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+    claudeApiKey,
+  });
   let aiWarning = null;
+  let aiSourceUsed = null;
   if (apiKey && picked.length) {
     const summaryPayload = picked.map((o, idx) => ({
       index: idx,
@@ -1033,8 +1675,9 @@ export async function recommendOutfits({
       `Weather=${condition}, Trend='${(TREND_PROFILES[trend] || TREND_PROFILES.balanced).label}'.\n` +
       `Outfits: ${JSON.stringify(summaryPayload)}\n` +
       'Return ONLY JSON: {"notes": ["note 0", "note 1", "note 2"]}';
-    const aiNotesRes = await callGeminiWithError(apiKey, prompt);
+    const aiNotesRes = await callAiWithError(provider, apiKey, prompt);
     if (aiNotesRes.data && Array.isArray(aiNotesRes.data.notes)) {
+      aiSourceUsed = provider;
       aiNotesRes.data.notes.slice(0, picked.length).forEach((note, idx) => {
         if (typeof note === "string" && note.trim()) picked[idx].stylist_note = note.trim();
       });
@@ -1056,6 +1699,7 @@ export async function recommendOutfits({
     outfits: picked,
     missing_categories: missing,
     trend_info: TREND_PROFILES[trend] || TREND_PROFILES["balanced"],
+    ...(aiSourceUsed ? { ai_source: aiSourceUsed } : {}),
     ...(aiWarning ? { ai_warning: aiWarning } : {}),
   };
 }
@@ -1190,10 +1834,19 @@ export async function generateExploreLook({
   stylePrompt = "",
   modelPhotoData = "",
   geminiApiKey = "",
+  aiProvider = "",
+  imageProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
 }) {
-  const apiKey = String(geminiApiKey || "").trim();
-  if (!apiKey) {
-    throw new Error("Add your own free Gemini API key in Settings to generate new AI Explore looks and images.");
+  const { provider: txtProvider, apiKey: txtKey } = resolveTextProvider({
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+    claudeApiKey,
+  });
+  if (!txtKey) {
+    throw new Error("Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings to generate new AI Explore looks.");
   }
 
   const cleanGender = gender === "male" ? "male" : "female";
@@ -1227,10 +1880,10 @@ export async function generateExploreLook({
     "  }\n" +
     "}";
 
-  const conceptRes = await callGeminiWithError(apiKey, prompt);
+  const conceptRes = await callAiWithError(txtProvider, txtKey, prompt);
   const concept = conceptRes.data;
   if (!concept || !concept.title) {
-    throw new Error(conceptRes.error || "Could not generate lookbook concept. Please check your Gemini API key in Settings.");
+    throw new Error(conceptRes.error || "Could not generate lookbook concept. Please check your AI API key in Settings.");
   }
 
   const trendKey = TREND_PROFILES[concept.trendKey] ? concept.trendKey : "balanced";
@@ -1243,7 +1896,22 @@ export async function generateExploreLook({
   const imgPrompt = hasRefPhoto
     ? `Using the person in the provided reference photo as the model (preserving their face, likeness, hair, and build), generate a full-body editorial fashion lookbook photograph of this exact person wearing: ${piecesDesc}. Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.`
     : `Full-body editorial fashion lookbook photograph of a stylish ${cleanGender} model wearing: ${piecesDesc}. Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.`;
-  const imgRes = await callGeminiImageWithError(apiKey, imgPrompt, modelPhotoData);
+  const { provider: imgProvider, apiKey: imgKey } = resolveImageProvider({
+    imageProvider,
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+  });
+  const imgRes = imgKey
+    ? await callAiImageWithError(imgProvider, imgKey, imgPrompt, modelPhotoData, 45000)
+    : {
+        imageUrl: null,
+        model: null,
+        error:
+          txtProvider === "claude"
+            ? CLAUDE_NO_IMAGE_ERROR
+            : "Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate custom lookbook photos.",
+      };
   const generatedImage = imgRes.imageUrl;
 
   const fallbackSlug =
@@ -1268,6 +1936,8 @@ export async function generateExploreLook({
     },
     imageUrl: generatedImage || `/explore/${cleanGender}/${fallbackSlug}.jpg`,
     imageGeneratedByUserKey: Boolean(generatedImage),
+    conceptProvider: txtProvider,
+    imageProvider: generatedImage ? imgProvider : null,
     ...(generatedImage ? {} : { image_warning: imgRes.error || "Could not generate AI image; showing reference lookbook photo." }),
   };
 }
@@ -1343,25 +2013,37 @@ export async function generateWeeklyExploreLooks({
   return looks;
 }
 
-export async function validatePersonPhoto({ imageData = "", geminiApiKey = "", stats = null }) {
+export async function validatePersonPhoto({
+  imageData = "",
+  geminiApiKey = "",
+  aiProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
+  stats = null,
+}) {
   const parsed = parseDataUrl(imageData);
   if (!parsed?.data) {
     return { valid: false, reason: "Invalid or empty image file." };
   }
-  const apiKey = String(geminiApiKey || "").trim();
+  const { provider, apiKey } = resolveTextProvider({
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+    claudeApiKey,
+  });
   if (apiKey) {
     const prompt =
       "Inspect this image. Determine if it clearly shows a real or illustrated PERSON (human) whose face/body can be used as a fashion model reference to generate an outfit lookbook photo.\n" +
       'Return ONLY JSON: {"is_person": true/false, "usable": true/false, "reason": "short 1-sentence explanation"}';
-    const res = await callGemini(apiKey, prompt, parsed.data, parsed.mimeType, { timeoutMs: 15000 });
-    if (res) {
-      const ok = Boolean(res.is_person && res.usable);
+    const res = await callAiWithError(provider, apiKey, prompt, parsed.data, parsed.mimeType, { timeoutMs: 15000 });
+    if (res.data) {
+      const ok = Boolean(res.data.is_person && res.data.usable);
       return {
         valid: ok,
-        source: "gemini",
+        source: provider,
         reason: ok
           ? "Person verified for trend try-on."
-          : String(res.reason || "No clear person detected in this photo. Please upload a photo of a person."),
+          : String(res.data.reason || "No clear person detected in this photo. Please upload a photo of a person."),
       };
     }
   }
@@ -1390,10 +2072,20 @@ export async function generateTrendTryOn({
   pieces = [],
   modelPhotoData = "",
   geminiApiKey = "",
+  aiProvider = "",
+  imageProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
 }) {
-  const apiKey = String(geminiApiKey || "").trim();
-  if (!apiKey) {
-    throw new Error("Add your own free Gemini API key in Settings to generate a try-on image with your photo.");
+  const { provider: imgProvider, apiKey: imgKey } = resolveImageProvider({
+    imageProvider,
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+  });
+  if (!imgKey) {
+    if (String(claudeApiKey || "").trim()) throw new Error(CLAUDE_NO_IMAGE_ERROR);
+    throw new Error("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate a try-on image with your photo.");
   }
   if (!String(modelPhotoData || "").trim()) {
     throw new Error("Upload a photo of a person first using '+ My Model Photo'.");
@@ -1406,11 +2098,11 @@ export async function generateTrendTryOn({
     `Using the person in the provided reference photo as the model (preserving their face, likeness, hair, and build), ` +
     `generate a full-body editorial fashion lookbook photograph of this exact person wearing the "${title}" outfit: ${piecesDesc}. ` +
     "Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.";
-  const imgRes = await callGeminiImageWithError(apiKey, prompt, modelPhotoData);
+  const imgRes = await callAiImageWithError(imgProvider, imgKey, prompt, modelPhotoData, 45000);
   if (!imgRes.imageUrl) {
-    throw new Error(imgRes.error || "Could not generate try-on image with your Gemini API key. Make sure your key has Gemini image generation enabled.");
+    throw new Error(imgRes.error || "Could not generate try-on image with your API key. Make sure your key has image generation enabled.");
   }
-  return { imageUrl: imgRes.imageUrl };
+  return { imageUrl: imgRes.imageUrl, provider: imgProvider };
 }
 
 async function listGeminiModels(apiKey) {
@@ -1592,6 +2284,97 @@ export async function checkGeminiFeatures(geminiApiKey = "") {
   };
 }
 
+export async function verifyAiApiKey(provider = "gemini", apiKey = "") {
+  const prov = String(provider || "gemini").trim().toLowerCase();
+  const key = String(apiKey || "").trim();
+  if (!SUPPORTED_AI_PROVIDERS.includes(prov)) {
+    return { valid: false, provider: prov, error: `Unsupported AI provider: ${prov}` };
+  }
+  if (prov === "openai") {
+    if (!key) return { valid: false, provider: "openai", error: "Please enter an OpenAI (ChatGPT) API key." };
+    const r = await callOpenAiWithError(key, "Reply OK", null, "image/jpeg", { timeoutMs: 10000, maxOutputTokens: 16, useJson: false });
+    if (r.data) return { valid: true, provider: "openai", model: r.model };
+    return { valid: false, provider: "openai", error: r.error || "Could not verify OpenAI API key." };
+  }
+  if (prov === "claude") {
+    if (!key) return { valid: false, provider: "claude", error: "Please enter a Claude (Anthropic) API key." };
+    const r = await callClaudeWithError(key, "Reply OK", null, "image/jpeg", { timeoutMs: 10000, maxOutputTokens: 16, useJson: false });
+    if (r.data) return { valid: true, provider: "claude", model: r.model };
+    return { valid: false, provider: "claude", error: r.error || "Could not verify Claude API key." };
+  }
+  const res = await verifyGeminiApiKey(key);
+  return { ...res, provider: "gemini" };
+}
+
+export async function checkAiFeatures(provider = "gemini", apiKey = "") {
+  const prov = String(provider || "gemini").trim().toLowerCase();
+  const key = String(apiKey || "").trim();
+  if (!SUPPORTED_AI_PROVIDERS.includes(prov)) {
+    const err = `Unsupported AI provider: ${prov}`;
+    return {
+      valid: false,
+      provider: prov,
+      error: err,
+      text_vision: { ok: false, model: null, features: [...TEXT_VISION_FEATURES], error: err },
+      image_gen: { ok: false, model: null, paid_tier_required: false, unsupported_by_provider: false, features: [...IMAGE_GEN_FEATURES], error: err },
+    };
+  }
+  if (prov === "gemini") {
+    const res = await checkGeminiFeatures(key);
+    res.provider = "gemini";
+    res.image_gen.unsupported_by_provider = false;
+    return res;
+  }
+  if (prov === "claude") {
+    if (!key) {
+      const err = "Please enter a Claude (Anthropic) API key.";
+      return {
+        valid: false,
+        provider: "claude",
+        error: err,
+        text_vision: { ok: false, model: null, features: [...TEXT_VISION_FEATURES], error: err },
+        image_gen: { ok: false, model: null, paid_tier_required: false, unsupported_by_provider: true, features: [...IMAGE_GEN_FEATURES], error: CLAUDE_NO_IMAGE_ERROR },
+      };
+    }
+    const tvRes = await verifyAiApiKey("claude", key);
+    const tvOk = Boolean(tvRes?.valid);
+    const tvErr = tvOk ? null : (tvRes?.error || "Could not verify Claude text/vision access.");
+    return {
+      valid: tvOk,
+      provider: "claude",
+      error: tvOk ? null : tvErr,
+      text_vision: { ok: tvOk, model: tvOk ? (tvRes.model || null) : null, features: [...TEXT_VISION_FEATURES], error: tvErr },
+      image_gen: { ok: false, model: null, paid_tier_required: false, unsupported_by_provider: true, features: [...IMAGE_GEN_FEATURES], error: CLAUDE_NO_IMAGE_ERROR },
+    };
+  }
+  // OpenAI (ChatGPT)
+  if (!key) {
+    const err = "Please enter an OpenAI (ChatGPT) API key.";
+    return {
+      valid: false,
+      provider: "openai",
+      error: err,
+      text_vision: { ok: false, model: null, features: [...TEXT_VISION_FEATURES], error: err },
+      image_gen: { ok: false, model: null, paid_tier_required: false, unsupported_by_provider: false, features: [...IMAGE_GEN_FEATURES], error: err },
+    };
+  }
+  const tvRes = await verifyAiApiKey("openai", key);
+  const tvOk = Boolean(tvRes?.valid);
+  const tvErr = tvOk ? null : (tvRes?.error || "Could not verify OpenAI text/vision access.");
+  const imgRes = !tvOk && tvErr && isInvalidKeyClassified(tvErr)
+    ? { imageUrl: null, model: null, error: tvErr }
+    : await callOpenAiImageWithError(key, FEATURE_CHECK_SWATCH_PROMPT, "", 25000);
+  const imgOk = Boolean(imgRes?.imageUrl);
+  const valid = tvOk || imgOk;
+  return {
+    valid,
+    provider: "openai",
+    error: valid ? null : (tvErr || imgRes?.error || "Could not verify OpenAI access."),
+    text_vision: { ok: tvOk, model: tvOk ? (tvRes.model || null) : null, features: [...TEXT_VISION_FEATURES], error: tvErr },
+    image_gen: { ok: imgOk, model: imgOk ? (imgRes.model || null) : null, paid_tier_required: false, unsupported_by_provider: false, features: [...IMAGE_GEN_FEATURES], error: imgOk ? null : (imgRes?.error || null) },
+  };
+}
+
 export const PACKING_STRATEGIES = {
   minimalist: {
     label: "Minimalist Capsule (Max Reuse)",
@@ -1649,6 +2432,9 @@ export async function planTripPacking({
   strategy = "minimalist",
   trend = "balanced",
   geminiApiKey = "",
+  aiProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
 }) {
   const numDays = Math.max(1, Math.min(14, Number(days) || 4));
   const cleanStrategy = PACKING_STRATEGIES[strategy] ? strategy : "minimalist";
@@ -1757,15 +2543,22 @@ export async function planTripPacking({
   ];
 
   let aiWarning = null;
-  const apiKey = String(geminiApiKey || "").trim();
+  let aiSourceUsed = null;
+  const { provider, apiKey } = resolveTextProvider({
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+    claudeApiKey,
+  });
   if (apiKey && daysPlan.length) {
     const prompt =
       `You are a travel wardrobe stylist. Give 2 concise, practical packing tips for a ${numDays}-day trip to "${destination || "the destination"}" ` +
       `(${tempF}°F, ${condition}, strategy: ${PACKING_STRATEGIES[cleanStrategy].label}). ` +
       `Packed items: ${packingList.slice(0, 14).map((p) => `${p.name} (${p.pack_uses}x)`).join(", ")}.\n` +
       'Return ONLY JSON: {"tips": ["tip 1", "tip 2"]}';
-    const aiRes = await callGeminiWithError(apiKey, prompt);
+    const aiRes = await callAiWithError(provider, apiKey, prompt);
     if (aiRes.data && Array.isArray(aiRes.data.tips)) {
+      aiSourceUsed = provider;
       const cleanAiTips = aiRes.data.tips.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 2);
       if (cleanAiTips.length) packingTips.push(...cleanAiTips);
     } else if (aiRes.error) {
@@ -1790,6 +2583,7 @@ export async function planTripPacking({
       reused_pieces: reusedCount,
     },
     packing_tips: packingTips,
+    ...(aiSourceUsed ? { source: aiSourceUsed } : {}),
     ...(aiWarning ? { ai_warning: aiWarning } : {}),
   };
 }
@@ -1815,6 +2609,9 @@ export async function suggestWardrobeAdditions({
   maxBudget = "",
   styleNote = "",
   geminiApiKey = "",
+  aiProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
 }) {
   const byCat = Object.fromEntries(CATEGORIES.map((c) => [c, []]));
   const subcatSet = new Set();
@@ -1852,7 +2649,12 @@ export async function suggestWardrobeAdditions({
   const lowNote = String(styleNote || "").toLowerCase();
   const wantsDeals = dealPref === "deals" || /\b(deal|deals|sale|discount|cheap|budget|affordable|clearance|outlet)\b/.test(lowNote);
   const cleanCat = CATEGORIES.includes(category) ? category : "all";
-  const apiKey = String(geminiApiKey || "").trim();
+  const { provider, apiKey } = resolveTextProvider({
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+    claudeApiKey,
+  });
   let aiWarning = null;
 
   if (apiKey) {
@@ -1874,7 +2676,7 @@ export async function suggestWardrobeAdditions({
       "Return ONLY valid JSON with 4 specific piece suggestions:\n" +
       '{"suggestions":[{"name":"piece name","category":"tops|bottoms|outerwear|dresses|shoes|accessories","subcategory":"specific type","color_name":"Color","color_hex":"#HEX","est_price":"e.g. $65-$110","deal_tip":"short tip on finding deals or quality value","search_query":"concise shopping search query","why_it_fits":"2 sentences explaining why it looks great and fits their request","pairs_with":["exact item name from sample_items"],"outfits_unlocked":5,"trend_tag":"trend label"}]}';
 
-    const aiRes = await callGeminiWithError(apiKey, prompt);
+    const aiRes = await callAiWithError(provider, apiKey, prompt);
     if (aiRes.data && Array.isArray(aiRes.data.suggestions) && aiRes.data.suggestions.length) {
       const cleaned = aiRes.data.suggestions.slice(0, 5).map((s, idx) => {
         const name = String(s.name || "Curated Piece");
@@ -1896,7 +2698,7 @@ export async function suggestWardrobeAdditions({
         };
       });
       return {
-        source: "gemini",
+        source: provider,
         goal,
         trend_label: trendObj.label,
         closet_snapshot: { total, neutral_pct: neutralPct, accent_pct: accentPct, rain_ready: rainReady },

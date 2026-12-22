@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import itertools
 import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.color_utils import (
@@ -34,6 +37,28 @@ GEMINI_IMAGE_MODELS = (
     "gemini-2.5-flash-image",
 )
 
+SUPPORTED_AI_PROVIDERS = ("gemini", "openai", "claude")
+
+OPENAI_TEXT_VISION_MODELS = (
+    "gpt-5-mini",
+    "gpt-4.1-mini",
+    "gpt-4o-mini",
+)
+
+OPENAI_IMAGE_MODELS = (
+    "gpt-image-1-mini",
+    "gpt-image-1",
+)
+
+CLAUDE_TEXT_VISION_MODELS = (
+    "claude-haiku-5-5",
+    "claude-sonnet-5-6",
+    "claude-haiku-4-5",
+    "claude-sonnet-4-5",
+)
+
+ANTHROPIC_API_VERSION = "2023-06-01"
+
 TEXT_VISION_FEATURES = (
     "Photo Scan",
     "Stylist",
@@ -41,11 +66,16 @@ TEXT_VISION_FEATURES = (
     "Piece Suggester",
     "Look Concepts",
 )
-IMAGE_GEN_FEATURES = ("AI Lookbook Images", "Virtual Try-On")
+IMAGE_GEN_FEATURES = ("Studio Garment Photos", "AI Lookbook Images", "Virtual Try-On")
 FEATURE_CHECK_SWATCH_PROMPT = "A plain minimalist off-white studio fabric swatch"
 PAID_TIER_BILLING_ERROR = (
     "Nano Banana / Gemini image models require Google AI Studio Paid Tier billing. "
     "Photo Scan, Stylist, Trip Planner, Piece Suggester, and Look Concepts work on the Free Tier."
+)
+CLAUDE_NO_IMAGE_ERROR = (
+    "Claude (Anthropic) does not offer native image generation. "
+    "Pair it with a Paid Gemini or ChatGPT (OpenAI) API key for Studio Garment Photos, "
+    "AI Lookbook Photos, and Virtual Try-On."
 )
 
 DEFAULT_SUBCATEGORIES: Dict[str, List[str]] = {
@@ -222,6 +252,609 @@ def _build_generation_config(
     if is_gemini4:
         cfg["thinkingConfig"] = {"thinkingLevel": "low"}
     return cfg
+
+
+def _resolve_text_provider(
+    ai_provider: str = "",
+    gemini_api_key: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
+) -> Tuple[str, str]:
+    keys = {
+        "gemini": (gemini_api_key or "").strip(),
+        "openai": (openai_api_key or "").strip(),
+        "claude": (claude_api_key or "").strip(),
+    }
+    pref = (ai_provider or "").strip().lower()
+    if pref in SUPPORTED_AI_PROVIDERS and keys[pref]:
+        return pref, keys[pref]
+    for p in SUPPORTED_AI_PROVIDERS:
+        if keys[p]:
+            return p, keys[p]
+    return "", ""
+
+
+def _resolve_image_provider(
+    image_provider: str = "",
+    ai_provider: str = "",
+    gemini_api_key: str = "",
+    openai_api_key: str = "",
+) -> Tuple[str, str]:
+    keys = {
+        "gemini": (gemini_api_key or "").strip(),
+        "openai": (openai_api_key or "").strip(),
+    }
+    pref_img = (image_provider or "").strip().lower()
+    if pref_img in keys and keys[pref_img]:
+        return pref_img, keys[pref_img]
+    pref_txt = (ai_provider or "").strip().lower()
+    if pref_txt in keys and keys[pref_txt]:
+        return pref_txt, keys[pref_txt]
+    if keys["openai"]:
+        return "openai", keys["openai"]
+    if keys["gemini"]:
+        return "gemini", keys["gemini"]
+    return "", ""
+
+
+def _normalize_image_mime(mime_type: str) -> str:
+    low = (mime_type or "image/jpeg").strip().lower()
+    if low in ("image/jpeg", "image/png", "image/gif", "image/webp"):
+        return low
+    if low == "image/jpg":
+        return "image/jpeg"
+    return "image/jpeg"
+
+
+def _parse_data_url_parts(raw_val: str) -> Tuple[Optional[str], str]:
+    s = (raw_val or "").strip()
+    if not s:
+        return None, "image/jpeg"
+    if s.startswith("data:") and "," in s:
+        header, _, enc = s.partition(",")
+        m = re.match(r"data:([^;]+)", header)
+        return (enc or None), _normalize_image_mime(m.group(1) if m else "image/jpeg")
+    return s, "image/jpeg"
+
+
+def _classify_openai_error(status: int = 0, raw_msg: str = "") -> str:
+    msg = (raw_msg or "").strip()
+    low = msg.lower()
+    if status == 401 or any(k in low for k in ("invalid_api_key", "incorrect api key", "invalid api key", "unauthorized")):
+        return "Your OpenAI (ChatGPT) API key is invalid or lacks permission. Check or replace it in Settings."
+    if any(k in low for k in ("insufficient_quota", "billing", "not active", "credit balance", "hard limit")):
+        return "Your OpenAI API account has insufficient billing credits (ChatGPT Plus does not include API credits). Add credits on platform.openai.com."
+    if status == 429 or any(k in low for k in ("rate limit", "rate_limit")):
+        return "Your OpenAI API rate limit was temporarily reached. Wait a moment and try again."
+    if status == 404 or any(k in low for k in ("model_not_found", "does not exist", "not found", "not supported")):
+        return f"The requested OpenAI model isn't available for this API key ({msg})." if msg else "The requested OpenAI model isn't available for this API key."
+    if status >= 500:
+        return "OpenAI's service is temporarily busy. Please try again in a moment."
+    return msg or "OpenAI API request failed. Please try again."
+
+
+def _read_openai_http_error(exc: urllib.error.HTTPError) -> str:
+    raw_msg = f"OpenAI API returned HTTP {exc.code}"
+    try:
+        err_body = json.loads(exc.read().decode("utf-8"))
+        if isinstance(err_body, dict) and isinstance(err_body.get("error"), dict):
+            err_obj = err_body["error"]
+            raw_msg = str(err_obj.get("message") or raw_msg)
+            code = str(err_obj.get("code") or "")
+            if code and code.lower() not in raw_msg.lower():
+                raw_msg = f"{raw_msg} ({code})"
+    except Exception:
+        pass
+    return _classify_openai_error(exc.code, raw_msg)
+
+
+def _list_openai_models(api_key: str, timeout: int = 8) -> List[str]:
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/models",
+        headers={"Authorization": f"Bearer {api_key.strip()}"},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    items = data.get("data")
+    if not isinstance(items, list):
+        return []
+    return [str(m.get("id") or "") for m in items if isinstance(m, dict) and m.get("id")]
+
+
+def _discover_openai_chat_model(api_key: str) -> Optional[str]:
+    try:
+        models = _list_openai_models(api_key)
+        usable = [
+            m for m in models
+            if m.startswith(("gpt-", "o1", "o3", "o4"))
+            and not re.search(r"image|audio|realtime|transcribe|tts|whisper|embedding|moderation|search|codex", m, re.I)
+        ]
+        pool = [m for m in usable if m not in OPENAI_TEXT_VISION_MODELS] or usable
+        for pred in (
+            lambda n: "mini" in n.lower() and "gpt-5" in n.lower(),
+            lambda n: "mini" in n.lower(),
+            lambda n: n.lower().startswith("gpt-"),
+            lambda _n: True,
+        ):
+            for n in pool:
+                if pred(n):
+                    return n
+        return None
+    except Exception:
+        return None
+
+
+def _discover_openai_image_model(api_key: str) -> Optional[str]:
+    try:
+        models = _list_openai_models(api_key)
+        usable = [m for m in models if "gpt-image" in m.lower()]
+        pool = [m for m in usable if m not in OPENAI_IMAGE_MODELS] or usable
+        for pred in (
+            lambda n: "mini" in n.lower(),
+            lambda _n: True,
+        ):
+            for n in pool:
+                if pred(n):
+                    return n
+        return None
+    except Exception:
+        return None
+
+
+def _is_openai_reasoning_model(model: str) -> bool:
+    low = (model or "").strip().lower()
+    return low.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+
+
+def _call_openai_with_error(
+    api_key: str,
+    prompt: str,
+    image_b64: Optional[str] = None,
+    mime_type: str = "image/jpeg",
+    timeout: int = 22,
+    max_output_tokens: Optional[int] = None,
+    extra_images: Optional[List[Tuple[str, str]]] = None,
+    use_json: bool = True,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+    """Call OpenAI Chat Completions (text/vision) and return (parsed_json, model, error_message)."""
+    key = (api_key or "").strip()
+    if not key:
+        return None, None, None
+    content: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+    if image_b64:
+        norm_mime = _normalize_image_mime(mime_type)
+        content.append({"type": "image_url", "image_url": {"url": f"data:{norm_mime};base64,{image_b64}"}})
+    if extra_images:
+        for img_data, img_mime in extra_images:
+            if img_data:
+                norm_mime = _normalize_image_mime(img_mime)
+                content.append({"type": "image_url", "image_url": {"url": f"data:{norm_mime};base64,{img_data}"}})
+
+    models = list(OPENAI_TEXT_VISION_MODELS)
+    last_err: Optional[str] = None
+    saw_unavailable = False
+
+    def _try_model(model: str) -> Tuple[Optional[Dict[str, Any]], Optional[str], bool, bool]:
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": content}],
+        }
+        if _is_openai_reasoning_model(model):
+            tok = max(int(max_output_tokens or 1024), 2048) if use_json else max(int(max_output_tokens or 16), 32)
+            payload["max_completion_tokens"] = tok
+        else:
+            payload["temperature"] = 0.25 if use_json else 0
+            if max_output_tokens is not None:
+                payload["max_completion_tokens"] = int(max_output_tokens)
+        if use_json:
+            payload["response_format"] = {"type": "json_object"}
+        req = urllib.request.Request(
+            "https://api.openai.com/v1/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            choices = body.get("choices") or []
+            if not choices:
+                return None, "OpenAI returned an empty response.", False, False
+            text = str(((choices[0].get("message") or {}).get("content")) or "")
+            if not text.strip() and use_json:
+                return None, "OpenAI returned an empty response.", False, False
+            if not use_json:
+                return {"text": text.strip()}, None, False, False
+            parsed = _extract_json_block(text)
+            if not parsed:
+                return None, "OpenAI returned an unexpected response format.", False, False
+            return parsed, None, False, False
+        except urllib.error.HTTPError as exc:
+            err = _read_openai_http_error(exc)
+            if _is_invalid_key_classified(err):
+                return None, err, False, False
+            unavail = exc.code in (400, 404) or exc.code >= 500 or "model isn't available" in err.lower()
+            return None, err, unavail, unavail
+        except (urllib.error.URLError, TimeoutError) as exc:
+            return None, f"Could not reach OpenAI ({exc}).", True, False
+        except (json.JSONDecodeError, KeyError, ValueError):
+            return None, "OpenAI returned an unexpected response format.", False, False
+
+    for model in models:
+        parsed, err, should_retry, unavail = _try_model(model)
+        if parsed is not None:
+            return parsed, model, None
+        if err:
+            last_err = err
+        if unavail:
+            saw_unavailable = True
+        if not should_retry:
+            return None, None, last_err
+
+    if saw_unavailable:
+        discovered = _discover_openai_chat_model(key)
+        if discovered and discovered not in models:
+            parsed, err, _retry, _unavail = _try_model(discovered)
+            if parsed is not None:
+                return parsed, discovered, None
+            if err:
+                last_err = err
+
+    return None, None, last_err or "Could not reach OpenAI."
+
+
+def _build_multipart_form(
+    fields: List[Tuple[str, str]],
+    files: List[Tuple[str, str, str, bytes]],
+) -> Tuple[bytes, str]:
+    boundary = f"----TanukiBoundary{uuid.uuid4().hex}"
+    chunks: List[bytes] = []
+    for name, value in fields:
+        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+        chunks.append(f"{value}\r\n".encode("utf-8"))
+    for name, filename, content_type, data in files:
+        chunks.append(f"--{boundary}\r\n".encode("utf-8"))
+        chunks.append(
+            f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'.encode("utf-8")
+        )
+        chunks.append(f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"))
+        chunks.append(data)
+        chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _call_openai_image_detailed(
+    api_key: str,
+    prompt: str,
+    ref_image_data_url: str = "",
+    timeout: int = 45,
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """Generate or edit an image via OpenAI GPT Image models and return (data_url, model, error)."""
+    key = (api_key or "").strip()
+    if not key:
+        return None, None, "No OpenAI API key provided."
+
+    ref_b64, ref_mime = _parse_data_url_parts(ref_image_data_url)
+    ref_bytes: Optional[bytes] = None
+    if ref_b64:
+        try:
+            ref_bytes = base64.b64decode(ref_b64)
+        except Exception:
+            ref_bytes = None
+    ext = "png" if ref_mime == "image/png" else ("webp" if ref_mime == "image/webp" else "jpg")
+
+    models = list(OPENAI_IMAGE_MODELS)
+    last_error: Optional[str] = None
+    saw_unavailable = False
+
+    def _try_image_model(model: str) -> Tuple[Optional[str], Optional[str], bool, bool]:
+        if ref_bytes:
+            body_bytes, content_type = _build_multipart_form(
+                fields=[
+                    ("model", model),
+                    ("prompt", prompt),
+                    ("size", "1024x1024"),
+                    ("output_format", "jpeg"),
+                    ("quality", "low"),
+                ],
+                files=[("image", f"garment.{ext}", ref_mime, ref_bytes)],
+            )
+            url = "https://api.openai.com/v1/images/edits"
+        else:
+            body_bytes = json.dumps(
+                {
+                    "model": model,
+                    "prompt": prompt,
+                    "size": "1024x1024",
+                    "output_format": "jpeg",
+                    "quality": "low",
+                }
+            ).encode("utf-8")
+            content_type = "application/json"
+            url = "https://api.openai.com/v1/images/generations"
+
+        req = urllib.request.Request(
+            url,
+            data=body_bytes,
+            headers={"Content-Type": content_type, "Authorization": f"Bearer {key}"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            data_list = body.get("data") or []
+            if data_list and isinstance(data_list[0], dict) and data_list[0].get("b64_json"):
+                return f"data:image/jpeg;base64,{data_list[0]['b64_json']}", None, False, False
+            return None, "OpenAI did not return an image. Try a different prompt or photo.", True, False
+        except urllib.error.HTTPError as exc:
+            err = _read_openai_http_error(exc)
+            if _is_invalid_key_classified(err):
+                return None, err, False, False
+            unavail = exc.code in (400, 404) or exc.code >= 500 or "model isn't available" in err.lower()
+            return None, err, True, unavail
+        except Exception as exc:
+            return None, f"Could not reach OpenAI ({exc}).", True, False
+
+    for model in models:
+        img_url, err, should_retry, unavail = _try_image_model(model)
+        if img_url:
+            return img_url, model, None
+        if err:
+            last_error = err
+        if unavail:
+            saw_unavailable = True
+        if not should_retry:
+            return None, None, last_error
+
+    if saw_unavailable:
+        discovered = _discover_openai_image_model(key)
+        if discovered and discovered not in models:
+            img_url, err, _retry, _unavail = _try_image_model(discovered)
+            if img_url:
+                return img_url, discovered, None
+            if err:
+                last_error = err
+
+    return None, None, last_error or "Could not generate image with your OpenAI API key."
+
+
+def _classify_claude_error(status: int = 0, raw_msg: str = "") -> str:
+    msg = (raw_msg or "").strip()
+    low = msg.lower()
+    if status in (401, 403) or any(k in low for k in ("authentication_error", "invalid x-api-key", "invalid api key", "permission")):
+        return "Your Claude (Anthropic) API key is invalid or lacks permission. Check or replace it in Settings."
+    if any(k in low for k in ("credit balance", "billing", "insufficient")):
+        return "Your Anthropic API account has insufficient credits (Claude Pro does not include API credits). Add credits on console.anthropic.com."
+    if status == 429 or any(k in low for k in ("rate_limit", "rate limit")):
+        return "Your Anthropic API rate limit was temporarily reached. Wait a moment and try again."
+    if status == 404 or any(k in low for k in ("not_found_error", "not found")):
+        return f"The requested Claude model isn't available for this API key ({msg})." if msg else "The requested Claude model isn't available for this API key."
+    if status in (529,) or status >= 500 or "overloaded" in low:
+        return "Anthropic's Claude service is temporarily busy. Please try again in a moment."
+    return msg or "Claude API request failed. Please try again."
+
+
+def _read_claude_http_error(exc: urllib.error.HTTPError) -> str:
+    raw_msg = f"Claude API returned HTTP {exc.code}"
+    try:
+        err_body = json.loads(exc.read().decode("utf-8"))
+        if isinstance(err_body, dict) and isinstance(err_body.get("error"), dict):
+            err_obj = err_body["error"]
+            raw_msg = str(err_obj.get("message") or raw_msg)
+            err_type = str(err_obj.get("type") or "")
+            if err_type and err_type.lower() not in raw_msg.lower():
+                raw_msg = f"{raw_msg} ({err_type})"
+    except Exception:
+        pass
+    return _classify_claude_error(exc.code, raw_msg)
+
+
+def _list_claude_models(api_key: str, timeout: int = 8) -> List[str]:
+    req = urllib.request.Request(
+        "https://api.anthropic.com/v1/models",
+        headers={
+            "x-api-key": api_key.strip(),
+            "anthropic-version": ANTHROPIC_API_VERSION,
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    items = data.get("data")
+    if not isinstance(items, list):
+        return []
+    return [str(m.get("id") or "") for m in items if isinstance(m, dict) and m.get("id")]
+
+
+def _discover_claude_model(api_key: str) -> Optional[str]:
+    try:
+        models = _list_claude_models(api_key)
+        pool = [m for m in models if m not in CLAUDE_TEXT_VISION_MODELS] or models
+        for pred in (
+            lambda n: "haiku" in n.lower(),
+            lambda n: "sonnet" in n.lower(),
+            lambda _n: True,
+        ):
+            for n in pool:
+                if pred(n):
+                    return n
+        return None
+    except Exception:
+        return None
+
+
+def _call_claude_with_error(
+    api_key: str,
+    prompt: str,
+    image_b64: Optional[str] = None,
+    mime_type: str = "image/jpeg",
+    timeout: int = 22,
+    max_output_tokens: Optional[int] = None,
+    extra_images: Optional[List[Tuple[str, str]]] = None,
+    use_json: bool = True,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+    """Call Anthropic Claude Messages API (vision images ordered before text)."""
+    key = (api_key or "").strip()
+    if not key:
+        return None, None, None
+    content: List[Dict[str, Any]] = []
+    if image_b64:
+        content.append(
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": _normalize_image_mime(mime_type),
+                    "data": image_b64,
+                },
+            }
+        )
+    if extra_images:
+        for img_data, img_mime in extra_images:
+            if img_data:
+                content.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": _normalize_image_mime(img_mime),
+                            "data": img_data,
+                        },
+                    }
+                )
+    content.append({"type": "text", "text": prompt})
+
+    models = list(CLAUDE_TEXT_VISION_MODELS)
+    last_err: Optional[str] = None
+    saw_unavailable = False
+
+    def _try_model(model: str) -> Tuple[Optional[Dict[str, Any]], Optional[str], bool, bool]:
+        payload = {
+            "model": model,
+            "max_tokens": max(int(max_output_tokens or 1024), 1024) if use_json else max(int(max_output_tokens or 16), 16),
+            "messages": [{"role": "user", "content": content}],
+        }
+        req = urllib.request.Request(
+            "https://api.anthropic.com/v1/messages",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "content-type": "application/json",
+                "x-api-key": key,
+                "anthropic-version": ANTHROPIC_API_VERSION,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            blocks = body.get("content") or []
+            text = "\n".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+            if not text.strip() and use_json:
+                return None, "Claude returned an empty response.", False, False
+            if not use_json:
+                return {"text": text.strip()}, None, False, False
+            parsed = _extract_json_block(text)
+            if not parsed:
+                return None, "Claude returned an unexpected response format.", False, False
+            return parsed, None, False, False
+        except urllib.error.HTTPError as exc:
+            err = _read_claude_http_error(exc)
+            if _is_invalid_key_classified(err):
+                return None, err, False, False
+            unavail = exc.code in (400, 404, 529) or exc.code >= 500 or "model isn't available" in err.lower()
+            return None, err, unavail, unavail
+        except (urllib.error.URLError, TimeoutError) as exc:
+            return None, f"Could not reach Anthropic Claude ({exc}).", True, False
+        except (json.JSONDecodeError, KeyError, ValueError):
+            return None, "Claude returned an unexpected response format.", False, False
+
+    for model in models:
+        parsed, err, should_retry, unavail = _try_model(model)
+        if parsed is not None:
+            return parsed, model, None
+        if err:
+            last_err = err
+        if unavail:
+            saw_unavailable = True
+        if not should_retry:
+            return None, None, last_err
+
+    if saw_unavailable:
+        discovered = _discover_claude_model(key)
+        if discovered and discovered not in models:
+            parsed, err, _retry, _unavail = _try_model(discovered)
+            if parsed is not None:
+                return parsed, discovered, None
+            if err:
+                last_err = err
+
+    return None, None, last_err or "Could not reach Anthropic Claude."
+
+
+def _call_ai_with_error(
+    provider: str,
+    api_key: str,
+    prompt: str,
+    image_b64: Optional[str] = None,
+    mime_type: str = "image/jpeg",
+    timeout: int = 22,
+    max_output_tokens: Optional[int] = None,
+    extra_images: Optional[List[Tuple[str, str]]] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    if not provider or not (api_key or "").strip():
+        return None, None
+    if provider == "openai":
+        parsed, _model, err = _call_openai_with_error(
+            api_key,
+            prompt,
+            image_b64=image_b64,
+            mime_type=mime_type,
+            timeout=timeout,
+            max_output_tokens=max_output_tokens,
+            extra_images=extra_images,
+            use_json=True,
+        )
+        return parsed, err
+    if provider == "claude":
+        parsed, _model, err = _call_claude_with_error(
+            api_key,
+            prompt,
+            image_b64=image_b64,
+            mime_type=mime_type,
+            timeout=timeout,
+            max_output_tokens=max_output_tokens,
+            extra_images=extra_images,
+            use_json=True,
+        )
+        return parsed, err
+    return _call_gemini_with_error(
+        api_key,
+        prompt,
+        image_b64=image_b64,
+        mime_type=mime_type,
+        timeout=timeout,
+        max_output_tokens=max_output_tokens,
+        extra_images=extra_images,
+    )
+
+
+def _call_ai_image_detailed(
+    provider: str,
+    api_key: str,
+    prompt: str,
+    ref_image_data_url: str = "",
+    timeout: int = 45,
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    if provider == "claude":
+        return None, None, CLAUDE_NO_IMAGE_ERROR
+    if provider == "openai":
+        return _call_openai_image_detailed(api_key, prompt, ref_image_data_url, timeout=timeout)
+    if provider == "gemini":
+        return _call_gemini_image_detailed(api_key, prompt, ref_image_data_url, timeout=timeout)
+    return None, None, "Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate AI images."
 
 
 def _classify_gemini_error(status: int = 0, raw_msg: str = "") -> str:
@@ -716,6 +1349,9 @@ def analyze_garment(
     extracted_hexes: Optional[List[str]] = None,
     existing_subcategories: Optional[Dict[str, List[str]]] = None,
     gemini_api_key: str = "",
+    ai_provider: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
 ) -> Dict[str, Any]:
     """
     Scan a clothing image (with optional back photo) and return structured wardrobe metadata.
@@ -746,7 +1382,12 @@ def analyze_garment(
             }
 
     clean_user_cat = user_category.strip().lower() if user_category and user_category.strip().lower() in CATEGORIES else ""
-    api_key = (gemini_api_key or "").strip()
+    provider, api_key = _resolve_text_provider(
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+        claude_api_key=claude_api_key,
+    )
     ai_warning: Optional[str] = None
     if api_key and image_b64:
         prompt = _build_garment_scan_prompt(
@@ -756,12 +1397,13 @@ def analyze_garment(
             existing_subcategories=existing_subcategories,
         )
         extra_imgs = [(back_image_b64, back_mime_type or "image/jpeg")] if back_image_b64 else None
-        ai_raw, ai_err = _call_gemini_with_error(
+        ai_raw, ai_err = _call_ai_with_error(
+            provider,
             api_key,
             prompt,
             image_b64=image_b64,
             mime_type=mime_type,
-            timeout=20,
+            timeout=22,
             max_output_tokens=450,
             extra_images=extra_imgs,
         )
@@ -773,7 +1415,7 @@ def analyze_garment(
                         ai_raw.get("quality_reason")
                         or "Photo is not clear enough for AI scan. Please retake or enter details manually."
                     ),
-                    "ai_source": "gemini",
+                    "ai_source": provider,
                 }
             if clean_user_cat and not ai_raw.get("category"):
                 ai_raw["category"] = clean_user_cat
@@ -781,7 +1423,7 @@ def analyze_garment(
             if clean_user_cat:
                 normalized["category"] = clean_user_cat
             normalized["quality_ok"] = True
-            normalized["ai_source"] = "gemini"
+            normalized["ai_source"] = provider
             normalized["ai_confidence"] = 0.94
             normalized["clarification_question"] = str(ai_raw.get("clarification_question") or "").strip()
             normalized["clarification_field"] = str(ai_raw.get("clarification_field") or "").strip()
@@ -1115,6 +1757,9 @@ def recommend_outfits(
     limit: int = 3,
     gemini_api_key: str = "",
     time_of_day: str = "all_day",
+    ai_provider: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
 ) -> Dict[str, Any]:
     """
     Generate ranked outfit recommendations from the user's wardrobe.
@@ -1179,9 +1824,15 @@ def recommend_outfits(
             if len(picked) >= limit:
                 break
 
-    # Optional Gemini editorial polish on top outfits
-    api_key = (gemini_api_key or "").strip()
+    # Optional AI editorial polish on top outfits
+    provider, api_key = _resolve_text_provider(
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+        claude_api_key=claude_api_key,
+    )
     ai_warning: Optional[str] = None
+    ai_source_used: Optional[str] = None
     if api_key and picked:
         summary_payload = [
             {
@@ -1201,8 +1852,9 @@ def recommend_outfits(
             f"Outfits: {json.dumps(summary_payload)}\n"
             'Return ONLY JSON: {"notes": ["note 0", "note 1", "note 2"]}'
         )
-        ai_notes, ai_err = _call_gemini_with_error(api_key, prompt, timeout=12)
+        ai_notes, ai_err = _call_ai_with_error(provider, api_key, prompt, timeout=14)
         if ai_notes and isinstance(ai_notes.get("notes"), list):
+            ai_source_used = provider
             for idx, note in enumerate(ai_notes["notes"][: len(picked)]):
                 if isinstance(note, str) and note.strip():
                     picked[idx]["stylist_note"] = note.strip()
@@ -1224,6 +1876,8 @@ def recommend_outfits(
         "missing_categories": missing,
         "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
     }
+    if ai_source_used:
+        out_res["ai_source"] = ai_source_used
     if ai_warning:
         out_res["ai_warning"] = ai_warning
     return out_res
@@ -1335,17 +1989,126 @@ def _call_gemini_image(api_key: str, prompt: str, ref_image_data_url: str = "") 
     return img
 
 
+def _build_studio_garment_prompt(
+    side: str = "front",
+    item_name: str = "",
+    category: str = "",
+    subcategory: str = "",
+    primary_color: str = "",
+    extra_context: str = "",
+) -> str:
+    clean_side = "back view" if str(side or "").strip().lower() == "back" else "front view"
+    details = ", ".join(
+        part for part in (primary_color.strip(), subcategory.strip() or category.strip(), item_name.strip()) if part
+    )
+    prompt = (
+        f"Create a clean e-commerce studio product photograph showing ONLY the exact clothing/footwear/accessory item "
+        f"from the reference photo ({clean_side}"
+        + (f"; item: {details}" if details else "")
+        + "). "
+        "Preserve its exact color, fabric texture, stitching, logos, graphics, buttons, zippers, shape, and proportions faithfully. "
+        "Completely remove any person, skin, hands, hanger, mannequin, bed, floor, shadows from clutter, and original background. "
+        "Present the item neatly centered as a flat-lay or invisible ghost-mannequin product shot on a completely plain seamless solid off-white studio background (#F7F7F5) with soft, even studio lighting. "
+        "No props, no text, no watermarks."
+    )
+    ctx = (extra_context or "").strip()
+    if ctx:
+        prompt += f" User correction / extra context (follow closely): {ctx}."
+    return prompt
+
+
+def generate_studio_garment_photo(
+    image_data: str = "",
+    side: str = "front",
+    item_name: str = "",
+    category: str = "",
+    subcategory: str = "",
+    primary_color: str = "",
+    extra_context: str = "",
+    ai_provider: str = "",
+    image_provider: str = "",
+    gemini_api_key: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
+) -> Dict[str, Any]:
+    """Regenerate a garment photo on a clean seamless blank studio background using Paid Gemini or OpenAI."""
+    if not (image_data or "").strip():
+        return {
+            "imageUrl": None,
+            "provider": None,
+            "model": None,
+            "paid_tier_required": False,
+            "unsupported_by_provider": False,
+            "warning": "No reference photo was provided to rebuild.",
+        }
+
+    img_provider, img_key = _resolve_image_provider(
+        image_provider=image_provider,
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+    )
+    if not img_key:
+        has_claude = bool((claude_api_key or "").strip())
+        return {
+            "imageUrl": None,
+            "provider": None,
+            "model": None,
+            "paid_tier_required": False,
+            "unsupported_by_provider": has_claude,
+            "warning": (
+                CLAUDE_NO_IMAGE_ERROR
+                if has_claude
+                else "Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate clean blank-background studio photos."
+            ),
+        }
+
+    prompt = _build_studio_garment_prompt(
+        side=side,
+        item_name=item_name,
+        category=category,
+        subcategory=subcategory,
+        primary_color=primary_color,
+        extra_context=extra_context,
+    )
+    img_url, model, err = _call_ai_image_detailed(
+        img_provider,
+        img_key,
+        prompt,
+        ref_image_data_url=image_data,
+        timeout=45,
+    )
+    paid_req = bool(not img_url and img_provider == "gemini" and err and _is_paid_tier_message(err))
+    return {
+        "imageUrl": img_url,
+        "provider": img_provider,
+        "model": model if img_url else None,
+        "paid_tier_required": paid_req,
+        "unsupported_by_provider": False,
+        "warning": None if img_url else (err or "Could not generate studio photo."),
+    }
+
+
 def generate_explore_look(
     gender: str = "female",
     category: str = "all",
     style_prompt: str = "",
     model_photo_data: str = "",
     gemini_api_key: str = "",
+    ai_provider: str = "",
+    image_provider: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
 ) -> Dict[str, Any]:
-    """Generate a new Explore lookbook card using strictly the user's own Gemini API key."""
-    api_key = (gemini_api_key or "").strip()
-    if not api_key:
-        raise ValueError("Add your own free Gemini API key in Settings to generate new AI Explore looks and images.")
+    """Generate a new Explore lookbook card using the user's configured AI key(s)."""
+    txt_provider, txt_key = _resolve_text_provider(
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+        claude_api_key=claude_api_key,
+    )
+    if not txt_key:
+        raise ValueError("Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings to generate new AI Explore looks.")
 
     clean_gender = "male" if gender == "male" else "female"
     trend_keys = list(TREND_PROFILES.keys())
@@ -1359,9 +2122,9 @@ def generate_explore_look(
         "palette (list of 3 objects with name, hex, pct summing to 100), "
         "explanation (object with aesthetic, proportion, colorTheory)."
     )
-    concept, concept_err = _call_gemini_with_error(api_key, prompt, timeout=18)
+    concept, concept_err = _call_ai_with_error(txt_provider, txt_key, prompt, timeout=18)
     if not concept or not concept.get("title"):
-        raise ValueError(concept_err or "Could not generate lookbook concept. Please check your Gemini API key in Settings.")
+        raise ValueError(concept_err or "Could not generate lookbook concept. Please check your AI API key in Settings.")
 
     trend_key = concept.get("trendKey") if concept.get("trendKey") in TREND_PROFILES else "balanced"
     pieces = concept.get("pieces") if isinstance(concept.get("pieces"), list) else []
@@ -1377,7 +2140,23 @@ def generate_explore_look(
             "Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks."
         )
     )
-    generated_image, img_err = _call_gemini_image_with_error(api_key, img_prompt, model_photo_data)
+    img_provider, img_key = _resolve_image_provider(
+        image_provider=image_provider,
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+    )
+    if img_key:
+        generated_image, _img_model, img_err = _call_ai_image_detailed(
+            img_provider, img_key, img_prompt, model_photo_data, timeout=45
+        )
+    else:
+        generated_image = None
+        img_err = (
+            CLAUDE_NO_IMAGE_ERROR
+            if txt_provider == "claude"
+            else "Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate custom lookbook photos."
+        )
     fallback_slug = (
         "editorial-balanced"
         if trend_key == "balanced"
@@ -1403,6 +2182,8 @@ def generate_explore_look(
         },
         "imageUrl": generated_image or f"/explore/{clean_gender}/{fallback_slug}.jpg",
         "imageGeneratedByUserKey": bool(generated_image),
+        "conceptProvider": txt_provider,
+        "imageProvider": img_provider if generated_image else None,
     }
     if not generated_image and img_err:
         res["image_warning"] = img_err
@@ -1502,6 +2283,9 @@ def validate_person_photo(
     image_data: str = "",
     gemini_api_key: str = "",
     stats: Optional[Dict[str, Any]] = None,
+    ai_provider: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
 ) -> Dict[str, Any]:
     """Verify that an uploaded reference photo contains a usable person."""
     raw = (image_data or "").strip()
@@ -1517,19 +2301,24 @@ def validate_person_photo(
     if not b64:
         return {"valid": False, "reason": "Invalid or empty image file."}
 
-    api_key = (gemini_api_key or "").strip()
+    provider, api_key = _resolve_text_provider(
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+        claude_api_key=claude_api_key,
+    )
     if api_key:
         prompt = (
             "Inspect this image. Determine if it clearly shows a real or illustrated PERSON (human) "
             "whose face/body can be used as a fashion model reference to generate an outfit lookbook photo.\n"
             'Return ONLY JSON: {"is_person": true/false, "usable": true/false, "reason": "short 1-sentence explanation"}'
         )
-        res = _call_gemini(api_key, prompt, image_b64=b64, mime_type=mime, timeout=15)
+        res, _err = _call_ai_with_error(provider, api_key, prompt, image_b64=b64, mime_type=mime, timeout=15)
         if res is not None:
             ok = bool(res.get("is_person") and res.get("usable"))
             return {
                 "valid": ok,
-                "source": "gemini",
+                "source": provider,
                 "reason": "Person verified for trend try-on."
                 if ok
                 else str(res.get("reason") or "No clear person detected in this photo. Please upload a photo of a person."),
@@ -1555,11 +2344,22 @@ def generate_trend_tryon(
     pieces: Optional[List[Dict[str, Any]]] = None,
     model_photo_data: str = "",
     gemini_api_key: str = "",
+    ai_provider: str = "",
+    image_provider: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
 ) -> Dict[str, str]:
-    """Generate a single weekly trend lookbook image wearing the trend on the user's photo (user's Gemini quota)."""
-    api_key = (gemini_api_key or "").strip()
-    if not api_key:
-        raise ValueError("Add your own free Gemini API key in Settings to generate a try-on image with your photo.")
+    """Generate a single weekly trend lookbook image wearing the trend on the user's photo."""
+    img_provider, img_key = _resolve_image_provider(
+        image_provider=image_provider,
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+    )
+    if not img_key:
+        if (claude_api_key or "").strip():
+            raise ValueError(CLAUDE_NO_IMAGE_ERROR)
+        raise ValueError("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate a try-on image with your photo.")
     if not (model_photo_data or "").strip():
         raise ValueError("Upload a photo of a person first using '+ My Model Photo'.")
     pieces_desc = ", ".join(
@@ -1572,10 +2372,10 @@ def generate_trend_tryon(
         f'generate a full-body editorial fashion lookbook photograph of this exact person wearing the "{title}" outfit: {pieces_desc}. '
         "Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks."
     )
-    img, img_err = _call_gemini_image_with_error(api_key, prompt, model_photo_data)
+    img, _model, img_err = _call_ai_image_detailed(img_provider, img_key, prompt, model_photo_data, timeout=45)
     if not img:
-        raise ValueError(img_err or "Could not generate try-on image with your Gemini API key. Make sure your key has Gemini image generation enabled.")
-    return {"imageUrl": img}
+        raise ValueError(img_err or "Could not generate try-on image with your API key. Make sure your key has image generation enabled.")
+    return {"imageUrl": img, "provider": img_provider}
 
 
 def _list_gemini_models(api_key: str, timeout: int = 8) -> List[Dict[str, Any]]:
@@ -1827,6 +2627,100 @@ def _score_packing_candidate(
     return float(entry.get("score", 0.0)) + bonus
 
 
+def verify_ai_api_key(provider: str = "gemini", api_key: str = "") -> Dict[str, Any]:
+    """Verify a user-supplied Gemini, OpenAI (ChatGPT), or Claude (Anthropic) API key before saving it."""
+    prov = (provider or "gemini").strip().lower()
+    if prov not in SUPPORTED_AI_PROVIDERS:
+        return {"valid": False, "provider": prov, "error": f"Unsupported AI provider: {prov}"}
+    key = (api_key or "").strip()
+    if prov == "openai":
+        if not key:
+            return {"valid": False, "provider": "openai", "error": "Please enter an OpenAI (ChatGPT) API key."}
+        parsed, model, err = _call_openai_with_error(
+            key, "Reply OK", timeout=10, max_output_tokens=16, use_json=False
+        )
+        if parsed is not None:
+            return {"valid": True, "provider": "openai", "model": model}
+        return {"valid": False, "provider": "openai", "error": err or "Could not verify OpenAI API key."}
+    if prov == "claude":
+        if not key:
+            return {"valid": False, "provider": "claude", "error": "Please enter a Claude (Anthropic) API key."}
+        parsed, model, err = _call_claude_with_error(
+            key, "Reply OK", timeout=10, max_output_tokens=16, use_json=False
+        )
+        if parsed is not None:
+            return {"valid": True, "provider": "claude", "model": model}
+        return {"valid": False, "provider": "claude", "error": err or "Could not verify Claude API key."}
+    res = verify_gemini_api_key(key)
+    return {**res, "provider": "gemini"}
+
+
+def check_ai_features(provider: str = "gemini", api_key: str = "") -> Dict[str, Any]:
+    """Probe both text/vision and image-generation capabilities for Gemini, OpenAI, or Claude."""
+    prov = (provider or "gemini").strip().lower()
+    key = (api_key or "").strip()
+    if prov not in SUPPORTED_AI_PROVIDERS:
+        err = f"Unsupported AI provider: {prov}"
+        return {
+            "valid": False,
+            "provider": prov,
+            "error": err,
+            "text_vision": {"ok": False, "model": None, "features": list(TEXT_VISION_FEATURES), "error": err},
+            "image_gen": {"ok": False, "model": None, "paid_tier_required": False, "unsupported_by_provider": False, "features": list(IMAGE_GEN_FEATURES), "error": err},
+        }
+    if prov == "gemini":
+        res = check_gemini_features(key)
+        res["provider"] = "gemini"
+        res["image_gen"].setdefault("unsupported_by_provider", False)
+        return res
+    if prov == "claude":
+        if not key:
+            err = "Please enter a Claude (Anthropic) API key."
+            return {
+                "valid": False,
+                "provider": "claude",
+                "error": err,
+                "text_vision": {"ok": False, "model": None, "features": list(TEXT_VISION_FEATURES), "error": err},
+                "image_gen": {"ok": False, "model": None, "paid_tier_required": False, "unsupported_by_provider": True, "features": list(IMAGE_GEN_FEATURES), "error": CLAUDE_NO_IMAGE_ERROR},
+            }
+        tv_res = verify_ai_api_key("claude", key)
+        tv_ok = bool(tv_res.get("valid"))
+        tv_err = None if tv_ok else (tv_res.get("error") or "Could not verify Claude text/vision access.")
+        return {
+            "valid": tv_ok,
+            "provider": "claude",
+            "error": None if tv_ok else tv_err,
+            "text_vision": {"ok": tv_ok, "model": tv_res.get("model") if tv_ok else None, "features": list(TEXT_VISION_FEATURES), "error": tv_err},
+            "image_gen": {"ok": False, "model": None, "paid_tier_required": False, "unsupported_by_provider": True, "features": list(IMAGE_GEN_FEATURES), "error": CLAUDE_NO_IMAGE_ERROR},
+        }
+    # OpenAI (ChatGPT)
+    if not key:
+        err = "Please enter an OpenAI (ChatGPT) API key."
+        return {
+            "valid": False,
+            "provider": "openai",
+            "error": err,
+            "text_vision": {"ok": False, "model": None, "features": list(TEXT_VISION_FEATURES), "error": err},
+            "image_gen": {"ok": False, "model": None, "paid_tier_required": False, "unsupported_by_provider": False, "features": list(IMAGE_GEN_FEATURES), "error": err},
+        }
+    tv_res = verify_ai_api_key("openai", key)
+    tv_ok = bool(tv_res.get("valid"))
+    tv_err = None if tv_ok else (tv_res.get("error") or "Could not verify OpenAI text/vision access.")
+    if not tv_ok and tv_err and _is_invalid_key_classified(tv_err):
+        img_url, img_model, img_err = None, None, tv_err
+    else:
+        img_url, img_model, img_err = _call_openai_image_detailed(key, FEATURE_CHECK_SWATCH_PROMPT, timeout=25)
+    img_ok = bool(img_url)
+    valid = tv_ok or img_ok
+    return {
+        "valid": valid,
+        "provider": "openai",
+        "error": None if valid else (tv_err or img_err),
+        "text_vision": {"ok": tv_ok, "model": tv_res.get("model") if tv_ok else None, "features": list(TEXT_VISION_FEATURES), "error": tv_err},
+        "image_gen": {"ok": img_ok, "model": img_model if img_ok else None, "paid_tier_required": False, "unsupported_by_provider": False, "features": list(IMAGE_GEN_FEATURES), "error": None if img_ok else img_err},
+    }
+
+
 def plan_trip_packing(
     wardrobe: List[Dict[str, Any]],
     destination: str = "",
@@ -1837,6 +2731,9 @@ def plan_trip_packing(
     strategy: str = "minimalist",
     trend: str = "balanced",
     gemini_api_key: str = "",
+    ai_provider: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
 ) -> Dict[str, Any]:
     """Generate a multi-day trip outfit plan and deduplicated packing list."""
     num_days = max(1, min(14, int(days or 4)))
@@ -1936,7 +2833,13 @@ def plan_trip_packing(
     ]
 
     ai_warning = None
-    api_key = (gemini_api_key or "").strip()
+    ai_source_used = None
+    provider, api_key = _resolve_text_provider(
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+        claude_api_key=claude_api_key,
+    )
     if api_key and days_plan:
         packed_summary = ", ".join(f"{p.get('name', '')} ({p.get('pack_uses', 1)}x)" for p in packing_list[:14])
         prompt = (
@@ -1945,8 +2848,9 @@ def plan_trip_packing(
             f"Packed items: {packed_summary}.\n"
             'Return ONLY JSON: {"tips": ["tip 1", "tip 2"]}'
         )
-        ai_res, ai_err = _call_gemini_with_error(api_key, prompt, timeout=12)
+        ai_res, ai_err = _call_ai_with_error(provider, api_key, prompt, timeout=14)
         if ai_res and isinstance(ai_res.get("tips"), list):
+            ai_source_used = provider
             clean_ai = [str(t or "").strip() for t in ai_res["tips"] if str(t or "").strip()][:2]
             packing_tips.extend(clean_ai)
         elif ai_err:
@@ -1970,6 +2874,8 @@ def plan_trip_packing(
         },
         "packing_tips": packing_tips,
     }
+    if ai_source_used:
+        res["source"] = ai_source_used
     if ai_warning:
         res["ai_warning"] = ai_warning
     return res
@@ -1998,6 +2904,9 @@ def suggest_wardrobe_additions(
     max_budget: str = "",
     style_note: str = "",
     gemini_api_key: str = "",
+    ai_provider: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
 ) -> Dict[str, Any]:
     """Suggest new pieces to expand the user's wardrobe and style (Tier 2)."""
     by_cat: Dict[str, List[Dict[str, Any]]] = {c: [] for c in CATEGORIES}
@@ -2039,7 +2948,12 @@ def suggest_wardrobe_additions(
         w in low_note for w in ("deal", "deals", "sale", "discount", "cheap", "budget", "affordable", "clearance", "outlet")
     )
     clean_cat = category if category in CATEGORIES else "all"
-    api_key = (gemini_api_key or "").strip()
+    provider, api_key = _resolve_text_provider(
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+        claude_api_key=claude_api_key,
+    )
     ai_warning = None
 
     if api_key:
@@ -2064,7 +2978,7 @@ def suggest_wardrobe_additions(
             "Return ONLY valid JSON with 4 specific piece suggestions:\n"
             '{"suggestions":[{"name":"piece name","category":"tops|bottoms|outerwear|dresses|shoes|accessories","subcategory":"specific type","color_name":"Color","color_hex":"#HEX","est_price":"e.g. $65-$110","deal_tip":"short tip on finding deals or quality value","search_query":"concise shopping search query","why_it_fits":"2 sentences explaining why it looks great and fits their request","pairs_with":["exact item name from sample_items"],"outfits_unlocked":5,"trend_tag":"trend label"}]}'
         )
-        ai_res, ai_err = _call_gemini_with_error(api_key, prompt, timeout=18)
+        ai_res, ai_err = _call_ai_with_error(provider, api_key, prompt, timeout=18)
         if ai_res and isinstance(ai_res.get("suggestions"), list) and ai_res["suggestions"]:
             import time
 
@@ -2094,7 +3008,7 @@ def suggest_wardrobe_additions(
                 )
             if cleaned:
                 return {
-                    "source": "gemini",
+                    "source": provider,
                     "goal": goal,
                     "trend_label": trend_obj["label"],
                     "closet_snapshot": {"total": total, "neutral_pct": neutral_pct, "accent_pct": accent_pct, "rain_ready": rain_ready},

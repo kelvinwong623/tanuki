@@ -41,14 +41,17 @@ from app.ai_stylist import (
     DEFAULT_SUBCATEGORIES,
     TREND_PROFILES,
     analyze_garment,
+    check_ai_features,
     check_gemini_features,
     generate_explore_look,
+    generate_studio_garment_photo,
     generate_trend_tryon,
     generate_weekly_explore_looks,
     plan_trip_packing,
     recommend_outfits,
     suggest_wardrobe_additions,
     validate_person_photo,
+    verify_ai_api_key,
     verify_gemini_api_key,
 )
 from app.color_utils import FASHION_COLORS
@@ -240,6 +243,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 "/api/ai/verify-key",
                 "/api/ai/check-features",
                 "/api/analyze",
+                "/api/studio-photo",
                 "/api/recommend",
                 "/api/trip-plan",
                 "/api/suggest-pieces",
@@ -290,13 +294,45 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     return
 
             if path == "/api/ai/verify-key":
-                result = verify_gemini_api_key(str(body.get("gemini_api_key", "")))
+                provider = str(body.get("provider") or "gemini").strip().lower()
+                api_key = str(
+                    body.get("api_key")
+                    or body.get(f"{provider}_api_key")
+                    or body.get("gemini_api_key")
+                    or ""
+                )
+                result = verify_ai_api_key(provider=provider, api_key=api_key)
                 self._send_json(200 if result.get("valid") else 400, result)
                 return
 
             if path == "/api/ai/check-features":
-                result = check_gemini_features(str(body.get("gemini_api_key", "")))
+                provider = str(body.get("provider") or "gemini").strip().lower()
+                api_key = str(
+                    body.get("api_key")
+                    or body.get(f"{provider}_api_key")
+                    or body.get("gemini_api_key")
+                    or ""
+                )
+                result = check_ai_features(provider=provider, api_key=api_key)
                 self._send_json(200 if result.get("valid") else 400, result)
+                return
+
+            if path == "/api/studio-photo":
+                result = generate_studio_garment_photo(
+                    image_data=str(body.get("image_data", "")),
+                    side=str(body.get("side", "front")),
+                    item_name=str(body.get("item_name", "")),
+                    category=str(body.get("category", "")),
+                    subcategory=str(body.get("subcategory", "")),
+                    primary_color=str(body.get("primary_color", "")),
+                    extra_context=str(body.get("extra_context", "")),
+                    ai_provider=str(body.get("ai_provider", "")),
+                    image_provider=str(body.get("image_provider", "")),
+                    gemini_api_key=str(body.get("gemini_api_key", "")),
+                    openai_api_key=str(body.get("openai_api_key", "")),
+                    claude_api_key=str(body.get("claude_api_key", "")),
+                )
+                self._send_json(200, result)
                 return
 
             if path == "/api/suggest-pieces":
@@ -313,6 +349,9 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     max_budget=str(body.get("max_budget", "")),
                     style_note=str(body.get("style_note", "")),
                     gemini_api_key=str(body.get("gemini_api_key", "")),
+                    ai_provider=str(body.get("ai_provider", "")),
+                    openai_api_key=str(body.get("openai_api_key", "")),
+                    claude_api_key=str(body.get("claude_api_key", "")),
                 )
                 self._send_json(200, result)
                 return
@@ -334,6 +373,9 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     strategy=str(body.get("strategy", "minimalist")),
                     trend=str(body.get("trend", "balanced")),
                     gemini_api_key=str(body.get("gemini_api_key", "")),
+                    ai_provider=str(body.get("ai_provider", "")),
+                    openai_api_key=str(body.get("openai_api_key", "")),
+                    claude_api_key=str(body.get("claude_api_key", "")),
                 )
                 self._send_json(200, result)
                 return
@@ -368,6 +410,9 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     extracted_hexes=hex_list,
                     existing_subcategories=existing_subcats if isinstance(existing_subcats, dict) else None,
                     gemini_api_key=str(body.get("gemini_api_key", "")),
+                    ai_provider=str(body.get("ai_provider", "")),
+                    openai_api_key=str(body.get("openai_api_key", "")),
+                    claude_api_key=str(body.get("claude_api_key", "")),
                 )
                 self._send_json(200, {"analysis": result})
                 return
@@ -388,6 +433,9 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     limit=int(body.get("limit", 3)),
                     gemini_api_key=str(body.get("gemini_api_key", "")),
                     time_of_day=str(body.get("time_of_day", "all_day")),
+                    ai_provider=str(body.get("ai_provider", "")),
+                    openai_api_key=str(body.get("openai_api_key", "")),
+                    claude_api_key=str(body.get("claude_api_key", "")),
                 )
                 self._send_json(200, result)
                 return
@@ -400,6 +448,10 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         style_prompt=str(body.get("style_prompt", "")),
                         model_photo_data=str(body.get("model_photo_data", "")),
                         gemini_api_key=str(body.get("gemini_api_key", "")),
+                        ai_provider=str(body.get("ai_provider", "")),
+                        image_provider=str(body.get("image_provider", "")),
+                        openai_api_key=str(body.get("openai_api_key", "")),
+                        claude_api_key=str(body.get("claude_api_key", "")),
                     )
                     self._send_json(200, {"look": look})
                 except ValueError as exc:
@@ -437,6 +489,9 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     image_data=str(body.get("image_data", "")),
                     gemini_api_key=str(body.get("gemini_api_key", "")),
                     stats=body.get("stats") if isinstance(body.get("stats"), dict) else None,
+                    ai_provider=str(body.get("ai_provider", "")),
+                    openai_api_key=str(body.get("openai_api_key", "")),
+                    claude_api_key=str(body.get("claude_api_key", "")),
                 )
                 if not res.get("valid"):
                     res["error"] = res.get("reason") or "Invalid person photo."
@@ -450,6 +505,10 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         pieces=body.get("pieces") if isinstance(body.get("pieces"), list) else [],
                         model_photo_data=str(body.get("model_photo_data", "")),
                         gemini_api_key=str(body.get("gemini_api_key", "")),
+                        ai_provider=str(body.get("ai_provider", "")),
+                        image_provider=str(body.get("image_provider", "")),
+                        openai_api_key=str(body.get("openai_api_key", "")),
+                        claude_api_key=str(body.get("claude_api_key", "")),
                     )
                     self._send_json(200, res)
                 except ValueError as exc:

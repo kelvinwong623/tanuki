@@ -3,9 +3,11 @@
 import { evaluateAccess, verifySitePassword } from "../_lib/access.js";
 import {
   analyzeGarment,
+  checkAiFeatures,
   checkGeminiFeatures,
   DEFAULT_SUBCATEGORIES,
   generateExploreLook,
+  generateStudioGarmentPhoto,
   generateTrendTryOn,
   generateWeeklyExploreLooks,
   planTripPacking,
@@ -13,6 +15,7 @@ import {
   suggestWardrobeAdditions,
   TREND_PROFILES,
   validatePersonPhoto,
+  verifyAiApiKey,
   verifyGeminiApiKey,
 } from "../_lib/ai_stylist.js";
 import { FASHION_COLORS } from "../_lib/color_utils.js";
@@ -134,7 +137,7 @@ export async function onRequest(context) {
         return jsonResponse(access.allowed ? 200 : 403, access);
       }
 
-      if (path === "/api/ai/verify-key" || path === "/api/ai/check-features" || path === "/api/analyze" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon") {
+      if (path === "/api/ai/verify-key" || path === "/api/ai/check-features" || path === "/api/analyze" || path === "/api/studio-photo" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon") {
         const userEmail = String(
           request.headers.get("X-Atelier-User-Email") || body.user_email || ""
         );
@@ -170,13 +173,35 @@ export async function onRequest(context) {
       }
 
       if (path === "/api/ai/verify-key") {
-        const result = await verifyGeminiApiKey(String(body.gemini_api_key || ""));
+        const provider = String(body.provider || "gemini").trim().toLowerCase();
+        const apiKey = String(body.api_key || body[`${provider}_api_key`] || body.gemini_api_key || "");
+        const result = await verifyAiApiKey(provider, apiKey);
         return jsonResponse(result.valid ? 200 : 400, result);
       }
 
       if (path === "/api/ai/check-features") {
-        const result = await checkGeminiFeatures(String(body.gemini_api_key || ""));
+        const provider = String(body.provider || "gemini").trim().toLowerCase();
+        const apiKey = String(body.api_key || body[`${provider}_api_key`] || body.gemini_api_key || "");
+        const result = await checkAiFeatures(provider, apiKey);
         return jsonResponse(result.valid ? 200 : 400, result);
+      }
+
+      if (path === "/api/studio-photo") {
+        const result = await generateStudioGarmentPhoto({
+          imageData: String(body.image_data || ""),
+          side: String(body.side || "front"),
+          itemName: String(body.item_name || ""),
+          category: String(body.category || ""),
+          subcategory: String(body.subcategory || ""),
+          primaryColor: String(body.primary_color || ""),
+          extraContext: String(body.extra_context || ""),
+          aiProvider: String(body.ai_provider || ""),
+          imageProvider: String(body.image_provider || ""),
+          geminiApiKey: String(body.gemini_api_key || ""),
+          openaiApiKey: String(body.openai_api_key || ""),
+          claudeApiKey: String(body.claude_api_key || ""),
+        });
+        return jsonResponse(200, result);
       }
 
       if (path === "/api/analyze") {
@@ -210,6 +235,9 @@ export async function onRequest(context) {
               ? body.existing_subcategories
               : null,
           geminiApiKey: String(body.gemini_api_key || ""),
+          aiProvider: String(body.ai_provider || ""),
+          openaiApiKey: String(body.openai_api_key || ""),
+          claudeApiKey: String(body.claude_api_key || ""),
           env,
         });
         return jsonResponse(200, { analysis: result });
@@ -229,6 +257,9 @@ export async function onRequest(context) {
           anchorItemId: body.anchor_item_id || null,
           limit: Number(body.limit ?? 3),
           geminiApiKey: String(body.gemini_api_key || ""),
+          aiProvider: String(body.ai_provider || ""),
+          openaiApiKey: String(body.openai_api_key || ""),
+          claudeApiKey: String(body.claude_api_key || ""),
           timeOfDay: String(body.time_of_day || "all_day"),
           env,
         });
@@ -250,6 +281,9 @@ export async function onRequest(context) {
           strategy: String(body.strategy || "minimalist"),
           trend: String(body.trend || "balanced"),
           geminiApiKey: String(body.gemini_api_key || ""),
+          aiProvider: String(body.ai_provider || ""),
+          openaiApiKey: String(body.openai_api_key || ""),
+          claudeApiKey: String(body.claude_api_key || ""),
         });
         return jsonResponse(200, result);
       }
@@ -268,6 +302,9 @@ export async function onRequest(context) {
           maxBudget: String(body.max_budget || ""),
           styleNote: String(body.style_note || ""),
           geminiApiKey: String(body.gemini_api_key || ""),
+          aiProvider: String(body.ai_provider || ""),
+          openaiApiKey: String(body.openai_api_key || ""),
+          claudeApiKey: String(body.claude_api_key || ""),
         });
         return jsonResponse(200, result);
       }
@@ -280,6 +317,10 @@ export async function onRequest(context) {
             stylePrompt: String(body.style_prompt || ""),
             modelPhotoData: String(body.model_photo_data || ""),
             geminiApiKey: String(body.gemini_api_key || ""),
+            aiProvider: String(body.ai_provider || ""),
+            imageProvider: String(body.image_provider || ""),
+            openaiApiKey: String(body.openai_api_key || ""),
+            claudeApiKey: String(body.claude_api_key || ""),
           });
           return jsonResponse(200, { look });
         } catch (err) {
@@ -312,6 +353,9 @@ export async function onRequest(context) {
         const result = await validatePersonPhoto({
           imageData: String(body.image_data || ""),
           geminiApiKey: String(body.gemini_api_key || ""),
+          aiProvider: String(body.ai_provider || ""),
+          openaiApiKey: String(body.openai_api_key || ""),
+          claudeApiKey: String(body.claude_api_key || ""),
           stats: body.stats || null,
         });
         if (!result.valid) result.error = result.reason;
@@ -325,6 +369,10 @@ export async function onRequest(context) {
             pieces: Array.isArray(body.pieces) ? body.pieces : [],
             modelPhotoData: String(body.model_photo_data || ""),
             geminiApiKey: String(body.gemini_api_key || ""),
+            aiProvider: String(body.ai_provider || ""),
+            imageProvider: String(body.image_provider || ""),
+            openaiApiKey: String(body.openai_api_key || ""),
+            claudeApiKey: String(body.claude_api_key || ""),
           });
           return jsonResponse(200, result);
         } catch (err) {
