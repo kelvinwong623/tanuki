@@ -41,7 +41,36 @@ def api_req(base_url: str, method: str, path: str, body=None, extra_headers=None
 class AtelierStatelessTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        cls._prev_env = {
+            k: os.environ.get(k)
+            for k in (
+                "ATELIER_QUIET",
+                "ADMIN_EMAILS",
+                "PAID_TIER_EMAILS",
+                "FREE_TIER_EMAILS",
+                "DEVELOPER_EMAILS",
+                "TIER2_EMAILS",
+                "WHITELIST_EMAILS",
+                "GEMINI_API_KEY",
+                "OPENAI_API_KEY",
+                "CLAUDE_API_KEY",
+                "REQUIRE_OAUTH_FOR_OWNER_KEY",
+            )
+        }
         os.environ["ATELIER_QUIET"] = "1"
+        os.environ["ADMIN_EMAILS"] = "admin@example.test"
+        os.environ["PAID_TIER_EMAILS"] = "paid@example.test,admin@example.test"
+        os.environ["FREE_TIER_EMAILS"] = "free@example.test"
+        for k in (
+            "DEVELOPER_EMAILS",
+            "TIER2_EMAILS",
+            "WHITELIST_EMAILS",
+            "GEMINI_API_KEY",
+            "OPENAI_API_KEY",
+            "CLAUDE_API_KEY",
+            "REQUIRE_OAUTH_FOR_OWNER_KEY",
+        ):
+            os.environ.pop(k, None)
         from server import AtelierStatelessHandler
 
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), AtelierStatelessHandler)
@@ -54,6 +83,11 @@ class AtelierStatelessTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.server.shutdown()
         cls.server.server_close()
+        for k, v in cls._prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     def test_whitelist_and_developer_accounts(self) -> None:
         # Site password gate
@@ -65,31 +99,46 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(ok["unlocked"])
 
-        # Developer account
-        st, dev = api_req(self.base_url, "POST", "/api/access/verify", {"email": "kelvinwong623@gmail.com"})
+        # Admin account (also has Paid + Owner Dev Key + Developer Tools)
+        st, dev = api_req(self.base_url, "POST", "/api/access/verify", {"email": "admin@example.test"})
         self.assertEqual(st, 200)
         self.assertTrue(dev["allowed"])
+        self.assertTrue(dev["is_admin"])
         self.assertTrue(dev["is_developer"])
+        self.assertTrue(dev["is_paid"])
         self.assertEqual(dev["role"], "developer")
         self.assertTrue(dev["features"]["all_features"])
+        self.assertTrue(dev["features"]["developer_tools"])
+        self.assertTrue(dev["features"]["cloud_storage"])
+        self.assertTrue(dev["features"]["owner_ai_key"])
 
-        # Dedicated test developer account
-        st, test_dev = api_req(self.base_url, "POST", "/api/access/verify", {"email": "test@atelier.dev"})
+        # Paid Tier account (Tier 2 + Owner Dev Key, not admin)
+        st, paid = api_req(self.base_url, "POST", "/api/access/verify", {"email": "paid@example.test"})
         self.assertEqual(st, 200)
-        self.assertTrue(test_dev["allowed"])
-        self.assertTrue(test_dev["is_developer"])
-        self.assertEqual(test_dev["role"], "developer")
-        self.assertTrue(test_dev["features"]["all_features"])
-        self.assertTrue(test_dev["features"]["developer_tools"])
-        self.assertTrue(test_dev["features"]["cloud_storage"])
+        self.assertTrue(paid["allowed"])
+        self.assertFalse(paid["is_admin"])
+        self.assertFalse(paid["is_developer"])
+        self.assertTrue(paid["is_paid"])
+        self.assertEqual(paid["role"], "paid")
+        self.assertEqual(paid["tier"], 2)
+        self.assertFalse(paid["features"]["all_features"])
+        self.assertTrue(paid["features"]["cloud_storage"])
+        self.assertTrue(paid["features"]["trip_planner"])
+        self.assertTrue(paid["features"]["piece_suggester"])
+        self.assertTrue(paid["features"]["owner_ai_key"])
 
-        # Standard whitelisted account
-        st, member = api_req(self.base_url, "POST", "/api/access/verify", {"email": "plateskpl@gmail.com"})
+        # Free Tier account (Tier 1, no Owner Dev Key, BYOK still allowed)
+        st, member = api_req(self.base_url, "POST", "/api/access/verify", {"email": "free@example.test"})
         self.assertEqual(st, 200)
         self.assertTrue(member["allowed"])
+        self.assertFalse(member["is_admin"])
         self.assertFalse(member["is_developer"])
-        self.assertEqual(member["role"], "member")
+        self.assertFalse(member["is_paid"])
+        self.assertEqual(member["role"], "free")
+        self.assertEqual(member["tier"], 1)
         self.assertFalse(member["features"]["all_features"])
+        self.assertFalse(member["features"]["trip_planner"])
+        self.assertFalse(member["features"]["owner_ai_key"])
         self.assertTrue(member["features"]["cloud_storage"])
 
         # Guest local-only account
@@ -98,13 +147,16 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertTrue(guest["allowed"])
         self.assertTrue(guest["is_guest"])
         self.assertFalse(guest["is_developer"])
+        self.assertFalse(guest["is_paid"])
         self.assertEqual(guest["role"], "guest")
         self.assertFalse(guest["features"]["cloud_storage"])
+        self.assertFalse(guest["features"]["owner_ai_key"])
 
-        # Blocked non-whitelisted account
+        # Blocked non-allowlisted account
         st, blocked = api_req(self.base_url, "POST", "/api/access/verify", {"email": "stranger@example.com"})
         self.assertEqual(st, 403)
         self.assertFalse(blocked["allowed"])
+        self.assertFalse(blocked["features"]["owner_ai_key"])
 
         # Blocked account cannot call /api/analyze
         st, denied = api_req(
@@ -117,8 +169,144 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertEqual(st, 403)
         self.assertFalse(denied["allowed"])
 
+    def test_encrypted_allowlists_and_owner_key_proxy(self) -> None:
+        from app.access import evaluate_access
+
+        # 1) Empty env -> zero hardcoded personal emails (only Guest allowed)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(evaluate_access("anyone@example.com")["allowed"])
+            self.assertTrue(evaluate_access("guest@local.browser")["allowed"])
+            self.assertFalse(evaluate_access("guest@local.browser")["features"]["owner_ai_key"])
+
+        # 2) Legacy env var fallback works when new vars are unset
+        with mock.patch.dict(
+            os.environ,
+            {
+                "DEVELOPER_EMAILS": "legacy-dev@example.test",
+                "TIER2_EMAILS": "legacy-paid@example.test",
+                "WHITELIST_EMAILS": "legacy-free@example.test",
+            },
+            clear=True,
+        ):
+            self.assertTrue(evaluate_access("legacy-dev@example.test")["is_admin"])
+            self.assertTrue(evaluate_access("legacy-paid@example.test")["features"]["owner_ai_key"])
+            self.assertTrue(evaluate_access("legacy-free@example.test")["allowed"])
+            self.assertFalse(evaluate_access("legacy-free@example.test")["features"]["owner_ai_key"])
+
+        # 3) Admin preview toggles gate owner_ai_key live
+        self.assertFalse(evaluate_access("admin@example.test", dev_tier_override="0")["features"]["owner_ai_key"])
+        self.assertFalse(evaluate_access("admin@example.test", dev_tier_override="1")["features"]["owner_ai_key"])
+        self.assertTrue(evaluate_access("admin@example.test", dev_tier_override="2")["features"]["owner_ai_key"])
+
+        # 4) Server-side owner developer key proxy (never leaks raw secret)
+        secret_gem = "SECRET-OWNER-GEM-XYZ-999"
+        secret_oai = "SECRET-OWNER-OAI-XYZ-888"
+        with mock.patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": secret_gem, "OPENAI_API_KEY": secret_oai},
+            clear=False,
+        ):
+            st, health = api_req(self.base_url, "GET", "/api/health")
+            self.assertEqual(st, 200)
+            self.assertTrue(health["has_server_gemini_key"])
+            self.assertTrue(health["has_server_openai_key"])
+            self.assertFalse(health["has_server_claude_key"])
+            self.assertNotIn(secret_gem, json.dumps(health))
+            self.assertNotIn(secret_oai, json.dumps(health))
+
+            st, cfg = api_req(self.base_url, "GET", "/api/config")
+            self.assertEqual(st, 200)
+            self.assertTrue(cfg["has_server_gemini_key"])
+            self.assertTrue(cfg["has_server_openai_key"])
+            self.assertFalse(cfg["has_server_claude_key"])
+            self.assertNotIn(secret_gem, json.dumps(cfg))
+
+            # Paid user gets server key fallback when passing no personal key
+            with mock.patch("server.generate_studio_garment_photo", return_value={"imageUrl": TINY_DATA_URL, "provider": "gemini"}) as mocked_studio:
+                st, ok_paid = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/studio-photo",
+                    {"image_data": TINY_DATA_URL},
+                    extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                )
+            self.assertEqual(st, 200)
+            self.assertEqual(mocked_studio.call_args.kwargs["gemini_api_key"], secret_gem)
+            self.assertEqual(mocked_studio.call_args.kwargs["openai_api_key"], secret_oai)
+            self.assertNotIn(secret_gem, json.dumps(ok_paid))
+
+            # Free user does NOT get server key fallback, but BYOK stays open
+            with mock.patch("server.generate_studio_garment_photo", return_value={"imageUrl": None, "warning": "no key"}) as mocked_free:
+                st, _ = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/studio-photo",
+                    {"image_data": TINY_DATA_URL},
+                    extra_headers={"X-Atelier-User-Email": "free@example.test"},
+                )
+            self.assertEqual(st, 200)
+            self.assertEqual(mocked_free.call_args.kwargs["gemini_api_key"], "")
+            self.assertEqual(mocked_free.call_args.kwargs["openai_api_key"], "")
+
+            with mock.patch("server.generate_studio_garment_photo", return_value={"imageUrl": TINY_DATA_URL, "provider": "openai"}) as mocked_byok:
+                st, _ = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/studio-photo",
+                    {"image_data": TINY_DATA_URL, "openai_api_key": "user-own-key"},
+                    extra_headers={"X-Atelier-User-Email": "free@example.test"},
+                )
+            self.assertEqual(st, 200)
+            self.assertEqual(mocked_byok.call_args.kwargs["openai_api_key"], "user-own-key")
+            self.assertEqual(mocked_byok.call_args.kwargs["gemini_api_key"], "")
+
+            # Admin previewing Tier 1 (Free) does NOT get server key fallback
+            with mock.patch("server.generate_studio_garment_photo", return_value={"imageUrl": None}) as mocked_prev1:
+                st, _ = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/studio-photo",
+                    {"image_data": TINY_DATA_URL},
+                    extra_headers={"X-Atelier-User-Email": "admin@example.test", "X-Atelier-Dev-Tier": "1"},
+                )
+            self.assertEqual(st, 200)
+            self.assertEqual(mocked_prev1.call_args.kwargs["gemini_api_key"], "")
+
+            # /api/ai/check-features with use_owner_key redacts raw keys
+            with mock.patch(
+                "server.check_ai_features",
+                return_value={
+                    "valid": True,
+                    "text_vision": {"ok": True, "error": f"ok {secret_gem}"},
+                    "image_gen": {"ok": True},
+                },
+            ):
+                st, chk = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/ai/check-features",
+                    {"provider": "gemini", "use_owner_key": True},
+                    extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                )
+            self.assertEqual(st, 200)
+            self.assertTrue(chk["using_owner_key"])
+            self.assertNotIn(secret_gem, json.dumps(chk))
+
+            # REQUIRE_OAUTH_FOR_OWNER_KEY="true" denies unverified Bearer-less owner key
+            with mock.patch.dict(os.environ, {"REQUIRE_OAUTH_FOR_OWNER_KEY": "true"}, clear=False):
+                with mock.patch("server.generate_studio_garment_photo", return_value={"imageUrl": None}) as mocked_req_oauth:
+                    st, _ = api_req(
+                        self.base_url,
+                        "POST",
+                        "/api/studio-photo",
+                        {"image_data": TINY_DATA_URL},
+                        extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                    )
+                self.assertEqual(st, 200)
+                self.assertEqual(mocked_req_oauth.call_args.kwargs["gemini_api_key"], "")
+
     def test_stateless_endpoints_multicolor_and_subcategories(self) -> None:
-        auth_headers = {"X-Atelier-User-Email": "kelvinwong623@gmail.com"}
+        auth_headers = {"X-Atelier-User-Email": "admin@example.test"}
 
         status, health = api_req(self.base_url, "GET", "/api/health")
         self.assertEqual(status, 200)
@@ -497,7 +685,7 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertIn("Paid Tier", ft_res["image_gen"]["error"])
         self.assertTrue(all(p == FEATURE_CHECK_SWATCH_PROMPT for p in seen_image_prompts))
 
-        auth_headers = {"X-Atelier-User-Email": "kelvinwong623@gmail.com"}
+        auth_headers = {"X-Atelier-User-Email": "admin@example.test"}
 
         # Blocked user cannot call /api/ai/check-features
         st, denied = api_req(
@@ -626,7 +814,7 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertIn("Claude", no_img_claude["warning"])
 
         # Verify POST /api/studio-photo enforces auth and returns mocked image
-        auth_headers = {"X-Atelier-User-Email": "kelvinwong623@gmail.com"}
+        auth_headers = {"X-Atelier-User-Email": "admin@example.test"}
         st_denied, _ = api_req(
             self.base_url,
             "POST",
@@ -681,10 +869,55 @@ class AtelierStatelessTest(unittest.TestCase):
 
         js_url = (ROOT / "functions" / "_lib" / "ai_stylist.js").as_uri()
         router_url = (ROOT / "functions" / "api" / "[[path]].js").as_uri()
+        access_url = (ROOT / "functions" / "_lib" / "access.js").as_uri()
+        bg_url = (ROOT / "static" / "bg_removal.js").as_uri()
         script = f"""
 import assert from "node:assert/strict";
 import * as ai from {json.dumps(js_url)};
+import * as accessMod from {json.dumps(access_url)};
+import * as bgMod from {json.dumps(bg_url)};
 import {{ onRequest }} from {json.dumps(router_url)};
+
+const TEST_ENV = {{
+  ADMIN_EMAILS: "admin@example.test",
+  PAID_TIER_EMAILS: "paid@example.test,admin@example.test",
+  FREE_TIER_EMAILS: "free@example.test",
+}};
+
+// Verify zero hardcoded personal emails in access.js
+assert.equal(accessMod.evaluateAccess("anyone@example.com", {{}}).allowed, false);
+assert.equal(accessMod.evaluateAccess("guest@local.browser", {{}}).allowed, true);
+assert.equal(accessMod.evaluateAccess("guest@local.browser", {{}}).features.owner_ai_key, false);
+assert.equal(accessMod.evaluateAccess("admin@example.test", TEST_ENV).is_admin, true);
+assert.equal(accessMod.evaluateAccess("admin@example.test", TEST_ENV, "1").features.owner_ai_key, false);
+assert.equal(accessMod.evaluateAccess("paid@example.test", TEST_ENV).features.owner_ai_key, true);
+assert.equal(accessMod.evaluateAccess("free@example.test", TEST_ENV).features.owner_ai_key, false);
+
+// Verify static/bg_removal.js pure geometry helpers
+const alpha = new Uint8Array(10 * 10);
+for (let y = 2; y <= 6; y++) {{
+  for (let x = 3; x <= 7; x++) alpha[y * 10 + x] = 255;
+}}
+const bounds = bgMod.computeTrimBounds(alpha, 10, 10, 18);
+assert.equal(bounds.isEmpty, false);
+assert.deepEqual({{ minX: bounds.minX, minY: bounds.minY, maxX: bounds.maxX, maxY: bounds.maxY, width: bounds.width, height: bounds.height }}, {{ minX: 3, minY: 2, maxX: 7, maxY: 6, width: 5, height: 5 }});
+assert.equal(bgMod.computeTrimBounds(new Uint8Array(16), 4, 4, 18).isEmpty, true);
+const rect = bgMod.computeCenteredDrawRect(500, 500, 600, 750, 0.08);
+assert.ok(rect.dw > 0 && rect.dw <= 600 && rect.dh <= 750);
+assert.equal(rect.dw, rect.dh);
+assert.deepEqual(bgMod.computeCenteredDrawRect(0, 10, 600, 750), {{ dx: 0, dy: 0, dw: 0, dh: 0 }});
+
+// Verify /api/health & /api/config expose booleans only (never raw keys)
+const secretEnv = {{ ...TEST_ENV, GEMINI_API_KEY: "CF-SECRET-GEM-777", OPENAI_API_KEY: "CF-SECRET-OAI-666" }};
+const cfgResp = await onRequest({{ request: new Request("https://example.test/api/config"), env: secretEnv }});
+assert.equal(cfgResp.status, 200);
+const cfgText = await cfgResp.text();
+assert.ok(!cfgText.includes("CF-SECRET-GEM-777"));
+assert.ok(!cfgText.includes("CF-SECRET-OAI-666"));
+const cfgJson = JSON.parse(cfgText);
+assert.equal(cfgJson.has_server_gemini_key, true);
+assert.equal(cfgJson.has_server_openai_key, true);
+assert.equal(cfgJson.has_server_claude_key, false);
 
 assert.deepEqual(ai.GEMINI_TEXT_VISION_MODELS, {json.dumps(list(GEMINI_TEXT_VISION_MODELS))});
 assert.deepEqual(ai.GEMINI_IMAGE_MODELS, {json.dumps(list(GEMINI_IMAGE_MODELS))});
@@ -789,13 +1022,13 @@ assert.equal(getTryOnResp.status, 404);
 const postValidateOk = await onRequest({{
   request: new Request("https://example.test/api/validate-person-photo", {{
     method: "POST",
-    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
     body: JSON.stringify({{
       image_data: "{TINY_DATA_URL}",
       stats: {{ width: 320, height: 480, uniqueBuckets: 40, skinRatio: 0.12 }},
     }}),
   }}),
-  env: {{}},
+  env: TEST_ENV,
 }});
 assert.equal(postValidateOk.status, 200);
 const postValidateOkJson = await postValidateOk.json();
@@ -804,10 +1037,10 @@ assert.equal(postValidateOkJson.valid, true);
 const postValidateEmpty = await onRequest({{
   request: new Request("https://example.test/api/validate-person-photo", {{
     method: "POST",
-    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
     body: JSON.stringify({{ image_data: "" }}),
   }}),
-  env: {{}},
+  env: TEST_ENV,
 }});
 assert.equal(postValidateEmpty.status, 400);
 
@@ -817,22 +1050,22 @@ const postTryOnTier0 = await onRequest({{
     method: "POST",
     headers: {{
       "Content-Type": "application/json",
-      "X-Atelier-User-Email": "kelvinwong623@gmail.com",
+      "X-Atelier-User-Email": "admin@example.test",
       "X-Atelier-Dev-Tier": "0",
     }},
     body: JSON.stringify({{ title: "Test Look", pieces: [], model_photo_data: "{TINY_DATA_URL}" }}),
   }}),
-  env: {{}},
+  env: TEST_ENV,
 }});
 assert.equal(postTryOnTier0.status, 403);
 
 const postTryOnNoKey = await onRequest({{
   request: new Request("https://example.test/api/explore-tryon", {{
     method: "POST",
-    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
     body: JSON.stringify({{ title: "Test Look", pieces: [], model_photo_data: "{TINY_DATA_URL}" }}),
   }}),
-  env: {{}},
+  env: TEST_ENV,
 }});
 assert.equal(postTryOnNoKey.status, 400);
 
@@ -844,7 +1077,7 @@ try {{
   const postTryOnOk = await onRequest({{
     request: new Request("https://example.test/api/explore-tryon", {{
       method: "POST",
-      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
       body: JSON.stringify({{
         title: "Minimalist Coat",
         pieces: [{{ colorName: "Camel", name: "Overcoat" }}],
@@ -852,7 +1085,7 @@ try {{
         gemini_api_key: "test-key",
       }}),
     }}),
-    env: {{}},
+    env: TEST_ENV,
   }});
   assert.equal(postTryOnOk.status, 200);
   const tryOnJson = await postTryOnOk.json();
@@ -865,7 +1098,7 @@ try {{
 const recNightResp = await onRequest({{
   request: new Request("https://example.test/api/recommend", {{
     method: "POST",
-    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
     body: JSON.stringify({{
       wardrobe: [
         {{ id: "t1", name: "Black Shirt", category: "tops", primary_color: "Black", primary_hex: "#18181B" }},
@@ -879,7 +1112,7 @@ const recNightResp = await onRequest({{
       limit: 1,
     }}),
   }}),
-  env: {{}},
+  env: TEST_ENV,
 }});
 assert.equal(recNightResp.status, 200);
 const recNightJson = await recNightResp.json();
@@ -892,17 +1125,17 @@ const blockedResp = await onRequest({{
     headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "stranger@example.com" }},
     body: JSON.stringify({{ gemini_api_key: "abc" }}),
   }}),
-  env: {{}},
+  env: TEST_ENV,
 }});
 assert.equal(blockedResp.status, 403);
 
 const emptyKeyResp = await onRequest({{
   request: new Request("https://example.test/api/ai/check-features", {{
     method: "POST",
-    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
     body: JSON.stringify({{ gemini_api_key: "" }}),
   }}),
-  env: {{}},
+  env: TEST_ENV,
 }});
 assert.equal(emptyKeyResp.status, 400);
 
@@ -951,7 +1184,7 @@ try {{
   const studioResp = await onRequest({{
     request: new Request("https://example.test/api/studio-photo", {{
       method: "POST",
-      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
       body: JSON.stringify({{
         image_data: "{TINY_DATA_URL}",
         side: "back",
@@ -959,7 +1192,7 @@ try {{
         openai_api_key: "sk-test",
       }}),
     }}),
-    env: {{}},
+    env: TEST_ENV,
   }});
   assert.equal(studioResp.status, 200);
   const studioJson = await studioResp.json();
@@ -969,14 +1202,14 @@ try {{
   const clStudioResp = await onRequest({{
     request: new Request("https://example.test/api/studio-photo", {{
       method: "POST",
-      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "kelvinwong623@gmail.com" }},
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
       body: JSON.stringify({{
         image_data: "{TINY_DATA_URL}",
         side: "front",
         claude_api_key: "sk-ant-test",
       }}),
     }}),
-    env: {{}},
+    env: TEST_ENV,
   }});
   assert.equal(clStudioResp.status, 200);
   const clStudioJson = await clStudioResp.json();

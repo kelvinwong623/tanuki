@@ -66,6 +66,8 @@ const state = {
   serverConfig: {
     google_client_id: "",
     has_server_gemini_key: false,
+    has_server_openai_key: false,
+    has_server_claude_key: false,
     default_subcategories: FALLBACK_SUBCATEGORIES,
     fashion_colors: FALLBACK_FASHION_COLORS,
   },
@@ -80,6 +82,7 @@ const state = {
     ai_provider: "auto",
     image_provider: "auto",
     auto_studio_photos: true,
+    scan_photo_mode: "free-cutout",
     custom_subcategories: {},
     theme: localStorage.getItem("atelier_theme") || "light",
     font_size: localStorage.getItem("atelier_font_size") || "md",
@@ -150,16 +153,22 @@ function toast(msg, isError = false) {
   setTimeout(() => el.remove(), 3500);
 }
 
+function isAdminOrDeveloper() {
+  return Boolean(state.access?.is_developer || state.access?.is_admin);
+}
+
 function hasFeature(featureKey) {
-  if (state.access?.is_developer) return true;
+  if (isAdminOrDeveloper()) return true;
   return Boolean(state.access?.features?.[featureKey]);
 }
 
 async function api(path, options = {}) {
-  const devOverride = state.access?.is_developer ? localStorage.getItem("atelier_dev_tier_override") : null;
+  const devOverride = isAdminOrDeveloper() ? localStorage.getItem("atelier_dev_tier_override") : null;
+  const accessToken = state.gdrive?.accessToken;
   const headers = {
     "Content-Type": "application/json",
     ...(state.access?.email ? { "X-Atelier-User-Email": state.access.email } : {}),
+    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
     ...(devOverride === "0" || devOverride === "1" || devOverride === "2" ? { "X-Atelier-Dev-Tier": devOverride } : {}),
     ...(options.headers || {}),
   };
@@ -369,6 +378,7 @@ function migrateSettings(raw = {}, fallbacks = {}) {
     ai_provider: ["auto", "gemini", "openai", "claude"].includes(s.ai_provider) ? s.ai_provider : "auto",
     image_provider: ["auto", "openai", "gemini"].includes(s.image_provider) ? s.image_provider : "auto",
     auto_studio_photos: s.auto_studio_photos !== false,
+    scan_photo_mode: ["free-cutout", "ai-studio", "original"].includes(s.scan_photo_mode) ? s.scan_photo_mode : "free-cutout",
     custom_subcategories: s.custom_subcategories && typeof s.custom_subcategories === "object" ? s.custom_subcategories : {},
     theme: s.theme || localStorage.getItem("atelier_theme") || "light",
     font_size: s.font_size || localStorage.getItem("atelier_font_size") || "md",
@@ -1141,6 +1151,10 @@ async function enterLocalStorage(overrideEmail = "") {
     ai_provider: (sameAccount && existing.settings?.ai_provider) || "auto",
     image_provider: (sameAccount && existing.settings?.image_provider) || "auto",
     auto_studio_photos: sameAccount ? existing.settings?.auto_studio_photos !== false : true,
+    scan_photo_mode:
+      sameAccount && ["free-cutout", "ai-studio", "original"].includes(existing.settings?.scan_photo_mode)
+        ? existing.settings.scan_photo_mode
+        : "free-cutout",
     custom_subcategories: (sameAccount && existing.settings?.custom_subcategories) || {},
     theme: (sameAccount && existing.settings?.theme) || localStorage.getItem("atelier_theme") || "light",
     font_size: (sameAccount && existing.settings?.font_size) || localStorage.getItem("atelier_font_size") || "md",
@@ -1186,6 +1200,10 @@ async function enterGuestMode(silentResume = false) {
     ai_provider: (isGuestData && existing.settings?.ai_provider) || "auto",
     image_provider: (isGuestData && existing.settings?.image_provider) || "auto",
     auto_studio_photos: isGuestData ? existing.settings?.auto_studio_photos !== false : true,
+    scan_photo_mode:
+      isGuestData && ["free-cutout", "ai-studio", "original"].includes(existing.settings?.scan_photo_mode)
+        ? existing.settings.scan_photo_mode
+        : "free-cutout",
     custom_subcategories: (isGuestData && existing.settings?.custom_subcategories) || {},
     theme: (isGuestData && existing.settings?.theme) || localStorage.getItem("atelier_theme") || "light",
     font_size: (isGuestData && existing.settings?.font_size) || localStorage.getItem("atelier_font_size") || "md",
@@ -1299,6 +1317,7 @@ async function enterGoogleDriveStorage(clientId) {
     compact_grid: localStorage.getItem("atelier_compact_grid") === "true",
     default_view: "wardrobe",
     explore_model_gender: localStorage.getItem("atelier_explore_gender") || "female",
+    scan_photo_mode: "free-cutout",
     setup_completed: false,
   };
   state.wardrobe = [];
@@ -1380,24 +1399,43 @@ function updateStarterSeedButton() {
 }
 
 function getDevTierOverride() {
-  if (!state.access?.is_developer) return null;
+  if (!isAdminOrDeveloper()) return null;
   const raw = localStorage.getItem("atelier_dev_tier_override");
   return raw === "0" ? 0 : raw === "1" ? 1 : raw === "2" ? 2 : 2;
 }
 
 function hasFashionTrendsAccess() {
-  if (state.access?.is_developer) return getDevTierOverride() >= 1;
+  if (isAdminOrDeveloper()) return getDevTierOverride() >= 1;
   return Boolean(state.access?.features?.fashion_trends ?? !state.access?.is_guest);
 }
 
 function hasTripPlannerAccess() {
-  if (state.access?.is_developer) return getDevTierOverride() >= 2;
+  if (isAdminOrDeveloper()) return getDevTierOverride() >= 2;
   return Boolean(state.access?.features?.trip_planner);
 }
 
 function hasPieceSuggesterAccess() {
-  if (state.access?.is_developer) return getDevTierOverride() >= 2;
+  if (isAdminOrDeveloper()) return getDevTierOverride() >= 2;
   return Boolean(state.access?.features?.piece_suggester);
+}
+
+function hasOwnerAiKeyAccess() {
+  if (isAdminOrDeveloper()) return getDevTierOverride() >= 2;
+  return Boolean(state.access?.features?.owner_ai_key);
+}
+
+function getConfiguredServerProviders() {
+  return ["gemini", "openai", "claude"].filter((p) => Boolean(state.serverConfig?.[`has_server_${p}_key`]));
+}
+
+function getServerAiProviders() {
+  if (!hasOwnerAiKeyAccess()) return [];
+  return getConfiguredServerProviders();
+}
+
+function getScanPhotoMode() {
+  const mode = state.settings?.scan_photo_mode;
+  return ["free-cutout", "ai-studio", "original"].includes(mode) ? mode : "free-cutout";
 }
 
 const AI_PROVIDER_META = {
@@ -1532,12 +1570,48 @@ function getActiveImageProvider() {
   return { provider: "", key: "", label: "" };
 }
 
+function hasEffectiveTextAi() {
+  return Boolean(getActiveTextProvider().key) || getServerAiProviders().length > 0;
+}
+
+function hasEffectiveImageAi() {
+  return (
+    Boolean(getActiveImageProvider().key) ||
+    (hasOwnerAiKeyAccess() && Boolean(state.serverConfig?.has_server_gemini_key || state.serverConfig?.has_server_openai_key))
+  );
+}
+
+function isUsingOwnerKeyForText() {
+  return !getActiveTextProvider().key && getServerAiProviders().length > 0;
+}
+
+function isUsingOwnerKeyForImage() {
+  return (
+    !getActiveImageProvider().key &&
+    hasOwnerAiKeyAccess() &&
+    Boolean(state.serverConfig?.has_server_gemini_key || state.serverConfig?.has_server_openai_key)
+  );
+}
+
 function isAnyAiActive() {
-  return Boolean(getActiveTextProvider().key);
+  return hasEffectiveTextAi();
 }
 
 function isGeminiAiActive() {
   return isAnyAiActive();
+}
+
+let bgRemovalModPromise = null;
+
+async function runFreeCutoutOnDataUrl(sourceDataUrl, onStatus) {
+  if (!bgRemovalModPromise) {
+    bgRemovalModPromise = import("./bg_removal.js").catch((err) => {
+      bgRemovalModPromise = null;
+      throw err;
+    });
+  }
+  const mod = await bgRemovalModPromise;
+  return mod.createFreeStudioCutout(sourceDataUrl, { onStatus });
 }
 
 function getAiPayload() {
@@ -1623,24 +1697,45 @@ async function requestStudioPhoto({
 }
 
 function syncStudioPhotoOptionUI() {
-  const toggle = $("#scan-studio-photo-toggle");
+  const selectEl = $("#scan-photo-mode");
   const hint = $("#scan-studio-photo-hint");
-  const activeImg = getActiveImageProvider();
-  const hasImgKey = Boolean(activeImg.key);
-  const enabled = state.settings.auto_studio_photos !== false && hasImgKey;
-  if (toggle) {
-    toggle.checked = enabled;
-    toggle.disabled = !hasImgKey;
+  const mode = getScanPhotoMode();
+  if (selectEl) {
+    selectEl.value = mode;
   }
   if (!hint) return;
-  if (!hasImgKey) {
-    hint.textContent = getProviderKey("claude")
-      ? "Claude does not generate images. Add a Paid Gemini (~$0.034–$0.04/photo) or OpenAI (~$0.01–$0.05/photo) key in Settings."
-      : "Requires a Paid Gemini (~$0.034–$0.04/photo) or OpenAI (~$0.01–$0.05/photo) API key in Settings.";
+  const frontCount = state.stagedItems.length;
+  const backCount = state.stagedItems.filter((s) => Boolean(s.back)).length;
+  const totalPhotos = frontCount + backCount;
+
+  if (mode === "free-cutout") {
+    const countNote = totalPhotos > 0 ? ` Ready for ${totalPhotos} staged photo${totalPhotos === 1 ? "" : "s"} (Front & Back) with no API key.` : " Runs on Front & Back with no API key.";
+    hint.textContent = `$0 on-device cutout (RMBG-1.4) · first run downloads ~44 MB once & caches locally.${countNote}`;
     return;
   }
-  if (!enabled) {
-    hint.textContent = "Off ($0 image gen cost) — original photos will be kept as-is.";
+  if (mode === "original") {
+    hint.textContent = "$0 — original photos will be kept as-is.";
+    return;
+  }
+  const activeImg = getActiveImageProvider();
+  const usingOwnerImg = isUsingOwnerKeyForImage();
+  if (!hasEffectiveImageAi()) {
+    hint.textContent = getProviderKey("claude")
+      ? "Claude does not generate images. Add a Paid Gemini or OpenAI key in Settings — or switch to Free Blank-BG Cutout ($0)."
+      : "Requires a Paid Gemini (~$0.034–$0.04/photo) or OpenAI (~$0.01–$0.05/photo) key or Owner Dev Key — or switch to Free Blank-BG Cutout ($0).";
+    return;
+  }
+  if (usingOwnerImg) {
+    const ownerImgList = [
+      state.serverConfig?.has_server_openai_key ? "OpenAI" : "",
+      state.serverConfig?.has_server_gemini_key ? "Gemini" : "",
+    ]
+      .filter(Boolean)
+      .join(" / ");
+    hint.textContent =
+      totalPhotos > 0
+        ? `✓ Site Owner Dev Key (${ownerImgList}) ready for ${totalPhotos} staged photo${totalPhotos === 1 ? "" : "s"} (Front & Back).`
+        : `✓ Site Owner Dev Key (${ownerImgList}) ready for Front & Back blank-background studio photos.`;
     return;
   }
   const checked = lastFeatureResults[activeImg.provider];
@@ -1649,9 +1744,6 @@ function syncStudioPhotoOptionUI() {
     hint.textContent = `${activeImg.label} Free Tier detected — enable Paid Tier billing (~$0.034–$0.04/photo) or add an OpenAI key for blank-background studio photos.`;
     return;
   }
-  const frontCount = state.stagedItems.length;
-  const backCount = state.stagedItems.filter((s) => Boolean(s.back)).length;
-  const totalPhotos = frontCount + backCount;
   if (totalPhotos > 0) {
     const lo = activeImg.provider === "openai" ? 0.01 : 0.034;
     const hi = activeImg.provider === "openai" ? 0.05 : 0.04;
@@ -1680,12 +1772,18 @@ function renderExploreTierInfo() {
     bar.classList.add("hidden");
     return;
   }
+  if (isUsingOwnerKeyForImage()) {
+    bar.classList.add("is-paid-ready");
+    bar.innerHTML = `<span class="explore-tier-info-body"><strong>✓ Site Owner Dev Key Active:</strong> Paid image generation is enabled for Studio Garment Photos, AI look concepts, custom AI Lookbook photos, and Virtual Try-On.</span>`;
+    bar.classList.remove("hidden");
+    return;
+  }
   const activeImg = getActiveImageProvider();
   const activeTxt = getActiveTextProvider();
   if (!activeImg.key) {
     bar.classList.add("is-free-only");
     bar.innerHTML = `
-      <span class="explore-tier-info-body"><strong>${esc(activeTxt.label || "AI")} Text/Vision Only:</strong> <strong>+ Generate AI Look</strong> creates AI styling concepts with curated stock photos. Add a <strong>ChatGPT (OpenAI)</strong> or <strong>Paid Gemini</strong> key in Settings to unlock Studio Garment Photos, AI Lookbook photos &amp; Virtual Try-On.</span>
+      <span class="explore-tier-info-body"><strong>${esc(activeTxt.label || "Owner Dev Key")} Text/Vision Only:</strong> <strong>+ Generate AI Look</strong> creates AI styling concepts with curated stock photos. Add a <strong>ChatGPT (OpenAI)</strong> or <strong>Paid Gemini</strong> key in Settings to unlock Studio Garment Photos, AI Lookbook photos &amp; Virtual Try-On.</span>
       <button type="button" class="btn btn-sm btn-secondary" data-check-gemini-features="true">Manage AI Keys →</button>
     `;
     bar.classList.remove("hidden");
@@ -1855,12 +1953,35 @@ async function runGeminiFeatureCheck(opts) {
 function syncUserUI() {
   const s = state.settings;
   const isGuest = Boolean(state.access?.is_guest);
+  const isDev = isAdminOrDeveloper();
+  const devTier = getDevTierOverride();
   const activeTxt = getActiveTextProvider();
   const activeImg = getActiveImageProvider();
-  const hasGemini = Boolean(activeTxt.key);
+  const hasPersonalText = Boolean(activeTxt.key);
+  const usingOwnerText = isUsingOwnerKeyForText();
+  const usingOwnerImg = isUsingOwnerKeyForImage();
+  const hasEffectiveText = hasEffectiveTextAi();
+  const hasEffectiveImg = hasEffectiveImageAi();
+  const ownerKeyAccess = hasOwnerAiKeyAccess();
+  const configuredServerProviders = getConfiguredServerProviders();
+  const serverKeysReady = configuredServerProviders.length > 0;
+  const serverProvidersLabel = configuredServerProviders.map((p) => AI_PROVIDER_META[p]?.shortName || p).join(", ");
+  const hasGemini = hasEffectiveText;
+  const effectiveTier = isGuest ? 0 : isDev ? devTier : Number(state.access?.tier ?? 1);
+
+  const ownerBadgeHtml = ownerKeyAccess
+    ? serverKeysReady
+      ? `<span class="owner-key-badge is-active">✓ Owner Dev Key Active</span>`
+      : `<span class="owner-key-badge is-pending">Owner Dev Key: Not set in Cloudflare yet</span>`
+    : `<span class="owner-key-badge is-locked">Owner Dev Key: Locked (${effectiveTier === 0 ? "Guest" : "Free"} Tier)</span>`;
+
   $("#sidebar-user-name").textContent = s.name || "My Wardrobe";
   $("#sidebar-avatar").textContent = (s.name || "T").charAt(0).toUpperCase();
-  $("#sidebar-ai-mode").textContent = hasGemini ? `${activeTxt.label} Vision Active` : "Local Fallback Scan";
+  $("#sidebar-ai-mode").textContent = hasPersonalText
+    ? `${activeTxt.label} Vision Active`
+    : usingOwnerText
+    ? "Owner Dev Key Active"
+    : "Local Fallback Scan";
 
   $("#gemini-key-field-wrap")?.classList.toggle("hidden", isGuest);
   $("#guest-ai-notice")?.classList.toggle("hidden", !isGuest);
@@ -1870,61 +1991,64 @@ function syncUserUI() {
   if (isGuest) $("#explore-custom-model-chip")?.classList.add("hidden");
   $("#guest-trends-note")?.classList.toggle("hidden", !isGuest);
 
-  const showApiReminder = !isGuest && !hasGemini;
+  const showApiReminder = !isGuest && !hasEffectiveText;
   $("#upload-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   $("#stylist-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   $("#explore-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   renderExploreTierInfo();
   $("#trip-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   $("#suggester-api-reminder")?.classList.toggle("hidden", !showApiReminder);
-  $("#trip-ai-active-banner")?.classList.toggle("hidden", !hasGemini);
-  $("#suggester-ai-active-banner")?.classList.toggle("hidden", !hasGemini);
+  $("#trip-ai-active-banner")?.classList.toggle("hidden", !hasEffectiveText);
+  $("#suggester-ai-active-banner")?.classList.toggle("hidden", !hasEffectiveText);
   [
     $("#trip-ai-pill"),
     $("#suggester-ai-pill"),
   ].forEach((pill) => {
     if (!pill) return;
-    pill.textContent = hasGemini ? `${activeTxt.label} AI Enabled` : "Local Fallback";
-    pill.classList.toggle("ai-active-pill", hasGemini);
-    pill.classList.toggle("ai-fallback-pill", !hasGemini);
+    pill.textContent = hasPersonalText
+      ? `${activeTxt.label} AI Enabled`
+      : usingOwnerText
+      ? "Owner Dev Key Active"
+      : "Local Fallback";
+    pill.classList.toggle("ai-active-pill", hasEffectiveText);
+    pill.classList.toggle("ai-fallback-pill", !hasEffectiveText);
   });
   const genBtn = $("#explore-generate-btn");
   if (genBtn) {
-    genBtn.disabled = !hasGemini;
-    genBtn.title = hasGemini
+    genBtn.disabled = !hasEffectiveText;
+    genBtn.title = hasPersonalText
       ? activeImg.key
         ? `Generates an AI look concept (${activeTxt.label}) & custom photo (${activeImg.label})`
         : `Generates an AI look concept (${activeTxt.label}); add OpenAI or Paid Gemini for custom AI photos`
+      : usingOwnerText
+      ? `Generates an AI look concept using Site Owner Dev Key${usingOwnerImg ? " & custom AI photo" : ""}`
       : "Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings";
   }
   const instr = $("#gemini-key-instructions");
-  if (instr) instr.open = !hasGemini;
+  if (instr) instr.open = !hasPersonalText;
 
-  const isDev = Boolean(state.access?.is_developer);
-  const devTier = getDevTierOverride();
   const hasFashionTrends = hasFashionTrendsAccess();
   const hasTripPlanner = hasTripPlannerAccess();
   const hasPieceSuggester = hasPieceSuggesterAccess();
-  const effectiveTier = isGuest ? 0 : isDev ? devTier : Number(state.access?.tier ?? 1);
   $("#nav-explore-tier-badge")?.classList.toggle("hidden", hasFashionTrends);
   $("#explore-locked-card")?.classList.toggle("hidden", hasFashionTrends);
   $("#explore-body")?.classList.toggle("hidden", !hasFashionTrends);
   const tierBadge = $("#sidebar-tier-badge");
   if (tierBadge) {
     tierBadge.textContent =
-      effectiveTier === 0 ? "Tier 0 · Guest" : effectiveTier === 2 ? "Tier 2" : "Tier 1";
+      effectiveTier === 0 ? "Tier 0 · Guest" : effectiveTier === 2 ? "Tier 2 · Paid" : "Tier 1 · Free";
   }
   const tierBanner = $("#account-tier-banner");
   if (tierBanner) {
     if (effectiveTier === 0) {
       tierBanner.innerHTML =
-        `<strong>Account Tier: Tier 0 — Guest (Lowest Tier)${isDev ? " (Dev Preview)" : ""}.</strong> Includes Local Browser Storage (up to 200 items), Local Smart Scan, Outfit Stylist, Saved Looks, and Wardrobe Stats. <strong>No Fashion Trends, Cloud Storage, personal Gemini API key, or Tier 2 Trip Planner.</strong>`;
+        `<strong>Account Tier: Tier 0 — Guest (Lowest Tier)${isDev ? " (Dev Preview)" : ""}.</strong> Includes Local Browser Storage (up to 200 items), <strong>$0 Free Browser Cutout</strong>, Local Smart Scan, Outfit Stylist, Saved Looks, and Wardrobe Stats. <strong>No Fashion Trends, Cloud Storage, Owner Dev Key, personal API keys, or Trip Planner.</strong> ${ownerBadgeHtml}`;
     } else if (effectiveTier === 1) {
       tierBanner.innerHTML =
-        `<strong>Account Tier: Tier 1 — Standard${isDev ? " (Dev Preview)" : ""}.</strong> Includes up to 400 items, Google Drive Cloud Storage, personal Gemini API key features, Outfit Stylist, and Fashion Trends. <strong>Trip Planner requires Tier 2.</strong>`;
+        `<strong>Account Tier: Tier 1 — Free${isDev ? " (Dev Preview)" : ""}.</strong> Includes up to 400 items, Google Drive Cloud Storage, Fashion Trends, <strong>$0 Free Browser Cutout</strong>, and personal BYOK API keys (Gemini, OpenAI, Claude). <strong>No Owner Developer API Key, Trip Planner, or Piece Suggester.</strong> ${ownerBadgeHtml}`;
     } else {
       tierBanner.innerHTML =
-        `<strong>Account Tier: Tier 2 — Plus${isDev ? " (Developer)" : ""}.</strong> Full access: all Tier 1 features plus <strong>Trip Planner &amp; Smart Packing</strong> and <strong>Wardrobe Piece Suggester</strong>.`;
+        `<strong>Account Tier: Tier 2 — Paid${isDev ? " (Admin · Full)" : ""}.</strong> Full access: all Free features plus <strong>Trip Planner &amp; Smart Packing</strong>, <strong>Wardrobe Piece Suggester</strong>, <strong>$0 Free Browser Cutout</strong>, and <strong>Owner Developer API Key</strong> access${serverKeysReady ? ` (connected: ${esc(serverProvidersLabel)})` : " (awaiting key in Cloudflare)"}. ${ownerBadgeHtml}`;
     }
   }
   $("#nav-trip-tier-badge")?.classList.toggle("hidden", hasTripPlanner);
@@ -1953,10 +2077,13 @@ function syncUserUI() {
       fashion_trends: hasFashionTrends,
       trip_planner: hasTripPlanner,
       piece_suggester: hasPieceSuggester,
+      owner_ai_key: ownerKeyAccess,
+      server_keys_ready: serverKeysReady,
     };
-    $("#dev-flags-list").innerHTML = Object.entries(effectiveFeatures)
-      .map(([k, v]) => `<span class="stat-pill">${esc(k)}: <strong>${typeof v === "boolean" ? (v ? "ON" : "OFF") : esc(String(v))}</strong></span>`)
-      .join("");
+    $("#dev-flags-list").innerHTML =
+      Object.entries(effectiveFeatures)
+        .map(([k, v]) => `<span class="stat-pill">${esc(k)}: <strong>${typeof v === "boolean" ? (v ? "ON" : "OFF") : esc(String(v))}</strong></span>`)
+        .join("") + ownerBadgeHtml;
     $$("#dev-tier-pills .pill").forEach((p) => {
       p.classList.toggle("active", Number(p.dataset.devTier) === devTier);
     });
@@ -2000,16 +2127,18 @@ function syncUserUI() {
     $("#wx-city").value = s.default_city;
   }
 
-  $("#ai-status-banner").innerHTML = hasGemini
-    ? `<strong>${esc(activeTxt.label)} AI Vision Ready:</strong> Your photos are scanned with your personal ${esc(activeTxt.label)} key${activeImg.key ? ` and clean blank-background studio photos use <strong>${esc(activeImg.label)}</strong>` : ""}. Saved only to your storage.`
+  $("#ai-status-banner").innerHTML = hasPersonalText
+    ? `<strong>${esc(activeTxt.label)} AI Vision Ready:</strong> Your photos are scanned with your personal ${esc(activeTxt.label)} key${hasEffectiveImg ? ` and AI studio photos use <strong>${esc(activeImg.key ? activeImg.label : "Owner Dev Key")}</strong>` : ""}. Saved only to your storage.${ownerKeyAccess ? ` ${ownerBadgeHtml}` : ""}`
+    : usingOwnerText
+    ? `<strong>Owner Dev Key Active:</strong> Your photos are scanned using the site owner's key (${esc(serverProvidersLabel)})${usingOwnerImg ? " — AI studio photos enabled too" : ""}. You can still add a personal key anytime in Settings. ${ownerBadgeHtml}`
     : isGuest
-    ? "<strong>Local Fallback Scan (Guest):</strong> Works right away on this device as a local fallback. Sign in with Google if you want to connect Gemini, OpenAI, or Claude keys."
-    : "<strong>Local Fallback Scan Active:</strong> No AI API key is set, so Tanuki is using its built-in local color &amp; garment scanner as a fallback.";
+    ? "<strong>Local Fallback Scan (Guest):</strong> Works right away on this device with $0 Free Browser Cutout. Sign in with Google to connect personal Gemini, OpenAI, or Claude keys."
+    : `<strong>Local Fallback Scan Active:</strong> No personal AI API key is set, so Tanuki uses its built-in scanner alongside <strong>$0 Free Browser Cutout</strong>. ${ownerBadgeHtml}`;
 
   const quotaDisclaimer = $("#ai-quota-disclaimer");
   if (quotaDisclaimer) {
-    quotaDisclaimer.classList.toggle("hidden", !hasGemini);
-    if (hasGemini) {
+    quotaDisclaimer.classList.toggle("hidden", !hasPersonalText);
+    if (hasPersonalText) {
       quotaDisclaimer.innerHTML =
         activeTxt.provider === "openai"
           ? "<strong>OpenAI API Specs &amp; Est. Cost:</strong> Vision scans cost ~$0.21–$0.40 per 400 photos (384px JPEG, mini models). Blank-background Studio Photos use GPT Image 1024px JPEG at <code>low</code> quality (~$0.01–$0.05/photo; ~$4–$20 per 400). Uses prepaid <code>platform.openai.com</code> credits — separate from ChatGPT Plus."
@@ -2414,6 +2543,10 @@ function syncEditModalPhotoUI(item) {
     imgEl.src = side === "back" ? item.back_image_data : item.image_data;
     imgEl.alt = `${item.name || "Garment"} (${side === "back" ? "Back" : "Front"})`;
   }
+  const cutoutBtn = $("#edit-cutout-photo-btn");
+  if (cutoutBtn) {
+    cutoutBtn.textContent = side === "back" ? "✂ Free Cutout Back ($0)" : "✂ Free Cutout Front ($0)";
+  }
   const rebuildBtn = $("#edit-rebuild-photo-toggle-btn");
   if (rebuildBtn) {
     rebuildBtn.textContent = side === "back" ? "✨ Rebuild Back Photo" : "✨ Rebuild Front Photo";
@@ -2687,12 +2820,18 @@ async function runStagedBatchScan() {
   const total = itemsToScan.length;
   const activeTxt = getActiveTextProvider();
   const activeImg = getActiveImageProvider();
-  const hadUserKey = Boolean(activeTxt.key);
-  const wantStudioPhotos = Boolean($("#scan-studio-photo-toggle")?.checked && activeImg.key);
+  const hadUserKey = hasEffectiveTextAi();
+  const textScanLabel = activeTxt.key ? activeTxt.label : isUsingOwnerKeyForText() ? "Owner Dev Key" : "";
+  const photoMode = getScanPhotoMode();
+  const wantAiStudio = photoMode === "ai-studio" && hasEffectiveImageAi();
+  const wantFreeCutout = photoMode === "free-cutout";
   let completed = 0;
+  let cutoutStatusText = "";
   const updateProgress = () => {
     const pct = Math.round((completed / total) * 100);
-    progText.textContent = `${hadUserKey ? `${activeTxt.label} scanning` : "Local scanning"}${wantStudioPhotos ? " + studio photos" : ""} ${completed} of ${total} ${total === 1 ? "piece" : "pieces"}...`;
+    const modeTag = wantAiStudio ? " + AI studio photos" : wantFreeCutout ? " + free cutouts" : "";
+    const statusSuffix = cutoutStatusText ? ` (${cutoutStatusText})` : "";
+    progText.textContent = `${hadUserKey ? `${textScanLabel} scanning` : "Local scanning"}${modeTag} ${completed} of ${total} ${total === 1 ? "piece" : "pieces"}...${statusSuffix}`;
     progPct.textContent = `${pct}%`;
     progFill.style.width = `${pct}%`;
   };
@@ -2706,6 +2845,9 @@ async function runStagedBatchScan() {
   let studioImageBlocked = false;
   let studioWarning = null;
   let studioGeneratedCount = 0;
+  let usedOwnerKeyForStudio = false;
+  let cutoutWarning = null;
+  let cutoutGeneratedCount = 0;
   const concurrency = Math.min(3, total);
 
   const worker = async () => {
@@ -2752,6 +2894,8 @@ async function runStagedBatchScan() {
             original_back_image_data: staged.back ? (staged.back.scanDataUrl || staged.back.dataUrl) : "",
             studio_generated_front: false,
             studio_generated_back: false,
+            photo_mode_front: "original",
+            photo_mode_back: "original",
             fingerprint: staged.front.fingerprint,
             qualityRejected: true,
             qualityReason:
@@ -2779,10 +2923,41 @@ async function runStagedBatchScan() {
           let backImgUrl = staged.back?.dataUrl || "";
           let studioFrontDone = false;
           let studioBackDone = false;
+          let photoModeFront = "original";
+          let photoModeBack = "original";
           const origFront = staged.front.scanDataUrl || staged.front.dataUrl;
           const origBack = staged.back ? (staged.back.scanDataUrl || staged.back.dataUrl) : "";
 
-          if (wantStudioPhotos && !studioImageBlocked) {
+          if (wantFreeCutout) {
+            const onCutoutStatus = (msg) => {
+              cutoutStatusText = String(msg || "").trim();
+              updateProgress();
+            };
+            try {
+              const frontCut = await runFreeCutoutOnDataUrl(origFront, onCutoutStatus);
+              if (frontCut?.imageUrl && !frontCut.isEmpty) {
+                frontImgUrl = frontCut.imageUrl;
+                photoModeFront = "free-cutout";
+                cutoutGeneratedCount += 1;
+              } else if (frontCut?.isEmpty && !cutoutWarning) {
+                cutoutWarning = "Detected an empty cutout — kept original photo.";
+              }
+              if (origBack) {
+                const backCut = await runFreeCutoutOnDataUrl(origBack, onCutoutStatus);
+                if (backCut?.imageUrl && !backCut.isEmpty) {
+                  backImgUrl = backCut.imageUrl;
+                  photoModeBack = "free-cutout";
+                  cutoutGeneratedCount += 1;
+                } else if (backCut?.isEmpty && !cutoutWarning) {
+                  cutoutWarning = "Detected an empty back cutout — kept original photo.";
+                }
+              }
+            } catch (cutErr) {
+              if (!cutoutWarning) cutoutWarning = cutErr?.message || "On-device cutout failed.";
+            } finally {
+              cutoutStatusText = "";
+            }
+          } else if (wantAiStudio && !studioImageBlocked) {
             const normColors = normalizeItemColors(analysis);
             const commonMeta = {
               itemName: analysis.name || "",
@@ -2801,7 +2976,9 @@ async function runStagedBatchScan() {
               if (frontStudio?.imageUrl) {
                 frontImgUrl = frontStudio.imageUrl;
                 studioFrontDone = true;
+                photoModeFront = "ai-studio";
                 studioGeneratedCount += 1;
+                if (frontStudio.used_owner_key || isUsingOwnerKeyForImage()) usedOwnerKeyForStudio = true;
               } else if (frontStudio?.warning) {
                 if (!studioWarning) studioWarning = frontStudio.warning;
                 if (frontStudio.paid_tier_required || frontStudio.unsupported_by_provider || /quota|credit|billing|429/i.test(frontStudio.warning)) {
@@ -2811,7 +2988,9 @@ async function runStagedBatchScan() {
               if (backStudio?.imageUrl) {
                 backImgUrl = backStudio.imageUrl;
                 studioBackDone = true;
+                photoModeBack = "ai-studio";
                 studioGeneratedCount += 1;
+                if (backStudio.used_owner_key || isUsingOwnerKeyForImage()) usedOwnerKeyForStudio = true;
               } else if (backStudio?.warning && !studioWarning) {
                 studioWarning = backStudio.warning;
               }
@@ -2828,6 +3007,8 @@ async function runStagedBatchScan() {
             original_back_image_data: origBack,
             studio_generated_front: studioFrontDone,
             studio_generated_back: studioBackDone,
+            photo_mode_front: photoModeFront,
+            photo_mode_back: photoModeBack,
             fingerprint: staged.front.fingerprint,
             ...analysis,
             usedQuotaFallback: fellBackFromAi,
@@ -2882,10 +3063,16 @@ async function runStagedBatchScan() {
         : "";
       notes.push(`<strong>AI Quota Reached Mid-Batch:</strong> ${keptPart} ${fallbackScannedCount} ${fallbackScannedCount === 1 ? "piece" : "pieces"} fell back to <strong>Local Smart Scan</strong> so nothing was lost.`);
     }
+    if (cutoutWarning) {
+      notes.push(`<strong>Free Cutout Notice:</strong> Kept original photo(s) — ${esc(cutoutWarning)}`);
+    }
+    if (cutoutGeneratedCount > 0) {
+      notes.push(`<strong>✓ Created ${cutoutGeneratedCount} free blank-BG ${cutoutGeneratedCount === 1 ? "cutout" : "cutouts"} ($0 on-device)</strong>. Use <strong>Cutout</strong>, <strong>Rebuild</strong>, or <strong>Revert</strong> on any card to adjust.`);
+    }
     if (studioWarning) {
       notes.push(`<strong>Studio Photo Notice:</strong> Kept original photo(s) — ${esc(studioWarning)}`);
     } else if (studioGeneratedCount > 0) {
-      notes.push(`<strong>✓ Generated ${studioGeneratedCount} clean studio ${studioGeneratedCount === 1 ? "photo" : "photos"}</strong> on a blank background. Use <strong>Rebuild</strong> on any card to adjust with extra context or revert.`);
+      notes.push(`<strong>✓ Generated ${studioGeneratedCount} clean studio ${studioGeneratedCount === 1 ? "photo" : "photos"}</strong>${usedOwnerKeyForStudio ? " (via Owner Dev Key)" : ""} on a blank background. Use <strong>Rebuild</strong> on any card to adjust with extra context or revert.`);
     }
     if (notes.length) {
       quotaBanner.innerHTML = `<span>${notes.join("<br />")}</span>`;
@@ -2968,11 +3155,20 @@ function renderScanQueue() {
             }
           </div>
           ${
-            q.studio_generated_front || q.studio_generated_back
-              ? `<div style="margin-top:6px;"><span class="studio-badge">✓ Studio Clean</span></div>`
+            q.studio_generated_front || q.studio_generated_back || q.photo_mode_front === "free-cutout" || q.photo_mode_back === "free-cutout"
+              ? `<div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;">
+                  ${q.photo_mode_front === "free-cutout" || q.photo_mode_back === "free-cutout" ? `<span class="cutout-badge">✂ Free Cutout ($0)</span>` : ""}
+                  ${q.studio_generated_front || q.studio_generated_back ? `<span class="studio-badge">✓ Studio Clean</span>` : ""}
+                </div>`
               : ""
           }
           <div class="queue-photo-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-q-cutout="${idx}:front" title="Create a $0 blank-background cutout in your browser">✂ Cutout Front</button>
+            ${
+              q.back_image_data
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-q-cutout="${idx}:back" title="Create a $0 blank-background cutout in your browser">✂ Cutout Back</button>`
+                : ""
+            }
             <button type="button" class="btn btn-secondary btn-sm" data-q-rebuild-toggle="${idx}:front" title="Regenerate front photo on a clean blank studio background">✨ Rebuild Front</button>
             ${
               q.back_image_data
@@ -3330,6 +3526,8 @@ async function saveQueueItem(idx) {
     original_back_image_data: edited.original_back_image_data || "",
     studio_generated_front: Boolean(edited.studio_generated_front),
     studio_generated_back: Boolean(edited.studio_generated_back),
+    photo_mode_front: edited.photo_mode_front || (edited.studio_generated_front ? "ai-studio" : "original"),
+    photo_mode_back: edited.photo_mode_back || (edited.studio_generated_back ? "ai-studio" : "original"),
     ai_source: edited.ai_source || "local-smart-scan",
     ai_confidence: edited.ai_confidence || 0.8,
     manually_edited: true,
@@ -4084,7 +4282,7 @@ function renderExploreCardHtml(ex, { isSavedSection = false } = {}) {
           ${
             isSavedSection
               ? `<button type="button" class="btn btn-danger btn-sm" data-remove-saved-trend="${esc(ex.id)}">Remove</button>`
-              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${getActiveImageProvider().key ? `title="Generates try-on using ${esc(getActiveImageProvider().label)} (Paid Gemini or OpenAI API credits required)"` : 'disabled title="Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to enable Virtual Try-On"'}>Try On (My Photo)</button>`}
+              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${hasEffectiveImageAi() ? `title="Generates try-on using ${esc(getActiveImageProvider().label || "Site Owner Dev Key")}"` : 'disabled title="Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to enable Virtual Try-On"'}>Try On (My Photo)</button>`}
                  <button type="button" class="btn btn-secondary btn-sm" data-toggle-save-trend="${esc(ex.id)}">${saved ? "Saved ✓" : "Save Trend"}</button>`
           }
         </div>
@@ -5537,6 +5735,60 @@ function bindEvents() {
     toast("Removed back photo.");
   });
 
+  $("#edit-cutout-photo-btn")?.addEventListener("click", async () => {
+    const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
+    if (!item) return;
+    const side = state.editPhotoSide === "back" && item.back_image_data ? "back" : "front";
+    const origKeep =
+      side === "back"
+        ? item.original_back_image_data || item.back_image_data
+        : item.original_image_data || item.image_data;
+    if (!origKeep) return;
+    const btn = $("#edit-cutout-photo-btn");
+    const idleLabel = side === "back" ? "✂ Free Cutout Back ($0)" : "✂ Free Cutout Front ($0)";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Loading cutout...";
+    }
+    try {
+      const res = await runFreeCutoutOnDataUrl(origKeep, (statusMsg) => {
+        if (btn && statusMsg) btn.textContent = statusMsg;
+      });
+      if (!res?.imageUrl || res.isEmpty) {
+        toast("Free cutout looked empty — kept original photo.", true);
+        return;
+      }
+      const updated = {
+        ...item,
+        ...(side === "back"
+          ? {
+              back_image_data: res.imageUrl,
+              original_back_image_data: origKeep,
+              studio_generated_back: false,
+              photo_mode_back: "free-cutout",
+            }
+          : {
+              image_data: res.imageUrl,
+              original_image_data: origKeep,
+              studio_generated_front: false,
+              photo_mode_front: "free-cutout",
+            }),
+        updated_at: new Date().toISOString(),
+      };
+      await persistItem(updated);
+      syncEditModalPhotoUI(updated);
+      renderWardrobe();
+      toast(`Created free ${side} blank-BG cutout ($0 on-device)!`);
+    } catch (err) {
+      toast(err?.message || "On-device cutout failed — kept original photo.", true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = idleLabel;
+      }
+    }
+  });
+
   $("#edit-rebuild-photo-toggle-btn")?.addEventListener("click", () => {
     const box = $("#edit-rebuild-photo-box");
     if (!box) return;
@@ -5558,8 +5810,8 @@ function bindEvents() {
     const updated = {
       ...item,
       ...(side === "back"
-        ? { back_image_data: orig, studio_generated_back: false }
-        : { image_data: orig, studio_generated_front: false }),
+        ? { back_image_data: orig, studio_generated_back: false, photo_mode_back: "original" }
+        : { image_data: orig, studio_generated_front: false, photo_mode_front: "original" }),
       updated_at: new Date().toISOString(),
     };
     await persistItem(updated);
@@ -5571,8 +5823,8 @@ function bindEvents() {
   $("#edit-rebuild-run-btn")?.addEventListener("click", async () => {
     const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
     if (!item) return;
-    if (!getActiveImageProvider().key) {
-      toast("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to rebuild studio photos.", true);
+    if (!hasEffectiveImageAi()) {
+      toast("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings (or use Free Cutout) to rebuild studio photos.", true);
       return;
     }
     const side = state.editPhotoSide === "back" && item.back_image_data ? "back" : "front";
@@ -5606,8 +5858,8 @@ function bindEvents() {
       const updated = {
         ...item,
         ...(side === "back"
-          ? { back_image_data: res.imageUrl, original_back_image_data: origKeep, studio_generated_back: true }
-          : { image_data: res.imageUrl, original_image_data: origKeep, studio_generated_front: true }),
+          ? { back_image_data: res.imageUrl, original_back_image_data: origKeep, studio_generated_back: true, photo_mode_back: "ai-studio" }
+          : { image_data: res.imageUrl, original_image_data: origKeep, studio_generated_front: true, photo_mode_front: "ai-studio" }),
         updated_at: new Date().toISOString(),
       };
       await persistItem(updated);
@@ -5615,7 +5867,7 @@ function bindEvents() {
       renderWardrobe();
       $("#edit-rebuild-photo-box")?.classList.add("hidden");
       if ($("#edit-rebuild-context")) $("#edit-rebuild-context").value = "";
-      toast(`Rebuilt ${side} studio photo with ${res.provider === "openai" ? "OpenAI" : "Gemini"}!`);
+      toast(`Rebuilt ${side} studio photo with ${res.used_owner_key ? "Owner Dev Key" : res.provider === "openai" ? "OpenAI" : "Gemini"}!`);
     } catch (err) {
       toast(err.message || "Could not generate studio photo.", true);
     } finally {
@@ -5813,6 +6065,50 @@ function bindEvents() {
       }
       return;
     }
+    const cutoutBtn = e.target.closest("[data-q-cutout]");
+    if (cutoutBtn) {
+      const [idxStr, side] = cutoutBtn.dataset.qCutout.split(":");
+      const idx = Number(idxStr);
+      const q = state.scanQueue[idx];
+      if (!q) return;
+      syncQueueDomFieldsToState(idx);
+      const sourceUrl =
+        side === "back"
+          ? q.original_back_image_data || q.back_image_data
+          : q.original_image_data || q.image_data;
+      if (!sourceUrl) return;
+      const idleText = side === "back" ? "✂ Cutout Back" : "✂ Cutout Front";
+      cutoutBtn.disabled = true;
+      cutoutBtn.textContent = "Loading...";
+      try {
+        const res = await runFreeCutoutOnDataUrl(sourceUrl, (statusMsg) => {
+          if (statusMsg) cutoutBtn.textContent = statusMsg;
+        });
+        if (!res?.imageUrl || res.isEmpty) {
+          toast("Free cutout looked empty — kept original photo.", true);
+          return;
+        }
+        if (side === "back") {
+          if (!q.original_back_image_data) q.original_back_image_data = q.back_image_data;
+          q.back_image_data = res.imageUrl;
+          q.studio_generated_back = false;
+          q.photo_mode_back = "free-cutout";
+        } else {
+          if (!q.original_image_data) q.original_image_data = q.image_data;
+          q.image_data = res.imageUrl;
+          q.studio_generated_front = false;
+          q.photo_mode_front = "free-cutout";
+        }
+        renderScanQueue();
+        toast(`Created free ${side} blank-BG cutout ($0 on-device)!`);
+      } catch (err) {
+        toast(err?.message || "On-device cutout failed — kept original photo.", true);
+      } finally {
+        cutoutBtn.disabled = false;
+        cutoutBtn.textContent = idleText;
+      }
+      return;
+    }
     const revertPhotoBtn = e.target.closest("[data-q-revert-photo]");
     if (revertPhotoBtn) {
       const [idxStr, side] = revertPhotoBtn.dataset.qRevertPhoto.split(":");
@@ -5823,9 +6119,11 @@ function bindEvents() {
         if (side === "back" && q.original_back_image_data) {
           q.back_image_data = q.original_back_image_data;
           q.studio_generated_back = false;
+          q.photo_mode_back = "original";
         } else if (q.original_image_data) {
           q.image_data = q.original_image_data;
           q.studio_generated_front = false;
+          q.photo_mode_front = "original";
         }
         renderScanQueue();
         toast(`Reverted ${side} photo to original.`);
@@ -5838,8 +6136,8 @@ function bindEvents() {
       const idx = Number(idxStr);
       const q = state.scanQueue[idx];
       if (!q) return;
-      if (!getActiveImageProvider().key) {
-        toast("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to rebuild studio photos.", true);
+      if (!hasEffectiveImageAi()) {
+        toast("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings (or use Free Cutout) to rebuild studio photos.", true);
         return;
       }
       syncQueueDomFieldsToState(idx);
@@ -5869,14 +6167,16 @@ function bindEvents() {
           if (!q.original_back_image_data) q.original_back_image_data = q.back_image_data;
           q.back_image_data = res.imageUrl;
           q.studio_generated_back = true;
+          q.photo_mode_back = "ai-studio";
         } else {
           if (!q.original_image_data) q.original_image_data = q.image_data;
           q.image_data = res.imageUrl;
           q.studio_generated_front = true;
+          q.photo_mode_front = "ai-studio";
         }
         q.rebuildSide = "";
         renderScanQueue();
-        toast(`Rebuilt ${side} studio photo!`);
+        toast(`Rebuilt ${side} studio photo${res.used_owner_key ? " (Owner Dev Key)" : ""}!`);
       } catch (err) {
         toast(err.message || "Could not generate studio photo.", true);
       } finally {
@@ -6765,18 +7065,18 @@ function bindEvents() {
 
   $("#dev-tier-pills")?.addEventListener("click", (e) => {
     const pill = e.target.closest(".pill[data-dev-tier]");
-    if (!pill || !state.access?.is_developer) return;
+    if (!pill || !isAdminOrDeveloper()) return;
     const chosen = ["0", "1", "2"].includes(pill.dataset.devTier) ? pill.dataset.devTier : "2";
     localStorage.setItem("atelier_dev_tier_override", chosen);
     syncUserUI();
-      toast(
-        chosen === "0"
-          ? "Developer preview switched to Tier 0 (Guest · Fashion Trends, Trip Planner & Piece Suggester locked)."
-          : chosen === "1"
-          ? "Developer preview switched to Tier 1 (Fashion Trends unlocked; Trip Planner & Piece Suggester locked)."
-          : "Developer preview switched to Tier 2 (All features unlocked)."
-      );
-    });
+    toast(
+      chosen === "0"
+        ? "Developer preview switched to Tier 0 (Guest)."
+        : chosen === "1"
+        ? "Developer preview switched to Tier 1 (Free · Owner Dev Key locked)."
+        : "Developer preview switched to Tier 2 (Paid · Owner Dev Key + all features unlocked)."
+    );
+  });
 
   function renderSavedPieceIdeas() {
     const listEl = $("#saved-ideas-list");
@@ -7150,12 +7450,13 @@ function bindEvents() {
 
   $("#explore-generate-btn")?.addEventListener("click", async () => {
     const activeTxt = getActiveTextProvider();
-    if (!activeTxt.key) {
+    if (!hasEffectiveTextAi()) {
       toast("Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings to generate AI Fashion Trends looks.", true);
       switchView("account");
       openAiKeyModal("gemini");
       return;
     }
+    const activeTxtLabel = activeTxt.key ? activeTxt.label : "Owner Dev Key";
     const btn = $("#explore-generate-btn");
     btn.disabled = true;
     btn.textContent = "Generating...";
@@ -7179,7 +7480,7 @@ function bindEvents() {
         renderExploreGrid();
         if (data.look.image_warning) {
           showExploreAiNotice({
-            title: `Look concept generated with ${activeTxt.label}`,
+            title: `Look concept generated with ${activeTxtLabel}`,
             detail: `Showing stock preview image for "${data.look.title}": ${data.look.image_warning}`,
             kind: "warn",
           });
@@ -7189,7 +7490,7 @@ function bindEvents() {
           toast(
             data.look.imageGeneratedByUserKey
               ? `Generated "${data.look.title}" using your ${data.look.imageProvider === "openai" ? "OpenAI" : "Gemini"} API key!`
-              : `Generated "${data.look.title}" concept using your ${activeTxt.label} API key!`
+              : `Generated "${data.look.title}" concept using ${activeTxtLabel}!`
           );
         }
       }
@@ -7215,8 +7516,7 @@ function bindEvents() {
         toast("Upload a photo of a person first using '+ My Model Photo' above.", true);
         return;
       }
-      const activeImg = getActiveImageProvider();
-      if (!activeImg.key) {
+      if (!hasEffectiveImageAi()) {
         toast("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate Virtual Try-On images.", true);
         switchView("account");
         openAiKeyModal("openai");
@@ -7504,8 +7804,9 @@ function bindEvents() {
     syncUserUI();
     toast("Updated active image generation AI provider.");
   });
-  $("#scan-studio-photo-toggle")?.addEventListener("change", async (e) => {
-    state.settings.auto_studio_photos = e.target.checked;
+  $("#scan-photo-mode")?.addEventListener("change", async (e) => {
+    const val = ["free-cutout", "ai-studio", "original"].includes(e.target.value) ? e.target.value : "free-cutout";
+    state.settings.scan_photo_mode = val;
     syncStudioPhotoOptionUI();
     await persistSettingsOnly();
   });

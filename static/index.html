@@ -478,11 +478,15 @@
             </div>
           </div>
           <div id="studio-photo-option-bar" class="studio-photo-option-bar">
-            <label class="studio-photo-toggle-label">
-              <input type="checkbox" id="scan-studio-photo-toggle" checked />
-              <span><strong>Generate clean studio product photos</strong> (blank background for Front &amp; Back)</span>
+            <label class="studio-photo-mode-wrap" for="scan-photo-mode">
+              <strong>Photo Processing:</strong>
+              <select id="scan-photo-mode" class="studio-photo-mode-select">
+                <option value="free-cutout" selected>Free Blank-BG Cutout ($0 · On-Device)</option>
+                <option value="ai-studio">AI Studio Product Photo (Paid / Owner Key)</option>
+                <option value="original">Keep Original Photo ($0)</option>
+              </select>
             </label>
-            <span id="scan-studio-photo-hint" class="muted" style="font-size:0.8rem;">Requires a Paid Gemini or ChatGPT (OpenAI) API key in Settings.</span>
+            <span id="scan-studio-photo-hint" class="muted" style="font-size:0.8rem;"></span>
           </div>
           <div id="staged-grid" class="staged-grid"></div>
         </div>
@@ -1174,6 +1178,7 @@
                     </table>
                   </div>
                   <ul class="ai-specs-footnotes">
+                    <li><strong>Free On-Device Cutout ($0):</strong> Runs privately in your browser using quantized <code>briaai/RMBG-1.4</code> (one-time ~44 MB model download cached locally in your browser). Requires no API key, works for Guest, Free, and Claude users, and outputs <code>600×750</code> <code>#F7F7F5</code> blank-background cutouts.</li>
                     <li><strong>Image sizing specs:</strong> Scans resize to <code>384px</code> JPEG (~755–910 tokens/photo) to cut token cost. Studio Photo references send <code>768px</code> JPEG and save outputs compressed to <code>720px</code> JPEG (~35–55 KB) in your browser or Google Drive.</li>
                     <li><strong>Billing rules:</strong> Front + Back paired items use <strong>2</strong> studio photo generations; each <strong>Rebuild</strong> uses <strong>1</strong> new generation. Once saved, browsing, filtering, and local outfit matching cost <strong>$0</strong>.</li>
                     <li><strong>Safety tip:</strong> Tanuki never stores keys on a server and never charges you directly — set a monthly spend cap or budget alert (e.g., $5–$20) in your provider's billing console. All estimates are approximate and may change with provider pricing.</li>
@@ -1227,10 +1232,10 @@
                 <span>Developer Tier Preview</span>
                 <div class="quick-pills" id="dev-tier-pills" role="group" aria-label="Developer tier preview">
                   <button type="button" class="pill" data-dev-tier="0">Tier 0 (Guest)</button>
-                  <button type="button" class="pill" data-dev-tier="1">Tier 1 (Standard)</button>
-                  <button type="button" class="pill active" data-dev-tier="2">Tier 2 (Plus · Full)</button>
+                  <button type="button" class="pill" data-dev-tier="1">Tier 1 (Free)</button>
+                  <button type="button" class="pill active" data-dev-tier="2">Tier 2 (Paid · Dev Key)</button>
                 </div>
-                <small class="field-hint">Switch between Tier 0 (Guest), Tier 1, and Tier 2 to preview locked/unlocked views and API gating.</small>
+                <small class="field-hint">Switch between Tier 1 (Free) and Tier 2 (Paid · Dev Key) to toggle locked views and live Owner Developer API key access (Tier 0 previews Guest Mode).</small>
               </div>
             </div>
           </div>
@@ -1301,6 +1306,7 @@
             <button type="button" id="edit-back-photo-btn" class="btn btn-secondary btn-sm btn-full">+ Add Back Photo</button>
             <button type="button" id="edit-remove-back-btn" class="btn btn-secondary btn-sm btn-full hidden">Remove Back Photo</button>
             <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Local Fallback)</button>
+            <button type="button" id="edit-cutout-photo-btn" class="btn btn-secondary btn-sm btn-full">✂ Free Cutout Front ($0)</button>
             <button type="button" id="edit-rebuild-photo-toggle-btn" class="btn btn-secondary btn-sm btn-full">✨ Rebuild Front Photo</button>
             <div id="edit-rebuild-photo-box" class="rebuild-photo-box hidden">
               <label class="field">

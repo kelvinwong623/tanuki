@@ -13,6 +13,7 @@ import os
 import re
 import urllib.error
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -61,6 +62,135 @@ from app.weather import fetch_weather_for_city, fetch_weather_for_coords, search
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 MAX_BODY_BYTES = 20 * 1024 * 1024  # 20 MB in-memory payload for wardrobe recommendations/scans
+
+
+def _extract_bearer_token(headers: Any) -> tuple[bool, str]:
+    """Return (has_bearer_header, token) from an Authorization header."""
+    auth_header = str(headers.get("Authorization") or "").strip() if headers else ""
+    if not auth_header:
+        return False, ""
+    if auth_header.lower().startswith("bearer "):
+        return True, auth_header[7:].strip()
+    return False, ""
+
+
+def _verify_google_bearer_email(token: str, expected_email: str) -> bool:
+    """Verify a Google OAuth Bearer token matches `expected_email`.
+
+    Checks Drive `about` first (works with `drive.file` scope), and falls back to
+    Google `tokeninfo` only when Drive `about` returns no email.
+    """
+    expected = (expected_email or "").strip().lower()
+    if not token or not expected:
+        return False
+
+    try:
+        about_req = urllib.request.Request(
+            "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",
+            headers={"Authorization": f"Bearer {token}"},
+            method="GET",
+        )
+        with urllib.request.urlopen(about_req, timeout=5) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                drive_email = str((data.get("user") or {}).get("emailAddress") or "").strip().lower()
+                if drive_email:
+                    return drive_email == expected
+    except Exception:
+        pass
+
+    try:
+        encoded = urllib.parse.quote(token, safe="")
+        info_req = urllib.request.Request(
+            f"https://oauth2.googleapis.com/tokeninfo?access_token={encoded}",
+            method="GET",
+        )
+        with urllib.request.urlopen(info_req, timeout=5) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8"))
+                info_email = str(data.get("email") or "").strip().lower()
+                if info_email:
+                    return info_email == expected
+    except Exception:
+        pass
+
+    return False
+
+
+def _redact_secrets(value: Any, secrets: list[str]) -> Any:
+    """Recursively replace any raw secret string inside JSON-compatible values."""
+    active = [s for s in secrets if s and len(s) >= 6]
+    if not active:
+        return value
+    if isinstance(value, str):
+        out = value
+        for s in active:
+            if s in out:
+                out = out.replace(s, "[REDACTED]")
+        return out
+    if isinstance(value, list):
+        return [_redact_secrets(item, active) for item in value]
+    if isinstance(value, dict):
+        return {k: _redact_secrets(v, active) for k, v in value.items()}
+    return value
+
+
+def _get_server_ai_keys() -> Dict[str, str]:
+    """Return configured server-side AI keys from environment."""
+    return {
+        "gemini": os.environ.get("GEMINI_API_KEY", "").strip(),
+        "openai": os.environ.get("OPENAI_API_KEY", "").strip(),
+        "claude": os.environ.get("CLAUDE_API_KEY", "").strip(),
+    }
+
+
+def _resolve_effective_ai_keys(
+    body: Dict[str, Any],
+    access: Dict[str, Any],
+    headers: Any = None,
+) -> Dict[str, Any]:
+    """Resolve personal BYOK keys and gated owner server keys for a request."""
+    user_gemini = str(body.get("gemini_api_key") or "").strip()
+    user_openai = str(body.get("openai_api_key") or "").strip()
+    user_claude = str(body.get("claude_api_key") or "").strip()
+
+    server_keys = _get_server_ai_keys()
+    owner_key_allowed = bool(access.get("features", {}).get("owner_ai_key"))
+    needs_fallback = (
+        (not user_gemini and bool(server_keys["gemini"]))
+        or (not user_openai and bool(server_keys["openai"]))
+        or (not user_claude and bool(server_keys["claude"]))
+    )
+
+    if owner_key_allowed and needs_fallback:
+        has_bearer, token = _extract_bearer_token(headers)
+        if has_bearer:
+            owner_key_allowed = _verify_google_bearer_email(token, str(access.get("email") or ""))
+        elif os.environ.get("REQUIRE_OAUTH_FOR_OWNER_KEY", "").strip().lower() == "true":
+            owner_key_allowed = False
+
+    gemini_key = user_gemini
+    openai_key = user_openai
+    claude_key = user_claude
+    using_owner_key = False
+
+    if owner_key_allowed:
+        if not gemini_key and server_keys["gemini"]:
+            gemini_key = server_keys["gemini"]
+            using_owner_key = True
+        if not openai_key and server_keys["openai"]:
+            openai_key = server_keys["openai"]
+            using_owner_key = True
+        if not claude_key and server_keys["claude"]:
+            claude_key = server_keys["claude"]
+            using_owner_key = True
+
+    return {
+        "gemini_api_key": gemini_key,
+        "openai_api_key": openai_key,
+        "claude_api_key": claude_key,
+        "using_owner_key": using_owner_key,
+    }
 
 
 class AtelierStatelessHandler(BaseHTTPRequestHandler):
@@ -118,22 +248,28 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
 
         try:
             if path == "/api/health":
+                server_keys = _get_server_ai_keys()
                 self._send_json(
                     200,
                     {
                         "status": "ok",
                         "storage_mode": "zero-server-storage",
-                        "has_server_gemini_key": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+                        "has_server_gemini_key": bool(server_keys["gemini"]),
+                        "has_server_openai_key": bool(server_keys["openai"]),
+                        "has_server_claude_key": bool(server_keys["claude"]),
                     },
                 )
                 return
 
             if path == "/api/config":
+                server_keys = _get_server_ai_keys()
                 self._send_json(
                     200,
                     {
                         "google_client_id": os.environ.get("GOOGLE_CLIENT_ID", "").strip(),
-                        "has_server_gemini_key": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+                        "has_server_gemini_key": bool(server_keys["gemini"]),
+                        "has_server_openai_key": bool(server_keys["openai"]),
+                        "has_server_claude_key": bool(server_keys["claude"]),
                         "storage_policy": "zero-server-storage",
                         "default_subcategories": DEFAULT_SUBCATEGORIES,
                         "fashion_colors": [
@@ -307,17 +443,73 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
 
             if path == "/api/ai/check-features":
                 provider = str(body.get("provider") or "gemini").strip().lower()
-                api_key = str(
+                personal_key = str(
                     body.get("api_key")
-                    or body.get(f"{provider}_api_key")
-                    or body.get("gemini_api_key")
+                    or (body.get(f"{provider}_api_key") if provider in ("gemini", "openai", "claude") else "")
+                    or (body.get("gemini_api_key") if provider == "gemini" else "")
                     or ""
+                ).strip()
+                effective_provider = provider
+                if not personal_key and provider == "auto":
+                    for cand in ("gemini", "openai", "claude"):
+                        cand_key = str(body.get(f"{cand}_api_key") or "").strip()
+                        if cand_key:
+                            personal_key = cand_key
+                            effective_provider = cand
+                            break
+
+                if personal_key:
+                    if effective_provider == "auto":
+                        effective_provider = "gemini"
+                    result = check_ai_features(provider=effective_provider, api_key=personal_key)
+                    result["using_owner_key"] = False
+                    self._send_json(200 if result.get("valid") else 400, result)
+                    return
+
+                wants_owner_key = bool(body.get("use_owner_key")) or bool(
+                    access.get("features", {}).get("owner_ai_key")
                 )
-                result = check_ai_features(provider=provider, api_key=api_key)
-                self._send_json(200 if result.get("valid") else 400, result)
+                if wants_owner_key:
+                    eff_keys = _resolve_effective_ai_keys({}, access, self.headers)
+                    resolved_key = ""
+                    resolved_provider = provider
+                    if provider == "auto":
+                        for cand in ("gemini", "openai", "claude"):
+                            cand_key = eff_keys.get(f"{cand}_api_key", "")
+                            if cand_key:
+                                resolved_key = cand_key
+                                resolved_provider = cand
+                                break
+                    elif provider in ("gemini", "openai", "claude"):
+                        resolved_key = eff_keys.get(f"{provider}_api_key", "")
+                    if resolved_key:
+                        result = check_ai_features(provider=resolved_provider, api_key=resolved_key)
+                        result["using_owner_key"] = True
+                        result = _redact_secrets(
+                            result,
+                            [
+                                resolved_key,
+                                *list(_get_server_ai_keys().values()),
+                            ],
+                        )
+                        self._send_json(200 if result.get("valid") else 400, result)
+                        return
+
+                self._send_json(
+                    400,
+                    {
+                        "valid": False,
+                        "provider": provider,
+                        "using_owner_key": False,
+                        "text_vision": {"ok": False, "model": None, "error": "No API key available."},
+                        "image_gen": {"ok": False, "model": None, "paid_tier_required": False, "unsupported_by_provider": provider == "claude", "error": "No API key available."},
+                        "error": "No API key available. Enter a personal API key or sign in with a Paid/Admin account.",
+                    },
+                )
                 return
 
             if path == "/api/studio-photo":
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                 result = generate_studio_garment_photo(
                     image_data=str(body.get("image_data", "")),
                     side=str(body.get("side", "front")),
@@ -328,10 +520,12 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     extra_context=str(body.get("extra_context", "")),
                     ai_provider=str(body.get("ai_provider", "")),
                     image_provider=str(body.get("image_provider", "")),
-                    gemini_api_key=str(body.get("gemini_api_key", "")),
-                    openai_api_key=str(body.get("openai_api_key", "")),
-                    claude_api_key=str(body.get("claude_api_key", "")),
+                    gemini_api_key=eff_keys["gemini_api_key"],
+                    openai_api_key=eff_keys["openai_api_key"],
+                    claude_api_key=eff_keys["claude_api_key"],
                 )
+                if eff_keys["using_owner_key"]:
+                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
                 self._send_json(200, result)
                 return
 
@@ -340,6 +534,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 if not isinstance(wardrobe, list):
                     self._send_json(400, {"error": "Wardrobe must be a list of items."})
                     return
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                 result = suggest_wardrobe_additions(
                     wardrobe=wardrobe,
                     goal=str(body.get("goal", "expand_style")),
@@ -348,11 +543,13 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     deal_pref=str(body.get("deal_pref", "any")),
                     max_budget=str(body.get("max_budget", "")),
                     style_note=str(body.get("style_note", "")),
-                    gemini_api_key=str(body.get("gemini_api_key", "")),
+                    gemini_api_key=eff_keys["gemini_api_key"],
                     ai_provider=str(body.get("ai_provider", "")),
-                    openai_api_key=str(body.get("openai_api_key", "")),
-                    claude_api_key=str(body.get("claude_api_key", "")),
+                    openai_api_key=eff_keys["openai_api_key"],
+                    claude_api_key=eff_keys["claude_api_key"],
                 )
+                if eff_keys["using_owner_key"]:
+                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
                 self._send_json(200, result)
                 return
 
@@ -363,6 +560,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     return
                 occasions = body.get("occasions")
                 occ_list = occasions if isinstance(occasions, list) else [str(occasions or "")]
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                 result = plan_trip_packing(
                     wardrobe=wardrobe,
                     destination=str(body.get("destination", "")),
@@ -372,11 +570,13 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     condition=str(body.get("condition", "mild")),
                     strategy=str(body.get("strategy", "minimalist")),
                     trend=str(body.get("trend", "balanced")),
-                    gemini_api_key=str(body.get("gemini_api_key", "")),
+                    gemini_api_key=eff_keys["gemini_api_key"],
                     ai_provider=str(body.get("ai_provider", "")),
-                    openai_api_key=str(body.get("openai_api_key", "")),
-                    claude_api_key=str(body.get("claude_api_key", "")),
+                    openai_api_key=eff_keys["openai_api_key"],
+                    claude_api_key=eff_keys["claude_api_key"],
                 )
+                if eff_keys["using_owner_key"]:
+                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
                 self._send_json(200, result)
                 return
 
@@ -396,6 +596,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 raw_hexes = body.get("extracted_hexes")
                 hex_list = [str(x) for x in raw_hexes] if isinstance(raw_hexes, list) else None
                 existing_subcats = body.get("existing_subcategories")
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                 result = analyze_garment(
                     image_b64=image_b64,
                     mime_type=mime,
@@ -409,11 +610,13 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     secondary_hex=str(body.get("secondary_hex", "")),
                     extracted_hexes=hex_list,
                     existing_subcategories=existing_subcats if isinstance(existing_subcats, dict) else None,
-                    gemini_api_key=str(body.get("gemini_api_key", "")),
+                    gemini_api_key=eff_keys["gemini_api_key"],
                     ai_provider=str(body.get("ai_provider", "")),
-                    openai_api_key=str(body.get("openai_api_key", "")),
-                    claude_api_key=str(body.get("claude_api_key", "")),
+                    openai_api_key=eff_keys["openai_api_key"],
+                    claude_api_key=eff_keys["claude_api_key"],
                 )
+                if eff_keys["using_owner_key"]:
+                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
                 self._send_json(200, {"analysis": result})
                 return
 
@@ -423,6 +626,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     self._send_json(400, {"error": "Wardrobe must be a list of items."})
                     return
                 # Strip base64 image payloads if client accidentally included them; keep light metadata
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                 result = recommend_outfits(
                     wardrobe=wardrobe,
                     occasion=str(body.get("occasion", "")),
@@ -431,31 +635,37 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     trend=str(body.get("trend", "balanced")),
                     anchor_item_id=body.get("anchor_item_id") or None,
                     limit=int(body.get("limit", 3)),
-                    gemini_api_key=str(body.get("gemini_api_key", "")),
+                    gemini_api_key=eff_keys["gemini_api_key"],
                     time_of_day=str(body.get("time_of_day", "all_day")),
                     ai_provider=str(body.get("ai_provider", "")),
-                    openai_api_key=str(body.get("openai_api_key", "")),
-                    claude_api_key=str(body.get("claude_api_key", "")),
+                    openai_api_key=eff_keys["openai_api_key"],
+                    claude_api_key=eff_keys["claude_api_key"],
                 )
+                if eff_keys["using_owner_key"]:
+                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
                 self._send_json(200, result)
                 return
 
             if path == "/api/explore-generate":
                 try:
+                    eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                     look = generate_explore_look(
                         gender=str(body.get("gender", "female")),
                         category=str(body.get("category", "all")),
                         style_prompt=str(body.get("style_prompt", "")),
                         model_photo_data=str(body.get("model_photo_data", "")),
-                        gemini_api_key=str(body.get("gemini_api_key", "")),
+                        gemini_api_key=eff_keys["gemini_api_key"],
                         ai_provider=str(body.get("ai_provider", "")),
                         image_provider=str(body.get("image_provider", "")),
-                        openai_api_key=str(body.get("openai_api_key", "")),
-                        claude_api_key=str(body.get("claude_api_key", "")),
+                        openai_api_key=eff_keys["openai_api_key"],
+                        claude_api_key=eff_keys["claude_api_key"],
                     )
+                    if eff_keys["using_owner_key"]:
+                        look = _redact_secrets(look, list(_get_server_ai_keys().values()))
                     self._send_json(200, {"look": look})
                 except ValueError as exc:
-                    self._send_json(400, {"error": str(exc)})
+                    msg = _redact_secrets(str(exc), list(_get_server_ai_keys().values()))
+                    self._send_json(400, {"error": msg})
                 return
 
             if path == "/api/explore-weekly":
@@ -485,14 +695,17 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/validate-person-photo":
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                 res = validate_person_photo(
                     image_data=str(body.get("image_data", "")),
-                    gemini_api_key=str(body.get("gemini_api_key", "")),
+                    gemini_api_key=eff_keys["gemini_api_key"],
                     stats=body.get("stats") if isinstance(body.get("stats"), dict) else None,
                     ai_provider=str(body.get("ai_provider", "")),
-                    openai_api_key=str(body.get("openai_api_key", "")),
-                    claude_api_key=str(body.get("claude_api_key", "")),
+                    openai_api_key=eff_keys["openai_api_key"],
+                    claude_api_key=eff_keys["claude_api_key"],
                 )
+                if eff_keys["using_owner_key"]:
+                    res = _redact_secrets(res, list(_get_server_ai_keys().values()))
                 if not res.get("valid"):
                     res["error"] = res.get("reason") or "Invalid person photo."
                 self._send_json(200 if res.get("valid") else 400, res)
@@ -500,24 +713,29 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
 
             if path == "/api/explore-tryon":
                 try:
+                    eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                     res = generate_trend_tryon(
                         title=str(body.get("title", "")),
                         pieces=body.get("pieces") if isinstance(body.get("pieces"), list) else [],
                         model_photo_data=str(body.get("model_photo_data", "")),
-                        gemini_api_key=str(body.get("gemini_api_key", "")),
+                        gemini_api_key=eff_keys["gemini_api_key"],
                         ai_provider=str(body.get("ai_provider", "")),
                         image_provider=str(body.get("image_provider", "")),
-                        openai_api_key=str(body.get("openai_api_key", "")),
-                        claude_api_key=str(body.get("claude_api_key", "")),
+                        openai_api_key=eff_keys["openai_api_key"],
+                        claude_api_key=eff_keys["claude_api_key"],
                     )
+                    if eff_keys["using_owner_key"]:
+                        res = _redact_secrets(res, list(_get_server_ai_keys().values()))
                     self._send_json(200, res)
                 except ValueError as exc:
-                    self._send_json(400, {"error": str(exc)})
+                    msg = _redact_secrets(str(exc), list(_get_server_ai_keys().values()))
+                    self._send_json(400, {"error": msg})
                 return
 
             self._send_json(404, {"error": "Endpoint not found."})
         except Exception as exc:
-            self._send_json(500, {"error": f"Server error: {exc}"})
+            msg = _redact_secrets(f"Server error: {exc}", list(_get_server_ai_keys().values()))
+            self._send_json(500, {"error": msg})
 
 
 def run_server(host: str = "0.0.0.0", port: int = 8080) -> None:

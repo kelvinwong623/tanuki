@@ -32,11 +32,145 @@ function jsonResponse(status, payload) {
   });
 }
 
+function getServerAiKeys(env = {}) {
+  const src = env || {};
+  return {
+    gemini: String(src.GEMINI_API_KEY || "").trim(),
+    openai: String(src.OPENAI_API_KEY || "").trim(),
+    claude: String(src.CLAUDE_API_KEY || "").trim(),
+  };
+}
+
+function extractBearerToken(headers) {
+  const authHeader = String(headers?.get?.("Authorization") || "").trim();
+  if (!authHeader) return { hasBearer: false, token: "" };
+  if (authHeader.toLowerCase().startsWith("bearer ")) {
+    return { hasBearer: true, token: authHeader.slice(7).trim() };
+  }
+  return { hasBearer: false, token: "" };
+}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 5000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function verifyGoogleBearerEmail(token, expectedEmail) {
+  const expected = String(expectedEmail || "").trim().toLowerCase();
+  if (!token || !expected) return false;
+
+  const aboutData = await fetchJsonWithTimeout(
+    "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",
+    { headers: { Authorization: `Bearer ${token}` } },
+    5000
+  );
+  const driveEmail = String(aboutData?.user?.emailAddress || "").trim().toLowerCase();
+  if (driveEmail) {
+    return driveEmail === expected;
+  }
+
+  const infoData = await fetchJsonWithTimeout(
+    `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(token)}`,
+    {},
+    5000
+  );
+  const infoEmail = String(infoData?.email || "").trim().toLowerCase();
+  if (infoEmail) {
+    return infoEmail === expected;
+  }
+
+  return false;
+}
+
+function redactSecrets(value, secrets) {
+  const active = (secrets || []).filter((s) => s && s.length >= 6);
+  if (!active.length) return value;
+  if (typeof value === "string") {
+    let out = value;
+    for (const s of active) {
+      if (out.includes(s)) out = out.split(s).join("[REDACTED]");
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSecrets(item, active));
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactSecrets(v, active);
+    }
+    return out;
+  }
+  return value;
+}
+
+async function resolveEffectiveAiKeys(body, access, request, env = {}) {
+  const userGemini = String(body?.gemini_api_key || "").trim();
+  const userOpenai = String(body?.openai_api_key || "").trim();
+  const userClaude = String(body?.claude_api_key || "").trim();
+
+  const serverKeys = getServerAiKeys(env);
+  let ownerKeyAllowed = Boolean(access?.features?.owner_ai_key);
+  const needsFallback =
+    (!userGemini && Boolean(serverKeys.gemini)) ||
+    (!userOpenai && Boolean(serverKeys.openai)) ||
+    (!userClaude && Boolean(serverKeys.claude));
+
+  if (ownerKeyAllowed && needsFallback) {
+    const { hasBearer, token } = extractBearerToken(request?.headers);
+    if (hasBearer) {
+      ownerKeyAllowed = await verifyGoogleBearerEmail(token, access?.email || "");
+    } else if (String(env?.REQUIRE_OAUTH_FOR_OWNER_KEY || "").trim().toLowerCase() === "true") {
+      ownerKeyAllowed = false;
+    }
+  }
+
+  let geminiKey = userGemini;
+  let openaiKey = userOpenai;
+  let claudeKey = userClaude;
+  let usingOwnerKey = false;
+
+  if (ownerKeyAllowed) {
+    if (!geminiKey && serverKeys.gemini) {
+      geminiKey = serverKeys.gemini;
+      usingOwnerKey = true;
+    }
+    if (!openaiKey && serverKeys.openai) {
+      openaiKey = serverKeys.openai;
+      usingOwnerKey = true;
+    }
+    if (!claudeKey && serverKeys.claude) {
+      claudeKey = serverKeys.claude;
+      usingOwnerKey = true;
+    }
+  }
+
+  return {
+    gemini_api_key: geminiKey,
+    openai_api_key: openaiKey,
+    claude_api_key: claudeKey,
+    using_owner_key: usingOwnerKey,
+  };
+}
+
 export async function onRequest(context) {
-  const { request, env } = context;
+  const { request, env: rawEnv } = context;
+  const env = rawEnv || {};
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
+  const serverKeys = getServerAiKeys(env);
+  const serverKeyList = [serverKeys.gemini, serverKeys.openai, serverKeys.claude];
 
   try {
     if (method === "GET") {
@@ -45,14 +179,18 @@ export async function onRequest(context) {
           status: "ok",
           storage_mode: "zero-server-storage",
           runtime: "cloudflare-pages",
-          has_server_gemini_key: Boolean(String(env.GEMINI_API_KEY || "").trim()),
+          has_server_gemini_key: Boolean(serverKeys.gemini),
+          has_server_openai_key: Boolean(serverKeys.openai),
+          has_server_claude_key: Boolean(serverKeys.claude),
         });
       }
 
       if (path === "/api/config") {
         return jsonResponse(200, {
           google_client_id: String(env.GOOGLE_CLIENT_ID || "").trim(),
-          has_server_gemini_key: Boolean(String(env.GEMINI_API_KEY || "").trim()),
+          has_server_gemini_key: Boolean(serverKeys.gemini),
+          has_server_openai_key: Boolean(serverKeys.openai),
+          has_server_claude_key: Boolean(serverKeys.claude),
           storage_policy: "zero-server-storage",
           default_subcategories: DEFAULT_SUBCATEGORIES,
           fashion_colors: FASHION_COLORS.map(([name, hex, undertone, is_neutral]) => ({
@@ -137,12 +275,13 @@ export async function onRequest(context) {
         return jsonResponse(access.allowed ? 200 : 403, access);
       }
 
+      let access = null;
       if (path === "/api/ai/verify-key" || path === "/api/ai/check-features" || path === "/api/analyze" || path === "/api/studio-photo" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon") {
         const userEmail = String(
           request.headers.get("X-Atelier-User-Email") || body.user_email || ""
         );
         const devTier = request.headers.get("X-Atelier-Dev-Tier");
-        const access = evaluateAccess(userEmail, env, devTier);
+        access = evaluateAccess(userEmail, env, devTier);
         if (!access.allowed) {
           return jsonResponse(403, access);
         }
@@ -181,13 +320,70 @@ export async function onRequest(context) {
 
       if (path === "/api/ai/check-features") {
         const provider = String(body.provider || "gemini").trim().toLowerCase();
-        const apiKey = String(body.api_key || body[`${provider}_api_key`] || body.gemini_api_key || "");
-        const result = await checkAiFeatures(provider, apiKey);
-        return jsonResponse(result.valid ? 200 : 400, result);
+        const isKnownProvider = provider === "gemini" || provider === "openai" || provider === "claude";
+        let personalKey = String(
+          body.api_key ||
+            (isKnownProvider ? body[`${provider}_api_key`] : "") ||
+            (provider === "gemini" ? body.gemini_api_key : "") ||
+            ""
+        ).trim();
+        let effectiveProvider = provider;
+        if (!personalKey && provider === "auto") {
+          for (const cand of ["gemini", "openai", "claude"]) {
+            const candKey = String(body[`${cand}_api_key`] || "").trim();
+            if (candKey) {
+              personalKey = candKey;
+              effectiveProvider = cand;
+              break;
+            }
+          }
+        }
+
+        if (personalKey) {
+          if (effectiveProvider === "auto") effectiveProvider = "gemini";
+          const result = await checkAiFeatures(effectiveProvider, personalKey);
+          result.using_owner_key = false;
+          return jsonResponse(result.valid ? 200 : 400, result);
+        }
+
+        const wantsOwnerKey = Boolean(body.use_owner_key) || Boolean(access?.features?.owner_ai_key);
+        if (wantsOwnerKey) {
+          const effKeys = await resolveEffectiveAiKeys({}, access, request, env);
+          let resolvedKey = "";
+          let resolvedProvider = provider;
+          if (provider === "auto") {
+            for (const cand of ["gemini", "openai", "claude"]) {
+              const candKey = effKeys[`${cand}_api_key`] || "";
+              if (candKey) {
+                resolvedKey = candKey;
+                resolvedProvider = cand;
+                break;
+              }
+            }
+          } else if (isKnownProvider) {
+            resolvedKey = effKeys[`${provider}_api_key`] || "";
+          }
+          if (resolvedKey) {
+            let result = await checkAiFeatures(resolvedProvider, resolvedKey);
+            result.using_owner_key = true;
+            result = redactSecrets(result, [resolvedKey, ...serverKeyList]);
+            return jsonResponse(result.valid ? 200 : 400, result);
+          }
+        }
+
+        return jsonResponse(400, {
+          valid: false,
+          provider,
+          using_owner_key: false,
+          text_vision: { ok: false, model: null, error: "No API key available." },
+          image_gen: { ok: false, model: null, paid_tier_required: false, unsupported_by_provider: provider === "claude", error: "No API key available." },
+          error: "No API key available. Enter a personal API key or sign in with a Paid/Admin account.",
+        });
       }
 
       if (path === "/api/studio-photo") {
-        const result = await generateStudioGarmentPhoto({
+        const effKeys = await resolveEffectiveAiKeys(body, access, request, env);
+        let result = await generateStudioGarmentPhoto({
           imageData: String(body.image_data || ""),
           side: String(body.side || "front"),
           itemName: String(body.item_name || ""),
@@ -197,10 +393,11 @@ export async function onRequest(context) {
           extraContext: String(body.extra_context || ""),
           aiProvider: String(body.ai_provider || ""),
           imageProvider: String(body.image_provider || ""),
-          geminiApiKey: String(body.gemini_api_key || ""),
-          openaiApiKey: String(body.openai_api_key || ""),
-          claudeApiKey: String(body.claude_api_key || ""),
+          geminiApiKey: effKeys.gemini_api_key,
+          openaiApiKey: effKeys.openai_api_key,
+          claudeApiKey: effKeys.claude_api_key,
         });
+        if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
         return jsonResponse(200, result);
       }
 
@@ -218,7 +415,8 @@ export async function onRequest(context) {
         };
         const frontImg = parseImg(body.image_data);
         const backImg = parseImg(body.back_image_data);
-        const result = await analyzeGarment({
+        const effKeys = await resolveEffectiveAiKeys(body, access, request, env);
+        let result = await analyzeGarment({
           imageB64: frontImg.b64 || null,
           mimeType: frontImg.mime,
           backImageB64: backImg.b64 || null,
@@ -234,12 +432,13 @@ export async function onRequest(context) {
             body.existing_subcategories && typeof body.existing_subcategories === "object"
               ? body.existing_subcategories
               : null,
-          geminiApiKey: String(body.gemini_api_key || ""),
+          geminiApiKey: effKeys.gemini_api_key,
           aiProvider: String(body.ai_provider || ""),
-          openaiApiKey: String(body.openai_api_key || ""),
-          claudeApiKey: String(body.claude_api_key || ""),
+          openaiApiKey: effKeys.openai_api_key,
+          claudeApiKey: effKeys.claude_api_key,
           env,
         });
+        if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
         return jsonResponse(200, { analysis: result });
       }
 
@@ -248,7 +447,8 @@ export async function onRequest(context) {
         if (!Array.isArray(wardrobe)) {
           return jsonResponse(400, { error: "Wardrobe must be a list of items." });
         }
-        const result = await recommendOutfits({
+        const effKeys = await resolveEffectiveAiKeys(body, access, request, env);
+        let result = await recommendOutfits({
           wardrobe,
           occasion: String(body.occasion || ""),
           tempF: Number(body.temp_f ?? 68),
@@ -256,13 +456,14 @@ export async function onRequest(context) {
           trend: String(body.trend || "balanced"),
           anchorItemId: body.anchor_item_id || null,
           limit: Number(body.limit ?? 3),
-          geminiApiKey: String(body.gemini_api_key || ""),
+          geminiApiKey: effKeys.gemini_api_key,
           aiProvider: String(body.ai_provider || ""),
-          openaiApiKey: String(body.openai_api_key || ""),
-          claudeApiKey: String(body.claude_api_key || ""),
+          openaiApiKey: effKeys.openai_api_key,
+          claudeApiKey: effKeys.claude_api_key,
           timeOfDay: String(body.time_of_day || "all_day"),
           env,
         });
+        if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
         return jsonResponse(200, result);
       }
 
@@ -271,7 +472,8 @@ export async function onRequest(context) {
         if (!Array.isArray(wardrobe)) {
           return jsonResponse(400, { error: "Wardrobe must be a list of items." });
         }
-        const result = await planTripPacking({
+        const effKeys = await resolveEffectiveAiKeys(body, access, request, env);
+        let result = await planTripPacking({
           wardrobe,
           destination: String(body.destination || ""),
           days: Number(body.days ?? 4),
@@ -280,11 +482,12 @@ export async function onRequest(context) {
           condition: String(body.condition || "mild"),
           strategy: String(body.strategy || "minimalist"),
           trend: String(body.trend || "balanced"),
-          geminiApiKey: String(body.gemini_api_key || ""),
+          geminiApiKey: effKeys.gemini_api_key,
           aiProvider: String(body.ai_provider || ""),
-          openaiApiKey: String(body.openai_api_key || ""),
-          claudeApiKey: String(body.claude_api_key || ""),
+          openaiApiKey: effKeys.openai_api_key,
+          claudeApiKey: effKeys.claude_api_key,
         });
+        if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
         return jsonResponse(200, result);
       }
 
@@ -293,7 +496,8 @@ export async function onRequest(context) {
         if (!Array.isArray(wardrobe)) {
           return jsonResponse(400, { error: "Wardrobe must be a list of items." });
         }
-        const result = await suggestWardrobeAdditions({
+        const effKeys = await resolveEffectiveAiKeys(body, access, request, env);
+        let result = await suggestWardrobeAdditions({
           wardrobe,
           goal: String(body.goal || "expand_style"),
           trend: String(body.trend || "balanced"),
@@ -301,30 +505,33 @@ export async function onRequest(context) {
           dealPref: String(body.deal_pref || "any"),
           maxBudget: String(body.max_budget || ""),
           styleNote: String(body.style_note || ""),
-          geminiApiKey: String(body.gemini_api_key || ""),
+          geminiApiKey: effKeys.gemini_api_key,
           aiProvider: String(body.ai_provider || ""),
-          openaiApiKey: String(body.openai_api_key || ""),
-          claudeApiKey: String(body.claude_api_key || ""),
+          openaiApiKey: effKeys.openai_api_key,
+          claudeApiKey: effKeys.claude_api_key,
         });
+        if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
         return jsonResponse(200, result);
       }
 
       if (path === "/api/explore-generate") {
         try {
-          const look = await generateExploreLook({
+          const effKeys = await resolveEffectiveAiKeys(body, access, request, env);
+          let look = await generateExploreLook({
             gender: String(body.gender || "female"),
             category: String(body.category || "all"),
             stylePrompt: String(body.style_prompt || ""),
             modelPhotoData: String(body.model_photo_data || ""),
-            geminiApiKey: String(body.gemini_api_key || ""),
+            geminiApiKey: effKeys.gemini_api_key,
             aiProvider: String(body.ai_provider || ""),
             imageProvider: String(body.image_provider || ""),
-            openaiApiKey: String(body.openai_api_key || ""),
-            claudeApiKey: String(body.claude_api_key || ""),
+            openaiApiKey: effKeys.openai_api_key,
+            claudeApiKey: effKeys.claude_api_key,
           });
+          if (effKeys.using_owner_key) look = redactSecrets(look, serverKeyList);
           return jsonResponse(200, { look });
         } catch (err) {
-          return jsonResponse(400, { error: err.message || "Explore generation failed." });
+          return jsonResponse(400, { error: redactSecrets(err.message || "Explore generation failed.", serverKeyList) });
         }
       }
 
@@ -350,33 +557,37 @@ export async function onRequest(context) {
       }
 
       if (path === "/api/validate-person-photo") {
-        const result = await validatePersonPhoto({
+        const effKeys = await resolveEffectiveAiKeys(body, access, request, env);
+        let result = await validatePersonPhoto({
           imageData: String(body.image_data || ""),
-          geminiApiKey: String(body.gemini_api_key || ""),
+          geminiApiKey: effKeys.gemini_api_key,
           aiProvider: String(body.ai_provider || ""),
-          openaiApiKey: String(body.openai_api_key || ""),
-          claudeApiKey: String(body.claude_api_key || ""),
+          openaiApiKey: effKeys.openai_api_key,
+          claudeApiKey: effKeys.claude_api_key,
           stats: body.stats || null,
         });
+        if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
         if (!result.valid) result.error = result.reason;
         return jsonResponse(result.valid ? 200 : 400, result);
       }
 
       if (path === "/api/explore-tryon") {
         try {
-          const result = await generateTrendTryOn({
+          const effKeys = await resolveEffectiveAiKeys(body, access, request, env);
+          let result = await generateTrendTryOn({
             title: String(body.title || ""),
             pieces: Array.isArray(body.pieces) ? body.pieces : [],
             modelPhotoData: String(body.model_photo_data || ""),
-            geminiApiKey: String(body.gemini_api_key || ""),
+            geminiApiKey: effKeys.gemini_api_key,
             aiProvider: String(body.ai_provider || ""),
             imageProvider: String(body.image_provider || ""),
-            openaiApiKey: String(body.openai_api_key || ""),
-            claudeApiKey: String(body.claude_api_key || ""),
+            openaiApiKey: effKeys.openai_api_key,
+            claudeApiKey: effKeys.claude_api_key,
           });
+          if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
           return jsonResponse(200, result);
         } catch (err) {
-          return jsonResponse(400, { error: err.message || "Try-on generation failed." });
+          return jsonResponse(400, { error: redactSecrets(err.message || "Try-on generation failed.", serverKeyList) });
         }
       }
 
@@ -385,6 +596,6 @@ export async function onRequest(context) {
 
     return jsonResponse(405, { error: "Method not allowed." });
   } catch (err) {
-    return jsonResponse(500, { error: `Server error: ${err.message || err}` });
+    return jsonResponse(500, { error: redactSecrets(`Server error: ${err.message || err}`, serverKeyList) });
   }
 }

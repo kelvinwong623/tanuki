@@ -9,20 +9,11 @@ from typing import Any, Dict, Set
 DEFAULT_SITE_PASSWORD = "kelvinwong"
 GUEST_EMAIL = "guest@local.browser"
 
-DEFAULT_WHITELIST: Set[str] = {
-    "kelvinwong623@gmail.com",
-    "plateskpl@gmail.com",
-    "test@atelier.dev",
-}
+DEFAULT_WHITELIST: Set[str] = set()
 
-DEFAULT_DEVELOPERS: Set[str] = {
-    "kelvinwong623@gmail.com",
-    "test@atelier.dev",
-}
+DEFAULT_DEVELOPERS: Set[str] = set()
 
-DEFAULT_TIER2: Set[str] = {
-    "kelvinwong623@gmail.com",
-}
+DEFAULT_TIER2: Set[str] = set()
 
 
 def verify_site_password(password: str) -> bool:
@@ -43,19 +34,43 @@ def _parse_email_set(env_vars: tuple[str, ...], default_set: Set[str]) -> Set[st
     return {e.strip().lower() for e in raw.split(",") if e.strip()}
 
 
+def get_admin_emails() -> Set[str]:
+    """Return the normalized set of admin emails with full features and dev key access."""
+    return _parse_email_set(
+        ("ADMIN_EMAILS", "ATELIER_ADMIN_EMAILS", "DEVELOPER_EMAILS", "ATELIER_DEVELOPER_EMAILS"),
+        DEFAULT_DEVELOPERS,
+    )
+
+
+def get_paid_tier_emails() -> Set[str]:
+    """Return the normalized set of Paid Tier (Tier 2) emails with owner dev key access."""
+    return _parse_email_set(
+        ("PAID_TIER_EMAILS", "ATELIER_PAID_TIER_EMAILS", "TIER2_EMAILS", "ATELIER_TIER2_EMAILS"),
+        DEFAULT_TIER2,
+    )
+
+
+def get_free_tier_emails() -> Set[str]:
+    """Return the normalized set of Free Tier (Tier 1) allowlisted emails."""
+    return _parse_email_set(
+        ("FREE_TIER_EMAILS", "ATELIER_FREE_TIER_EMAILS", "WHITELIST_EMAILS", "ATELIER_WHITELIST_EMAILS"),
+        DEFAULT_WHITELIST,
+    )
+
+
 def get_whitelisted_emails() -> Set[str]:
-    """Return the normalized set of emails permitted to sign in."""
-    return _parse_email_set(("WHITELIST_EMAILS", "ATELIER_WHITELIST_EMAILS"), DEFAULT_WHITELIST)
+    """Legacy alias for `get_free_tier_emails`."""
+    return get_free_tier_emails()
 
 
 def get_developer_emails() -> Set[str]:
-    """Return the normalized set of developer emails with all features enabled."""
-    return _parse_email_set(("DEVELOPER_EMAILS", "ATELIER_DEVELOPER_EMAILS"), DEFAULT_DEVELOPERS)
+    """Legacy alias for `get_admin_emails`."""
+    return get_admin_emails()
 
 
 def get_tier2_emails() -> Set[str]:
-    """Return the normalized set of Tier 2 allowlisted emails."""
-    return _parse_email_set(("TIER2_EMAILS", "ATELIER_TIER2_EMAILS"), DEFAULT_TIER2)
+    """Legacy alias for `get_paid_tier_emails`."""
+    return get_paid_tier_emails()
 
 
 def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]:
@@ -66,7 +81,9 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
             "allowed": True,
             "email": GUEST_EMAIL,
             "is_guest": True,
+            "is_admin": False,
             "is_developer": False,
+            "is_paid": False,
             "role": "guest",
             "tier": 0,
             "tier_label": "Guest (Tier 0 · Lowest)",
@@ -78,6 +95,7 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                 "fashion_trends": False,
                 "trip_planner": False,
                 "piece_suggester": False,
+                "owner_ai_key": False,
             },
         }
 
@@ -86,55 +104,162 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
             "allowed": False,
             "email": clean,
             "is_guest": False,
+            "is_admin": False,
             "is_developer": False,
+            "is_paid": False,
             "role": "blocked",
             "tier": 0,
-            "features": {"all_features": False, "developer_tools": False, "cloud_storage": False, "fashion_trends": False, "trip_planner": False, "piece_suggester": False},
+            "features": {
+                "all_features": False,
+                "developer_tools": False,
+                "cloud_storage": False,
+                "fashion_trends": False,
+                "trip_planner": False,
+                "piece_suggester": False,
+                "owner_ai_key": False,
+            },
             "error": "A valid allowlisted email address is required.",
         }
 
-    whitelist = get_whitelisted_emails()
-    developers = get_developer_emails()
-    tier2 = get_tier2_emails()
-    is_dev = clean in developers
-    is_tier2 = is_dev or (clean in tier2)
-    allowed = (clean in whitelist) or is_tier2
+    admin_set = get_admin_emails()
+    paid_set = get_paid_tier_emails()
+    free_set = get_free_tier_emails()
+    is_admin = clean in admin_set
+    is_paid = is_admin or (clean in paid_set)
+    is_free = clean in free_set
+    allowed = is_admin or is_paid or is_free
 
     if not allowed:
         return {
             "allowed": False,
             "email": clean,
             "is_guest": False,
+            "is_admin": False,
             "is_developer": False,
+            "is_paid": False,
             "role": "blocked",
             "tier": 0,
-            "features": {"all_features": False, "developer_tools": False, "cloud_storage": False, "fashion_trends": False, "trip_planner": False, "piece_suggester": False},
+            "features": {
+                "all_features": False,
+                "developer_tools": False,
+                "cloud_storage": False,
+                "fashion_trends": False,
+                "trip_planner": False,
+                "piece_suggester": False,
+                "owner_ai_key": False,
+            },
             "error": f"'{clean}' is not on the Tanuki Wardrobe allowlist.",
         }
 
-    override_str = str(dev_tier_override or "").strip() if is_dev else ""
-    is_preview_t0 = is_dev and override_str == "0"
-    is_preview_t1 = is_dev and override_str == "1"
-    tier = 0 if is_preview_t0 else (1 if is_preview_t1 else (2 if is_tier2 else 1))
+    if is_admin:
+        override_str = str(dev_tier_override if dev_tier_override is not None else "").strip()
+        if override_str == "0":
+            return {
+                "allowed": True,
+                "email": clean,
+                "is_guest": True,
+                "is_admin": True,
+                "is_developer": True,
+                "is_paid": True,
+                "role": "developer",
+                "tier": 0,
+                "tier_label": "Admin (Previewing Tier 0 · Guest)",
+                "max_wardrobe_items": 200,
+                "features": {
+                    "all_features": False,
+                    "developer_tools": True,
+                    "cloud_storage": False,
+                    "fashion_trends": False,
+                    "trip_planner": False,
+                    "piece_suggester": False,
+                    "owner_ai_key": False,
+                },
+            }
+        if override_str == "1":
+            return {
+                "allowed": True,
+                "email": clean,
+                "is_guest": False,
+                "is_admin": True,
+                "is_developer": True,
+                "is_paid": True,
+                "role": "developer",
+                "tier": 1,
+                "tier_label": "Admin (Previewing Tier 1 · Free)",
+                "max_wardrobe_items": 400,
+                "features": {
+                    "all_features": False,
+                    "developer_tools": True,
+                    "cloud_storage": True,
+                    "fashion_trends": True,
+                    "trip_planner": False,
+                    "piece_suggester": False,
+                    "owner_ai_key": False,
+                },
+            }
+        return {
+            "allowed": True,
+            "email": clean,
+            "is_guest": False,
+            "is_admin": True,
+            "is_developer": True,
+            "is_paid": True,
+            "role": "developer",
+            "tier": 2,
+            "tier_label": "Admin (Tier 2 · Paid + Dev Key)",
+            "max_wardrobe_items": None,
+            "features": {
+                "all_features": True,
+                "developer_tools": True,
+                "cloud_storage": True,
+                "fashion_trends": True,
+                "trip_planner": True,
+                "piece_suggester": True,
+                "owner_ai_key": True,
+            },
+        }
+
+    if is_paid:
+        return {
+            "allowed": True,
+            "email": clean,
+            "is_guest": False,
+            "is_admin": False,
+            "is_developer": False,
+            "is_paid": True,
+            "role": "paid",
+            "tier": 2,
+            "tier_label": "Paid Tier · Dev Key",
+            "max_wardrobe_items": 400,
+            "features": {
+                "all_features": False,
+                "developer_tools": False,
+                "cloud_storage": True,
+                "fashion_trends": True,
+                "trip_planner": True,
+                "piece_suggester": True,
+                "owner_ai_key": True,
+            },
+        }
+
     return {
         "allowed": True,
         "email": clean,
-        "is_guest": is_preview_t0,
-        "is_developer": is_dev,
-        "role": "developer" if is_dev else ("tier2" if is_tier2 else "member"),
-        "tier": tier,
-        "tier_label": (
-            "Developer (Previewing Tier 0 · Guest)"
-            if is_preview_t0
-            else ("Developer (Previewing Tier 1)" if is_preview_t1 else ("Developer (Tier 2)" if is_dev else ("Tier 2 · Plus" if tier == 2 else "Tier 1 · Standard")))
-        ),
-        "max_wardrobe_items": 200 if is_preview_t0 else (None if is_dev else 400),
+        "is_guest": False,
+        "is_admin": False,
+        "is_developer": False,
+        "is_paid": False,
+        "role": "free",
+        "tier": 1,
+        "tier_label": "Free Tier · Standard",
+        "max_wardrobe_items": 400,
         "features": {
-            "all_features": is_dev and tier == 2,
-            "developer_tools": is_dev,
-            "cloud_storage": tier >= 1,
-            "fashion_trends": tier >= 1,
-            "trip_planner": tier >= 2,
-            "piece_suggester": tier >= 2,
+            "all_features": False,
+            "developer_tools": False,
+            "cloud_storage": True,
+            "fashion_trends": True,
+            "trip_planner": False,
+            "piece_suggester": False,
+            "owner_ai_key": False,
         },
     }
