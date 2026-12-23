@@ -52,8 +52,12 @@ class AtelierStatelessTest(unittest.TestCase):
                 "TIER2_EMAILS",
                 "WHITELIST_EMAILS",
                 "GEMINI_API_KEY",
+                "GEMINI_FREE_API_KEY",
+                "GEMINI_PAID_API_KEY",
                 "OPENAI_API_KEY",
                 "CLAUDE_API_KEY",
+                "OWNER_WEEKLY_SCAN_LIMIT",
+                "OWNER_WEEKLY_IMAGE_LIMIT",
                 "REQUIRE_OAUTH_FOR_OWNER_KEY",
             )
         }
@@ -66,8 +70,12 @@ class AtelierStatelessTest(unittest.TestCase):
             "TIER2_EMAILS",
             "WHITELIST_EMAILS",
             "GEMINI_API_KEY",
+            "GEMINI_FREE_API_KEY",
+            "GEMINI_PAID_API_KEY",
             "OPENAI_API_KEY",
             "CLAUDE_API_KEY",
+            "OWNER_WEEKLY_SCAN_LIMIT",
+            "OWNER_WEEKLY_IMAGE_LIMIT",
             "REQUIRE_OAUTH_FOR_OWNER_KEY",
         ):
             os.environ.pop(k, None)
@@ -99,20 +107,23 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(ok["unlocked"])
 
-        # Admin account (also has Paid + Owner Dev Key + Developer Tools)
+        # Admin account (Tier 3 Unlimited + Developer Tools + Usage Dashboard)
         st, dev = api_req(self.base_url, "POST", "/api/access/verify", {"email": "admin@example.test"})
         self.assertEqual(st, 200)
         self.assertTrue(dev["allowed"])
         self.assertTrue(dev["is_admin"])
         self.assertTrue(dev["is_developer"])
         self.assertTrue(dev["is_paid"])
-        self.assertEqual(dev["role"], "developer")
+        self.assertEqual(dev["role"], "admin")
+        self.assertEqual(dev["tier"], 3)
         self.assertTrue(dev["features"]["all_features"])
         self.assertTrue(dev["features"]["developer_tools"])
         self.assertTrue(dev["features"]["cloud_storage"])
         self.assertTrue(dev["features"]["owner_ai_key"])
+        self.assertTrue(dev["features"]["unlimited_ai"])
+        self.assertTrue(dev["features"]["admin_usage_view"])
 
-        # Paid Tier account (Tier 2 + Owner Dev Key, not admin)
+        # Paid Tier account (Tier 2 · 100/wk Owner Dev Key, not admin)
         st, paid = api_req(self.base_url, "POST", "/api/access/verify", {"email": "paid@example.test"})
         self.assertEqual(st, 200)
         self.assertTrue(paid["allowed"])
@@ -126,6 +137,8 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertTrue(paid["features"]["trip_planner"])
         self.assertTrue(paid["features"]["piece_suggester"])
         self.assertTrue(paid["features"]["owner_ai_key"])
+        self.assertFalse(paid["features"]["unlimited_ai"])
+        self.assertFalse(paid["features"]["admin_usage_view"])
 
         # Free Tier account (Tier 1, no Owner Dev Key, BYOK still allowed)
         st, member = api_req(self.base_url, "POST", "/api/access/verify", {"email": "free@example.test"})
@@ -193,35 +206,57 @@ class AtelierStatelessTest(unittest.TestCase):
             self.assertTrue(evaluate_access("legacy-free@example.test")["allowed"])
             self.assertFalse(evaluate_access("legacy-free@example.test")["features"]["owner_ai_key"])
 
-        # 3) Admin preview toggles gate owner_ai_key live
-        self.assertFalse(evaluate_access("admin@example.test", dev_tier_override="0")["features"]["owner_ai_key"])
-        self.assertFalse(evaluate_access("admin@example.test", dev_tier_override="1")["features"]["owner_ai_key"])
-        self.assertTrue(evaluate_access("admin@example.test", dev_tier_override="2")["features"]["owner_ai_key"])
+        # 3) Admin preview toggles gate owner_ai_key & unlimited_ai live (keeping admin_usage_view True)
+        prev0 = evaluate_access("admin@example.test", dev_tier_override="0")
+        prev1 = evaluate_access("admin@example.test", dev_tier_override="1")
+        prev2 = evaluate_access("admin@example.test", dev_tier_override="2")
+        prev3 = evaluate_access("admin@example.test", dev_tier_override="3")
+        self.assertFalse(prev0["features"]["owner_ai_key"])
+        self.assertFalse(prev1["features"]["owner_ai_key"])
+        self.assertTrue(prev2["features"]["owner_ai_key"])
+        self.assertFalse(prev2["features"]["unlimited_ai"])
+        self.assertTrue(prev2["features"]["admin_usage_view"])
+        self.assertTrue(prev3["features"]["owner_ai_key"])
+        self.assertTrue(prev3["features"]["unlimited_ai"])
+        self.assertEqual(prev3["tier"], 3)
 
         # 4) Server-side owner developer key proxy (never leaks raw secret)
-        secret_gem = "SECRET-OWNER-GEM-XYZ-999"
+        secret_free = "SECRET-OWNER-FREE-GEM-111"
+        secret_paid = "SECRET-OWNER-PAID-GEM-999"
         secret_oai = "SECRET-OWNER-OAI-XYZ-888"
+        from app.quota import reset_quota_store
+
+        reset_quota_store()
         with mock.patch.dict(
             os.environ,
-            {"GEMINI_API_KEY": secret_gem, "OPENAI_API_KEY": secret_oai},
+            {
+                "GEMINI_FREE_API_KEY": secret_free,
+                "GEMINI_PAID_API_KEY": secret_paid,
+                "OPENAI_API_KEY": secret_oai,
+            },
             clear=False,
         ):
             st, health = api_req(self.base_url, "GET", "/api/health")
             self.assertEqual(st, 200)
+            self.assertTrue(health["has_server_free_vision_key"])
+            self.assertTrue(health["has_server_paid_image_key"])
             self.assertTrue(health["has_server_gemini_key"])
             self.assertTrue(health["has_server_openai_key"])
             self.assertFalse(health["has_server_claude_key"])
-            self.assertNotIn(secret_gem, json.dumps(health))
+            self.assertNotIn(secret_free, json.dumps(health))
+            self.assertNotIn(secret_paid, json.dumps(health))
             self.assertNotIn(secret_oai, json.dumps(health))
 
             st, cfg = api_req(self.base_url, "GET", "/api/config")
             self.assertEqual(st, 200)
-            self.assertTrue(cfg["has_server_gemini_key"])
-            self.assertTrue(cfg["has_server_openai_key"])
-            self.assertFalse(cfg["has_server_claude_key"])
-            self.assertNotIn(secret_gem, json.dumps(cfg))
+            self.assertTrue(cfg["has_server_free_vision_key"])
+            self.assertTrue(cfg["has_server_paid_image_key"])
+            self.assertEqual(cfg["owner_weekly_scan_limit"], 100)
+            self.assertEqual(cfg["owner_weekly_image_limit"], 100)
+            self.assertNotIn(secret_free, json.dumps(cfg))
+            self.assertNotIn(secret_paid, json.dumps(cfg))
 
-            # Paid user gets server key fallback when passing no personal key
+            # Paid user gets paid image key fallback on /api/studio-photo when passing no personal key
             with mock.patch("server.generate_studio_garment_photo", return_value={"imageUrl": TINY_DATA_URL, "provider": "gemini"}) as mocked_studio:
                 st, ok_paid = api_req(
                     self.base_url,
@@ -231,9 +266,10 @@ class AtelierStatelessTest(unittest.TestCase):
                     extra_headers={"X-Atelier-User-Email": "paid@example.test"},
                 )
             self.assertEqual(st, 200)
-            self.assertEqual(mocked_studio.call_args.kwargs["gemini_api_key"], secret_gem)
+            self.assertEqual(mocked_studio.call_args.kwargs["gemini_api_key"], secret_paid)
             self.assertEqual(mocked_studio.call_args.kwargs["openai_api_key"], secret_oai)
-            self.assertNotIn(secret_gem, json.dumps(ok_paid))
+            self.assertNotIn(secret_paid, json.dumps(ok_paid))
+            self.assertEqual(ok_paid["quota"]["images_used"], 1)
 
             # Free user does NOT get server key fallback, but BYOK stays open
             with mock.patch("server.generate_studio_garment_photo", return_value={"imageUrl": None, "warning": "no key"}) as mocked_free:
@@ -272,14 +308,13 @@ class AtelierStatelessTest(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertEqual(mocked_prev1.call_args.kwargs["gemini_api_key"], "")
 
-            # /api/ai/check-features with use_owner_key redacts raw keys
+            # /api/ai/check-features with use_owner_key probes both keys & redacts raw keys
             with mock.patch(
                 "server.check_ai_features",
-                return_value={
-                    "valid": True,
-                    "text_vision": {"ok": True, "error": f"ok {secret_gem}"},
-                    "image_gen": {"ok": True},
-                },
+                side_effect=[
+                    {"valid": True, "text_vision": {"ok": True, "error": f"ok {secret_free}"}, "image_gen": {"ok": False}},
+                    {"valid": True, "text_vision": {"ok": True}, "image_gen": {"ok": True, "error": f"paid {secret_paid}"}},
+                ],
             ):
                 st, chk = api_req(
                     self.base_url,
@@ -290,7 +325,11 @@ class AtelierStatelessTest(unittest.TestCase):
                 )
             self.assertEqual(st, 200)
             self.assertTrue(chk["using_owner_key"])
-            self.assertNotIn(secret_gem, json.dumps(chk))
+            self.assertTrue(chk["split_keys"])
+            self.assertTrue(chk["text_vision"]["ok"])
+            self.assertTrue(chk["image_gen"]["ok"])
+            self.assertNotIn(secret_free, json.dumps(chk))
+            self.assertNotIn(secret_paid, json.dumps(chk))
 
             # REQUIRE_OAUTH_FOR_OWNER_KEY="true" denies unverified Bearer-less owner key
             with mock.patch.dict(os.environ, {"REQUIRE_OAUTH_FOR_OWNER_KEY": "true"}, clear=False):
@@ -304,6 +343,188 @@ class AtelierStatelessTest(unittest.TestCase):
                     )
                 self.assertEqual(st, 200)
                 self.assertEqual(mocked_req_oauth.call_args.kwargs["gemini_api_key"], "")
+
+    def test_dual_key_split_and_weekly_quota_throttling(self) -> None:
+        from app.quota import reset_quota_store
+
+        reset_quota_store()
+        free_key = "FREE-VISION-ONLY-KEY-123"
+        paid_key = "PAID-STUDIO-ONLY-KEY-456"
+
+        # 1) When ONLY GEMINI_PAID_API_KEY is set, /api/analyze NEVER injects it (keeps scanning $0!)
+        with mock.patch.dict(os.environ, {"GEMINI_PAID_API_KEY": paid_key}, clear=False):
+            os.environ.pop("GEMINI_FREE_API_KEY", None)
+            with mock.patch("server.analyze_garment", return_value={"category": "tops", "ai_source": "local-smart-scan"}) as m_scan:
+                st, _ = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/analyze",
+                    {"image_data": TINY_DATA_URL},
+                    extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                )
+            self.assertEqual(st, 200)
+            self.assertEqual(m_scan.call_args.kwargs["gemini_api_key"], "")
+
+        # 2) When ONLY GEMINI_FREE_API_KEY is set, /api/studio-photo NEVER injects it
+        with mock.patch.dict(os.environ, {"GEMINI_FREE_API_KEY": free_key}, clear=False):
+            os.environ.pop("GEMINI_PAID_API_KEY", None)
+            with mock.patch("server.generate_studio_garment_photo", return_value={"imageUrl": None}) as m_img:
+                st, _ = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/studio-photo",
+                    {"image_data": TINY_DATA_URL},
+                    extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                )
+            self.assertEqual(st, 200)
+            self.assertEqual(m_img.call_args.kwargs["gemini_api_key"], "")
+
+        # 3) Weekly throttling (limit=2) for Paid vs. Admin unlimited vs. Admin preview Tier 2
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GEMINI_FREE_API_KEY": free_key,
+                "GEMINI_PAID_API_KEY": paid_key,
+                "OWNER_WEEKLY_SCAN_LIMIT": "2",
+                "OWNER_WEEKLY_IMAGE_LIMIT": "2",
+            },
+            clear=False,
+        ):
+            # Scans 1 & 2 succeed and increment Paid user's counter
+            for expected_used in (1, 2):
+                with mock.patch("server.analyze_garment", return_value={"category": "tops", "ai_source": "gemini"}) as m_scan:
+                    st, r = api_req(
+                        self.base_url,
+                        "POST",
+                        "/api/analyze",
+                        {"image_data": TINY_DATA_URL},
+                        extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                    )
+                self.assertEqual(st, 200)
+                self.assertEqual(m_scan.call_args.kwargs["gemini_api_key"], free_key)
+                self.assertEqual(r["quota"]["scans_used"], expected_used)
+
+            # Scan 3 is throttled (no key injected, quota_exceeded=True)
+            with mock.patch("server.analyze_garment", return_value={"category": "tops", "ai_source": "local-smart-scan"}) as m_scan3:
+                st, r3 = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/analyze",
+                    {"image_data": TINY_DATA_URL},
+                    extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                )
+            self.assertEqual(st, 200)
+            self.assertEqual(m_scan3.call_args.kwargs["gemini_api_key"], "")
+            self.assertTrue(r3["analysis"]["quota_exceeded"])
+            self.assertEqual(r3["quota"]["scans_used"], 2)
+
+            # Paid user BYOK key bypasses weekly owner throttle cleanly
+            with mock.patch("server.analyze_garment", return_value={"category": "tops", "ai_source": "gemini"}) as m_byok:
+                st, _ = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/analyze",
+                    {"image_data": TINY_DATA_URL, "gemini_api_key": "user-byok-key"},
+                    extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                )
+            self.assertEqual(st, 200)
+            self.assertEqual(m_byok.call_args.kwargs["gemini_api_key"], "user-byok-key")
+
+            # Studio photos 1 & 2 succeed; photo 3 is throttled without calling provider
+            for _ in range(2):
+                with mock.patch("server.generate_studio_garment_photo", return_value={"imageUrl": TINY_DATA_URL, "provider": "gemini"}):
+                    st, sr = api_req(
+                        self.base_url,
+                        "POST",
+                        "/api/studio-photo",
+                        {"image_data": TINY_DATA_URL},
+                        extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                    )
+                self.assertEqual(st, 200)
+            with mock.patch("server.generate_studio_garment_photo") as m_blocked_img:
+                st, sr3 = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/studio-photo",
+                    {"image_data": TINY_DATA_URL},
+                    extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                )
+            self.assertEqual(st, 200)
+            m_blocked_img.assert_not_called()
+            self.assertIsNone(sr3["imageUrl"])
+            self.assertTrue(sr3["quota_exceeded"])
+
+            # Admin Tier 3 is UNLIMITED past limit=2
+            for _ in range(3):
+                with mock.patch("server.analyze_garment", return_value={"category": "tops", "ai_source": "gemini"}) as m_adm:
+                    st, ar = api_req(
+                        self.base_url,
+                        "POST",
+                        "/api/analyze",
+                        {"image_data": TINY_DATA_URL},
+                        extra_headers={"X-Atelier-User-Email": "admin@example.test"},
+                    )
+                self.assertEqual(st, 200)
+                self.assertEqual(m_adm.call_args.kwargs["gemini_api_key"], free_key)
+                self.assertTrue(ar["quota"]["unlimited_ai"])
+
+            # Admin previewing Tier 2 IS throttled once already at >=2 scans
+            with mock.patch("server.analyze_garment", return_value={"category": "tops", "ai_source": "local-smart-scan"}) as m_adm_p2:
+                st, ar_p2 = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/analyze",
+                    {"image_data": TINY_DATA_URL},
+                    extra_headers={"X-Atelier-User-Email": "admin@example.test", "X-Atelier-Dev-Tier": "2"},
+                )
+            self.assertEqual(st, 200)
+            self.assertEqual(m_adm_p2.call_args.kwargs["gemini_api_key"], "")
+            self.assertTrue(ar_p2["analysis"]["quota_exceeded"])
+
+            # Admin usage dashboard + RBAC + reset
+            st_deny_free, _ = api_req(self.base_url, "GET", "/api/admin/usage", extra_headers={"X-Atelier-User-Email": "free@example.test"})
+            st_deny_paid, _ = api_req(self.base_url, "GET", "/api/admin/usage", extra_headers={"X-Atelier-User-Email": "paid@example.test"})
+            self.assertEqual(st_deny_free, 403)
+            self.assertEqual(st_deny_paid, 403)
+
+            st_usage, usage = api_req(self.base_url, "GET", "/api/admin/usage", extra_headers={"X-Atelier-User-Email": "admin@example.test"})
+            self.assertEqual(st_usage, 200)
+            self.assertEqual(usage["total_scans"], 5)
+            self.assertEqual(usage["total_images"], 2)
+
+            st_reset, reset_res = api_req(
+                self.base_url,
+                "POST",
+                "/api/admin/usage/reset",
+                {"email": "paid@example.test"},
+                extra_headers={"X-Atelier-User-Email": "admin@example.test"},
+            )
+            self.assertEqual(st_reset, 200)
+            self.assertTrue(reset_res["reset"])
+
+            # Google Free Tier 429 on GEMINI_FREE_API_KEY increments free_tier_hits, NOT scans_used
+            with mock.patch(
+                "server.analyze_garment",
+                return_value={"category": "tops", "ai_source": "local-smart-scan", "ai_warning": "Quota exceeded 429"},
+            ):
+                st, r429 = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/analyze",
+                    {"image_data": TINY_DATA_URL},
+                    extra_headers={"X-Atelier-User-Email": "paid@example.test"},
+                )
+            self.assertEqual(st, 200)
+            self.assertTrue(r429["analysis"]["free_tier_exhausted"])
+            self.assertIn("no paid credits were used", r429["analysis"]["ai_warning"])
+            self.assertEqual(r429["quota"]["scans_used"], 0)
+            self.assertEqual(r429["quota"]["free_tier_hits"], 1)
+
+            st_q, q_paid = api_req(self.base_url, "GET", "/api/quota", extra_headers={"X-Atelier-User-Email": "paid@example.test"})
+            self.assertEqual(st_q, 200)
+            self.assertEqual(q_paid["free_tier_hits"], 1)
+            self.assertTrue(q_paid["has_server_free_vision_key"])
+            self.assertTrue(q_paid["has_server_paid_image_key"])
 
     def test_stateless_endpoints_multicolor_and_subcategories(self) -> None:
         auth_headers = {"X-Atelier-User-Email": "admin@example.test"}
@@ -850,7 +1071,7 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertNotIn("/api/validate-person-photo", get_section)
         self.assertNotIn("/api/explore-tryon", get_section)
         self.assertIn('path === "/api/ai/check-features"', js_router)
-        self.assertIn("checkGeminiFeatures", js_router)
+        self.assertIn("checkAiFeatures", js_router)
         post_section = js_router.split('if (method === "POST")')[1]
         self.assertIn('path === "/api/validate-person-photo"', post_section)
         self.assertIn('path === "/api/explore-tryon"', post_section)
@@ -908,16 +1129,108 @@ assert.equal(rect.dw, rect.dh);
 assert.deepEqual(bgMod.computeCenteredDrawRect(0, 10, 600, 750), {{ dx: 0, dy: 0, dw: 0, dh: 0 }});
 
 // Verify /api/health & /api/config expose booleans only (never raw keys)
-const secretEnv = {{ ...TEST_ENV, GEMINI_API_KEY: "CF-SECRET-GEM-777", OPENAI_API_KEY: "CF-SECRET-OAI-666" }};
+const secretEnv = {{
+  ...TEST_ENV,
+  GEMINI_FREE_API_KEY: "CF-SECRET-FREE-111",
+  GEMINI_PAID_API_KEY: "CF-SECRET-PAID-777",
+  OPENAI_API_KEY: "CF-SECRET-OAI-666",
+}};
 const cfgResp = await onRequest({{ request: new Request("https://example.test/api/config"), env: secretEnv }});
 assert.equal(cfgResp.status, 200);
 const cfgText = await cfgResp.text();
-assert.ok(!cfgText.includes("CF-SECRET-GEM-777"));
+assert.ok(!cfgText.includes("CF-SECRET-FREE-111"));
+assert.ok(!cfgText.includes("CF-SECRET-PAID-777"));
 assert.ok(!cfgText.includes("CF-SECRET-OAI-666"));
 const cfgJson = JSON.parse(cfgText);
+assert.equal(cfgJson.has_server_free_vision_key, true);
+assert.equal(cfgJson.has_server_paid_image_key, true);
 assert.equal(cfgJson.has_server_gemini_key, true);
 assert.equal(cfgJson.has_server_openai_key, true);
 assert.equal(cfgJson.has_server_claude_key, false);
+assert.equal(cfgJson.owner_weekly_scan_limit, 100);
+assert.equal(cfgJson.kv_quota_enabled, false);
+
+// Mock cursor-paginated USAGE_QUOTA_KV to test 4-tier dual-key throttling & admin usage in Cloudflare JS
+function createMockKv() {{
+  const map = new Map();
+  return {{
+    async get(k, type) {{
+      if (!map.has(k)) return null;
+      const val = map.get(k);
+      return type === "json" ? JSON.parse(val) : val;
+    }},
+    async put(k, v) {{ map.set(k, String(v)); }},
+    async delete(k) {{ map.delete(k); }},
+    async list({{ prefix = "", cursor }} = {{}}) {{
+      const keys = [...map.keys()].filter((k) => k.startsWith(prefix)).sort();
+      const idx = cursor ? Number(cursor) : 0;
+      const page = keys.slice(idx, idx + 1);
+      const next = idx + 1 < keys.length ? String(idx + 1) : undefined;
+      return {{ keys: page.map((name) => ({{ name }})), list_complete: !next, cursor: next }};
+    }},
+  }};
+}}
+const mockKv = createMockKv();
+const kvEnv = {{
+  ...secretEnv,
+  USAGE_QUOTA_KV: mockKv,
+  OWNER_WEEKLY_SCAN_LIMIT: "1",
+  OWNER_WEEKLY_IMAGE_LIMIT: "1",
+}};
+assert.equal(accessMod.evaluateAccess("admin@example.test", kvEnv).tier, 3);
+assert.equal(accessMod.evaluateAccess("admin@example.test", kvEnv).features.unlimited_ai, true);
+assert.equal(accessMod.evaluateAccess("admin@example.test", kvEnv, "2").features.unlimited_ai, false);
+
+const origKvFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async () => new Response(JSON.stringify({{
+    candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ quality_ok: true, category: "tops", subcategory: "T-Shirt", name: "Tee" }}) }}] }} }}],
+  }}), {{ status: 200 }});
+  const scan1 = await onRequest({{
+    request: new Request("https://example.test/api/analyze", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ image_data: "{TINY_DATA_URL}" }}),
+    }}),
+    env: kvEnv,
+  }});
+  const scan1Json = await scan1.json();
+  assert.equal(scan1Json.quota.scans_used, 1);
+  assert.equal(scan1Json.quota.kv_backed, true);
+
+  const scan2 = await onRequest({{
+    request: new Request("https://example.test/api/analyze", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ image_data: "{TINY_DATA_URL}" }}),
+    }}),
+    env: kvEnv,
+  }});
+  const scan2Json = await scan2.json();
+  assert.equal(scan2Json.analysis.quota_exceeded, true);
+  assert.equal(scan2Json.quota.scans_used, 1);
+
+  const denyAdmin = await onRequest({{
+    request: new Request("https://example.test/api/admin/usage", {{
+      headers: {{ "X-Atelier-User-Email": "paid@example.test" }},
+    }}),
+    env: kvEnv,
+  }});
+  assert.equal(denyAdmin.status, 403);
+
+  const okAdmin = await onRequest({{
+    request: new Request("https://example.test/api/admin/usage", {{
+      headers: {{ "X-Atelier-User-Email": "admin@example.test" }},
+    }}),
+    env: kvEnv,
+  }});
+  assert.equal(okAdmin.status, 200);
+  const okAdminJson = await okAdmin.json();
+  assert.equal(okAdminJson.kv_backed, true);
+  assert.equal(okAdminJson.total_scans, 1);
+}} finally {{
+  globalThis.fetch = origKvFetch;
+}}
 
 assert.deepEqual(ai.GEMINI_TEXT_VISION_MODELS, {json.dumps(list(GEMINI_TEXT_VISION_MODELS))});
 assert.deepEqual(ai.GEMINI_IMAGE_MODELS, {json.dumps(list(GEMINI_IMAGE_MODELS))});

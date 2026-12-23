@@ -1,4 +1,4 @@
-"""Allowlist, guest mode, and developer-role access control (stateless config)."""
+"""Allowlist, guest mode, and 4-tier role-based access control (stateless config)."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _parse_email_set(env_vars: tuple[str, ...], default_set: Set[str]) -> Set[st
 
 
 def get_admin_emails() -> Set[str]:
-    """Return the normalized set of admin emails with full features and dev key access."""
+    """Return the normalized set of admin emails with full features and unlimited AI access."""
     return _parse_email_set(
         ("ADMIN_EMAILS", "ATELIER_ADMIN_EMAILS", "DEVELOPER_EMAILS", "ATELIER_DEVELOPER_EMAILS"),
         DEFAULT_DEVELOPERS,
@@ -74,7 +74,7 @@ def get_tier2_emails() -> Set[str]:
 
 
 def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]:
-    """Check whether `email` is allowlisted, its tier, a guest session, or blocked."""
+    """Check whether `email` is allowlisted, its tier (0-3), a guest session, or blocked."""
     clean = (email or "").strip().lower()
     if clean == GUEST_EMAIL:
         return {
@@ -96,6 +96,8 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                 "trip_planner": False,
                 "piece_suggester": False,
                 "owner_ai_key": False,
+                "unlimited_ai": False,
+                "admin_usage_view": False,
             },
         }
 
@@ -117,6 +119,8 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                 "trip_planner": False,
                 "piece_suggester": False,
                 "owner_ai_key": False,
+                "unlimited_ai": False,
+                "admin_usage_view": False,
             },
             "error": "A valid allowlisted email address is required.",
         }
@@ -147,6 +151,8 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                 "trip_planner": False,
                 "piece_suggester": False,
                 "owner_ai_key": False,
+                "unlimited_ai": False,
+                "admin_usage_view": False,
             },
             "error": f"'{clean}' is not on the Tanuki Wardrobe allowlist.",
         }
@@ -161,7 +167,7 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                 "is_admin": True,
                 "is_developer": True,
                 "is_paid": True,
-                "role": "developer",
+                "role": "admin",
                 "tier": 0,
                 "tier_label": "Admin (Previewing Tier 0 · Guest)",
                 "max_wardrobe_items": 200,
@@ -173,6 +179,8 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                     "trip_planner": False,
                     "piece_suggester": False,
                     "owner_ai_key": False,
+                    "unlimited_ai": False,
+                    "admin_usage_view": True,
                 },
             }
         if override_str == "1":
@@ -183,7 +191,7 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                 "is_admin": True,
                 "is_developer": True,
                 "is_paid": True,
-                "role": "developer",
+                "role": "admin",
                 "tier": 1,
                 "tier_label": "Admin (Previewing Tier 1 · Free)",
                 "max_wardrobe_items": 400,
@@ -195,6 +203,32 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                     "trip_planner": False,
                     "piece_suggester": False,
                     "owner_ai_key": False,
+                    "unlimited_ai": False,
+                    "admin_usage_view": True,
+                },
+            }
+        if override_str == "2":
+            return {
+                "allowed": True,
+                "email": clean,
+                "is_guest": False,
+                "is_admin": True,
+                "is_developer": True,
+                "is_paid": True,
+                "role": "admin",
+                "tier": 2,
+                "tier_label": "Admin (Previewing Tier 2 · Paid 100/wk)",
+                "max_wardrobe_items": 400,
+                "features": {
+                    "all_features": False,
+                    "developer_tools": True,
+                    "cloud_storage": True,
+                    "fashion_trends": True,
+                    "trip_planner": True,
+                    "piece_suggester": True,
+                    "owner_ai_key": True,
+                    "unlimited_ai": False,
+                    "admin_usage_view": True,
                 },
             }
         return {
@@ -204,9 +238,9 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
             "is_admin": True,
             "is_developer": True,
             "is_paid": True,
-            "role": "developer",
-            "tier": 2,
-            "tier_label": "Admin (Tier 2 · Paid + Dev Key)",
+            "role": "admin",
+            "tier": 3,
+            "tier_label": "Admin (Tier 3 · Unlimited)",
             "max_wardrobe_items": None,
             "features": {
                 "all_features": True,
@@ -216,6 +250,8 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                 "trip_planner": True,
                 "piece_suggester": True,
                 "owner_ai_key": True,
+                "unlimited_ai": True,
+                "admin_usage_view": True,
             },
         }
 
@@ -229,7 +265,7 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
             "is_paid": True,
             "role": "paid",
             "tier": 2,
-            "tier_label": "Paid Tier · Dev Key",
+            "tier_label": "Paid Tier · 100/wk Dev Key",
             "max_wardrobe_items": 400,
             "features": {
                 "all_features": False,
@@ -239,6 +275,8 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
                 "trip_planner": True,
                 "piece_suggester": True,
                 "owner_ai_key": True,
+                "unlimited_ai": False,
+                "admin_usage_view": False,
             },
         }
 
@@ -261,5 +299,7 @@ def evaluate_access(email: str, dev_tier_override: Any = None) -> Dict[str, Any]
             "trip_planner": False,
             "piece_suggester": False,
             "owner_ai_key": False,
+            "unlimited_ai": False,
+            "admin_usage_view": False,
         },
     }

@@ -449,6 +449,7 @@
 
           <div id="ai-status-banner" class="info-banner"></div>
           <div id="ai-quota-disclaimer" class="ai-quota-disclaimer hidden"></div>
+          <div id="upload-quota-meter" class="quota-meter-card hidden" aria-live="polite"></div>
           <div id="upload-api-reminder" class="info-banner api-reminder-banner hidden">
             <span><strong>Want smarter photo scanning?</strong> Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings for richer garment, fabric, and style descriptions.</span>
             <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
@@ -1195,6 +1196,7 @@
           <div class="card stack-form">
             <h3>Account Tier &amp; Where Your Data Lives</h3>
             <div id="account-tier-banner" class="info-banner"></div>
+            <div id="account-quota-box" class="quota-meter-card hidden" aria-live="polite"></div>
             <div id="storage-detail-box" class="info-banner"></div>
 
             <div id="gdrive-upgrade-box" class="stack-form hidden">
@@ -1229,13 +1231,27 @@
               </p>
               <div id="dev-flags-list" class="stat-pill-grid" style="margin-top:0;"></div>
               <div class="field" style="margin-top:12px;">
-                <span>Developer Tier Preview</span>
+                <span>Admin / Developer Tier Preview</span>
                 <div class="quick-pills" id="dev-tier-pills" role="group" aria-label="Developer tier preview">
                   <button type="button" class="pill" data-dev-tier="0">Tier 0 (Guest)</button>
                   <button type="button" class="pill" data-dev-tier="1">Tier 1 (Free)</button>
-                  <button type="button" class="pill active" data-dev-tier="2">Tier 2 (Paid · Dev Key)</button>
+                  <button type="button" class="pill" data-dev-tier="2">Tier 2 (Paid · 100/wk)</button>
+                  <button type="button" class="pill active" data-dev-tier="3">Tier 3 (Admin · Unlimited)</button>
                 </div>
-                <small class="field-hint">Switch between Tier 1 (Free) and Tier 2 (Paid · Dev Key) to toggle locked views and live Owner Developer API key access (Tier 0 previews Guest Mode).</small>
+                <small class="field-hint">Preview Tier 0 (Guest), Tier 1 (Free), Tier 2 (Paid · 100/wk owner key throttle), or Tier 3 (Admin · Unlimited with zero throttling).</small>
+              </div>
+              <div id="admin-usage-section" class="admin-usage-section">
+                <div class="admin-usage-head">
+                  <strong>All Users Weekly AI Usage</strong>
+                  <div class="admin-usage-actions">
+                    <button type="button" id="admin-refresh-usage-btn" class="btn btn-sm btn-secondary">↻ Refresh</button>
+                    <button type="button" id="admin-reset-my-quota-btn" class="btn btn-sm btn-secondary">Reset My Counter</button>
+                  </div>
+                </div>
+                <div id="admin-usage-summary" class="stat-pill-grid"></div>
+                <div id="admin-usage-table-wrap" class="admin-usage-wrap">
+                  <p class="admin-usage-empty">Click Refresh to load weekly AI usage across accounts.</p>
+                </div>
               </div>
             </div>
           </div>

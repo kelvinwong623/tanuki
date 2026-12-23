@@ -2099,6 +2099,7 @@ def generate_explore_look(
     image_provider: str = "",
     openai_api_key: str = "",
     claude_api_key: str = "",
+    gemini_image_api_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Generate a new Explore lookbook card using the user's configured AI key(s)."""
     txt_provider, txt_key = _resolve_text_provider(
@@ -2140,10 +2141,11 @@ def generate_explore_look(
             "Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks."
         )
     )
+    eff_img_gemini_key = gemini_api_key if gemini_image_api_key is None else gemini_image_api_key
     img_provider, img_key = _resolve_image_provider(
         image_provider=image_provider,
         ai_provider=ai_provider,
-        gemini_api_key=gemini_api_key,
+        gemini_api_key=eff_img_gemini_key,
         openai_api_key=openai_api_key,
     )
     if img_key:

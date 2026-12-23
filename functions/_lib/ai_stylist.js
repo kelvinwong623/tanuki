@@ -1838,6 +1838,7 @@ export async function generateExploreLook({
   imageProvider = "",
   openaiApiKey = "",
   claudeApiKey = "",
+  geminiImageApiKey = undefined,
 }) {
   const { provider: txtProvider, apiKey: txtKey } = resolveTextProvider({
     aiProvider,
@@ -1896,10 +1897,11 @@ export async function generateExploreLook({
   const imgPrompt = hasRefPhoto
     ? `Using the person in the provided reference photo as the model (preserving their face, likeness, hair, and build), generate a full-body editorial fashion lookbook photograph of this exact person wearing: ${piecesDesc}. Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.`
     : `Full-body editorial fashion lookbook photograph of a stylish ${cleanGender} model wearing: ${piecesDesc}. Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.`;
+  const effImgGeminiKey = geminiImageApiKey === undefined ? geminiApiKey : geminiImageApiKey;
   const { provider: imgProvider, apiKey: imgKey } = resolveImageProvider({
     imageProvider,
     aiProvider,
-    geminiApiKey,
+    geminiApiKey: effImgGeminiKey,
     openaiApiKey,
   });
   const imgRes = imgKey

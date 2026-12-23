@@ -1,6 +1,6 @@
 """Stateless HTTP server and compute-only API for Atelier Wardrobe.
 
-Zero user data, photos, or accounts are stored on the server.
+Zero user wardrobe data, photos, or accounts are stored on the server.
 All user wardrobe items, images, and saved outfits reside exclusively
 in the user's browser (IndexedDB) or the user's own Google Drive.
 """
@@ -40,6 +40,7 @@ _load_local_env()
 from app.access import evaluate_access, verify_site_password
 from app.ai_stylist import (
     DEFAULT_SUBCATEGORIES,
+    TEXT_VISION_FEATURES,
     TREND_PROFILES,
     analyze_garment,
     check_ai_features,
@@ -56,12 +57,25 @@ from app.ai_stylist import (
     verify_gemini_api_key,
 )
 from app.color_utils import FASHION_COLORS
+from app.quota import (
+    get_quota_limits,
+    get_user_usage,
+    list_all_weekly_usage,
+    record_user_usage,
+    reset_user_usage,
+)
 from app.starter_wardrobe import build_starter_bundle
 from app.weather import fetch_weather_for_city, fetch_weather_for_coords, search_cities
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 MAX_BODY_BYTES = 20 * 1024 * 1024  # 20 MB in-memory payload for wardrobe recommendations/scans
+
+FREE_TIER_EXHAUSTED_RE = re.compile(r"quota|rate limit|429|resource_exhausted", re.I)
+FREE_TIER_EXHAUSTED_MSG = (
+    "Shared Free Tier Vision AI quota is temporarily exhausted (no paid credits were used). "
+    "Using Local Smart Scan until Google's Free Tier resets — or add your own API key in Settings."
+)
 
 
 def _extract_bearer_token(headers: Any) -> tuple[bool, str]:
@@ -136,61 +150,202 @@ def _redact_secrets(value: Any, secrets: list[str]) -> Any:
 
 
 def _get_server_ai_keys() -> Dict[str, str]:
-    """Return configured server-side AI keys from environment."""
+    """Return configured split server-side AI keys from environment."""
     return {
-        "gemini": os.environ.get("GEMINI_API_KEY", "").strip(),
+        "gemini_free": os.environ.get("GEMINI_FREE_API_KEY", "").strip(),
+        "gemini_paid": (
+            os.environ.get("GEMINI_PAID_API_KEY", "").strip()
+            or os.environ.get("GEMINI_API_KEY", "").strip()
+        ),
         "openai": os.environ.get("OPENAI_API_KEY", "").strip(),
         "claude": os.environ.get("CLAUDE_API_KEY", "").strip(),
     }
+
+
+def _scan_quota_warning(usage: Dict[str, Any]) -> str:
+    return (
+        f"Weekly Paid Tier AI scan limit reached ({usage['scans_used']}/{usage['scan_limit']} this week). "
+        "Resets Monday 00:00 UTC — fell back to Local Smart Scan, or add your own API key in Settings."
+    )
+
+
+def _studio_quota_warning(usage: Dict[str, Any]) -> str:
+    return (
+        f"Weekly Paid Tier Studio Photo limit reached ({usage['images_used']}/{usage['image_limit']} this week). "
+        "Resets Monday 00:00 UTC — use $0 Free Cutout or add your own API key in Settings."
+    )
+
+
+def _tryon_quota_warning(usage: Dict[str, Any]) -> str:
+    return (
+        f"Weekly Paid Tier Virtual Try-On limit reached ({usage['images_used']}/{usage['image_limit']} this week). "
+        "Resets Monday 00:00 UTC — or add your own API key in Settings."
+    )
 
 
 def _resolve_effective_ai_keys(
     body: Dict[str, Any],
     access: Dict[str, Any],
     headers: Any = None,
+    purpose: str = "vision",
 ) -> Dict[str, Any]:
-    """Resolve personal BYOK keys and gated owner server keys for a request."""
+    """Resolve personal BYOK keys (always unthrottled) and split/gated owner server keys."""
     user_gemini = str(body.get("gemini_api_key") or "").strip()
     user_openai = str(body.get("openai_api_key") or "").strip()
     user_claude = str(body.get("claude_api_key") or "").strip()
 
+    has_any_personal = bool(user_gemini or user_openai or user_claude)
+    has_personal_image = bool(user_gemini or user_openai)
+
     server_keys = _get_server_ai_keys()
-    owner_key_allowed = bool(access.get("features", {}).get("owner_ai_key"))
-    needs_fallback = (
-        (not user_gemini and bool(server_keys["gemini"]))
-        or (not user_openai and bool(server_keys["openai"]))
-        or (not user_claude and bool(server_keys["claude"]))
-    )
+    features = access.get("features") or {}
+    owner_key_allowed = bool(features.get("owner_ai_key"))
+    unlimited_ai = bool(features.get("unlimited_ai"))
+    email = str(access.get("email") or "")
+
+    if purpose == "vision":
+        needs_fallback = (not has_any_personal) and bool(server_keys["gemini_free"])
+    elif purpose == "image":
+        needs_fallback = (not has_personal_image) and bool(server_keys["gemini_paid"] or server_keys["openai"])
+    elif purpose == "explore":
+        needs_fallback = (
+            ((not has_any_personal) and bool(server_keys["gemini_free"]))
+            or ((not has_personal_image) and bool(server_keys["gemini_paid"] or server_keys["openai"]))
+        )
+    elif purpose == "check":
+        needs_fallback = any(server_keys.values())
+    else:
+        needs_fallback = False
 
     if owner_key_allowed and needs_fallback:
         has_bearer, token = _extract_bearer_token(headers)
         if has_bearer:
-            owner_key_allowed = _verify_google_bearer_email(token, str(access.get("email") or ""))
+            owner_key_allowed = _verify_google_bearer_email(token, email)
         elif os.environ.get("REQUIRE_OAUTH_FOR_OWNER_KEY", "").strip().lower() == "true":
             owner_key_allowed = False
 
     gemini_key = user_gemini
     openai_key = user_openai
     claude_key = user_claude
+    gemini_image_key: Optional[str] = None
     using_owner_key = False
+    used_owner_free_vision = False
+    used_owner_paid_image = False
+    quota_exceeded = False
+    quota_warning: Optional[str] = None
+    image_quota_exceeded = False
+    image_quota_warning: Optional[str] = None
+    usage: Optional[Dict[str, Any]] = None
 
-    if owner_key_allowed:
-        if not gemini_key and server_keys["gemini"]:
-            gemini_key = server_keys["gemini"]
-            using_owner_key = True
-        if not openai_key and server_keys["openai"]:
-            openai_key = server_keys["openai"]
-            using_owner_key = True
-        if not claude_key and server_keys["claude"]:
-            claude_key = server_keys["claude"]
-            using_owner_key = True
+    if purpose == "check":
+        if owner_key_allowed and needs_fallback:
+            return {
+                "gemini_free_api_key": server_keys["gemini_free"],
+                "gemini_paid_api_key": server_keys["gemini_paid"],
+                "openai_api_key": server_keys["openai"],
+                "claude_api_key": server_keys["claude"],
+                "using_owner_key": True,
+            }
+        return {
+            "gemini_free_api_key": "",
+            "gemini_paid_api_key": "",
+            "openai_api_key": "",
+            "claude_api_key": "",
+            "using_owner_key": False,
+        }
+
+    if owner_key_allowed and needs_fallback:
+        usage = get_user_usage(email, access)
+
+    if purpose == "vision":
+        if (not has_any_personal) and owner_key_allowed and server_keys["gemini_free"]:
+            assert usage is not None
+            if (not unlimited_ai) and usage["scans_used"] >= usage["scan_limit"]:
+                quota_exceeded = True
+                quota_warning = _scan_quota_warning(usage)
+            else:
+                gemini_key = server_keys["gemini_free"]
+                using_owner_key = True
+                used_owner_free_vision = True
+    elif purpose == "image":
+        if (not has_personal_image) and owner_key_allowed and (server_keys["gemini_paid"] or server_keys["openai"]):
+            assert usage is not None
+            if (not unlimited_ai) and usage["images_used"] >= usage["image_limit"]:
+                quota_exceeded = True
+                quota_warning = _studio_quota_warning(usage)
+            else:
+                if server_keys["gemini_paid"]:
+                    gemini_key = server_keys["gemini_paid"]
+                if server_keys["openai"]:
+                    openai_key = server_keys["openai"]
+                using_owner_key = True
+                used_owner_paid_image = True
+    elif purpose == "explore":
+        gemini_image_key = user_gemini if has_personal_image else ""
+        if (not has_any_personal) and owner_key_allowed and server_keys["gemini_free"]:
+            assert usage is not None
+            if (not unlimited_ai) and usage["scans_used"] >= usage["scan_limit"]:
+                quota_exceeded = True
+                quota_warning = _scan_quota_warning(usage)
+            else:
+                gemini_key = server_keys["gemini_free"]
+                using_owner_key = True
+                used_owner_free_vision = True
+        if (not has_personal_image) and owner_key_allowed and (server_keys["gemini_paid"] or server_keys["openai"]):
+            assert usage is not None
+            if (not unlimited_ai) and usage["images_used"] >= usage["image_limit"]:
+                image_quota_exceeded = True
+                image_quota_warning = _studio_quota_warning(usage)
+                gemini_image_key = ""
+            else:
+                gemini_image_key = server_keys["gemini_paid"]
+                if server_keys["openai"]:
+                    openai_key = server_keys["openai"]
+                using_owner_key = True
+                used_owner_paid_image = True
 
     return {
         "gemini_api_key": gemini_key,
+        "gemini_image_api_key": gemini_image_key,
         "openai_api_key": openai_key,
         "claude_api_key": claude_key,
         "using_owner_key": using_owner_key,
+        "used_owner_free_vision": used_owner_free_vision,
+        "used_owner_paid_image": used_owner_paid_image,
+        "quota_exceeded": quota_exceeded,
+        "quota_warning": quota_warning,
+        "image_quota_exceeded": image_quota_exceeded,
+        "image_quota_warning": image_quota_warning,
+        "quota": usage,
     }
+
+
+def _apply_vision_usage_tracking(
+    result: Dict[str, Any],
+    eff_keys: Dict[str, Any],
+    access: Dict[str, Any],
+    *,
+    source_key: str = "ai_source",
+    charge_when_no_warning: bool = True,
+) -> Dict[str, Any]:
+    """Attach quota/free-tier flags and increment weekly counters when owner Free Vision key ran."""
+    email = str(access.get("email") or "")
+    if eff_keys.get("quota_exceeded"):
+        result["quota_exceeded"] = True
+        result["ai_warning"] = eff_keys.get("quota_warning")
+        return get_user_usage(email, access)
+
+    if eff_keys.get("used_owner_free_vision"):
+        warn = str(result.get("ai_warning") or "")
+        if warn and FREE_TIER_EXHAUSTED_RE.search(warn):
+            result["free_tier_exhausted"] = True
+            result["ai_warning"] = FREE_TIER_EXHAUSTED_MSG
+            return record_user_usage(email, access, free_tier_hits_delta=1)
+        src = str(result.get(source_key) or "")
+        if src == "gemini" or (charge_when_no_warning and not warn and src not in ("quality-check", "local-smart-scan", "local", "smart-engine")):
+            return record_user_usage(email, access, scans_delta=1)
+
+    return get_user_usage(email, access)
 
 
 class AtelierStatelessHandler(BaseHTTPRequestHandler):
@@ -254,7 +409,9 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     {
                         "status": "ok",
                         "storage_mode": "zero-server-storage",
-                        "has_server_gemini_key": bool(server_keys["gemini"]),
+                        "has_server_free_vision_key": bool(server_keys["gemini_free"]),
+                        "has_server_paid_image_key": bool(server_keys["gemini_paid"] or server_keys["openai"]),
+                        "has_server_gemini_key": bool(server_keys["gemini_free"] or server_keys["gemini_paid"]),
                         "has_server_openai_key": bool(server_keys["openai"]),
                         "has_server_claude_key": bool(server_keys["claude"]),
                     },
@@ -263,13 +420,19 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
 
             if path == "/api/config":
                 server_keys = _get_server_ai_keys()
+                limits = get_quota_limits()
                 self._send_json(
                     200,
                     {
                         "google_client_id": os.environ.get("GOOGLE_CLIENT_ID", "").strip(),
-                        "has_server_gemini_key": bool(server_keys["gemini"]),
+                        "has_server_free_vision_key": bool(server_keys["gemini_free"]),
+                        "has_server_paid_image_key": bool(server_keys["gemini_paid"] or server_keys["openai"]),
+                        "has_server_gemini_key": bool(server_keys["gemini_free"] or server_keys["gemini_paid"]),
                         "has_server_openai_key": bool(server_keys["openai"]),
                         "has_server_claude_key": bool(server_keys["claude"]),
+                        "owner_weekly_scan_limit": limits["scan_limit"],
+                        "owner_weekly_image_limit": limits["image_limit"],
+                        "kv_quota_enabled": False,
                         "storage_policy": "zero-server-storage",
                         "default_subcategories": DEFAULT_SUBCATEGORIES,
                         "fashion_colors": [
@@ -278,6 +441,45 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         ],
                     },
                 )
+                return
+
+            if path == "/api/quota":
+                user_email = str(
+                    self.headers.get("X-Atelier-User-Email")
+                    or (query.get("email") or [""])[0]
+                    or ""
+                )
+                dev_tier = self.headers.get("X-Atelier-Dev-Tier")
+                access = evaluate_access(user_email, dev_tier_override=dev_tier)
+                if not access["allowed"]:
+                    self._send_json(403, access)
+                    return
+                server_keys = _get_server_ai_keys()
+                usage = get_user_usage(access["email"], access)
+                self._send_json(
+                    200,
+                    {
+                        **usage,
+                        "has_server_free_vision_key": bool(server_keys["gemini_free"]),
+                        "has_server_paid_image_key": bool(server_keys["gemini_paid"] or server_keys["openai"]),
+                        "has_server_openai_key": bool(server_keys["openai"]),
+                        "has_server_claude_key": bool(server_keys["claude"]),
+                    },
+                )
+                return
+
+            if path == "/api/admin/usage":
+                user_email = str(
+                    self.headers.get("X-Atelier-User-Email")
+                    or (query.get("email") or [""])[0]
+                    or ""
+                )
+                dev_tier = self.headers.get("X-Atelier-Dev-Tier")
+                access = evaluate_access(user_email, dev_tier_override=dev_tier)
+                if not access["allowed"] or not access.get("is_admin"):
+                    self._send_json(403, {"error": "Admin access required."})
+                    return
+                self._send_json(200, list_all_weekly_usage())
                 return
 
             if path == "/api/trends":
@@ -361,6 +563,9 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Invalid JSON body."})
             return
 
+        server_keys = _get_server_ai_keys()
+        server_secret_list = list(server_keys.values())
+
         try:
             if path == "/api/access/unlock":
                 ok = verify_site_password(str(body.get("password", "")))
@@ -373,6 +578,22 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
             if path == "/api/access/verify":
                 access = evaluate_access(str(body.get("email", "")))
                 self._send_json(200 if access["allowed"] else 403, access)
+                return
+
+            if path == "/api/admin/usage/reset":
+                user_email = str(
+                    self.headers.get("X-Atelier-User-Email")
+                    or body.get("user_email")
+                    or ""
+                )
+                dev_tier = self.headers.get("X-Atelier-Dev-Tier")
+                access = evaluate_access(user_email, dev_tier_override=dev_tier)
+                if not access["allowed"] or not access.get("is_admin"):
+                    self._send_json(403, {"error": "Admin access required."})
+                    return
+                target_email = str(body.get("email") or access.get("email") or "")
+                reset_res = reset_user_usage(target_email)
+                self._send_json(200, {**reset_res, "usage": list_all_weekly_usage()})
                 return
 
             if path in (
@@ -470,30 +691,72 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     access.get("features", {}).get("owner_ai_key")
                 )
                 if wants_owner_key:
-                    eff_keys = _resolve_effective_ai_keys({}, access, self.headers)
-                    resolved_key = ""
-                    resolved_provider = provider
-                    if provider == "auto":
-                        for cand in ("gemini", "openai", "claude"):
-                            cand_key = eff_keys.get(f"{cand}_api_key", "")
-                            if cand_key:
-                                resolved_key = cand_key
-                                resolved_provider = cand
-                                break
-                    elif provider in ("gemini", "openai", "claude"):
-                        resolved_key = eff_keys.get(f"{provider}_api_key", "")
-                    if resolved_key:
-                        result = check_ai_features(provider=resolved_provider, api_key=resolved_key)
-                        result["using_owner_key"] = True
-                        result = _redact_secrets(
-                            result,
-                            [
-                                resolved_key,
-                                *list(_get_server_ai_keys().values()),
-                            ],
-                        )
-                        self._send_json(200 if result.get("valid") else 400, result)
-                        return
+                    eff_keys = _resolve_effective_ai_keys({}, access, self.headers, purpose="check")
+                    if eff_keys.get("using_owner_key"):
+                        free_key = eff_keys.get("gemini_free_api_key", "")
+                        paid_key = eff_keys.get("gemini_paid_api_key", "")
+
+                        if provider in ("gemini", "auto") and (free_key or paid_key):
+                            if free_key and paid_key:
+                                free_res = check_ai_features(provider="gemini", api_key=free_key)
+                                paid_res = check_ai_features(provider="gemini", api_key=paid_key)
+                                tv = free_res.get("text_vision") or {}
+                                ig = paid_res.get("image_gen") or {}
+                                valid = bool(tv.get("ok") or ig.get("ok"))
+                                result = {
+                                    "valid": valid,
+                                    "provider": "gemini",
+                                    "error": None if valid else (tv.get("error") or ig.get("error")),
+                                    "text_vision": tv,
+                                    "image_gen": ig,
+                                    "using_owner_key": True,
+                                    "split_keys": True,
+                                }
+                            elif free_key:
+                                result = check_ai_features(provider="gemini", api_key=free_key)
+                                result["using_owner_key"] = True
+                                result["split_keys"] = False
+                            else:
+                                paid_res = check_ai_features(provider="gemini", api_key=paid_key)
+                                ig = paid_res.get("image_gen") or {}
+                                tv_err = "GEMINI_FREE_API_KEY not set — Paid key is reserved strictly for Studio Images."
+                                tv = {
+                                    "ok": False,
+                                    "model": None,
+                                    "features": list(TEXT_VISION_FEATURES),
+                                    "error": tv_err,
+                                }
+                                valid = bool(ig.get("ok"))
+                                result = {
+                                    "valid": valid,
+                                    "provider": "gemini",
+                                    "error": None if valid else tv_err,
+                                    "text_vision": tv,
+                                    "image_gen": ig,
+                                    "using_owner_key": True,
+                                    "split_keys": True,
+                                }
+                            result = _redact_secrets(result, server_secret_list)
+                            self._send_json(200 if result.get("valid") else 400, result)
+                            return
+
+                        resolved_key = ""
+                        resolved_provider = provider
+                        if provider == "auto":
+                            for cand in ("openai", "claude"):
+                                cand_key = eff_keys.get(f"{cand}_api_key", "")
+                                if cand_key:
+                                    resolved_key = cand_key
+                                    resolved_provider = cand
+                                    break
+                        elif provider in ("openai", "claude"):
+                            resolved_key = eff_keys.get(f"{provider}_api_key", "")
+                        if resolved_key:
+                            result = check_ai_features(provider=resolved_provider, api_key=resolved_key)
+                            result["using_owner_key"] = True
+                            result = _redact_secrets(result, [resolved_key, *server_secret_list])
+                            self._send_json(200 if result.get("valid") else 400, result)
+                            return
 
                 self._send_json(
                     400,
@@ -509,7 +772,19 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/studio-photo":
-                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="image")
+                if eff_keys.get("quota_exceeded"):
+                    self._send_json(
+                        200,
+                        {
+                            "imageUrl": None,
+                            "provider": None,
+                            "quota_exceeded": True,
+                            "warning": eff_keys.get("quota_warning"),
+                            "quota": eff_keys.get("quota"),
+                        },
+                    )
+                    return
                 result = generate_studio_garment_photo(
                     image_data=str(body.get("image_data", "")),
                     side=str(body.get("side", "front")),
@@ -525,7 +800,12 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     claude_api_key=eff_keys["claude_api_key"],
                 )
                 if eff_keys["using_owner_key"]:
-                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
+                    result = _redact_secrets(result, server_secret_list)
+                if eff_keys["used_owner_paid_image"] and bool(result.get("imageUrl")):
+                    quota = record_user_usage(access["email"], access, images_delta=1)
+                else:
+                    quota = get_user_usage(access["email"], access)
+                result["quota"] = quota
                 self._send_json(200, result)
                 return
 
@@ -534,7 +814,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 if not isinstance(wardrobe, list):
                     self._send_json(400, {"error": "Wardrobe must be a list of items."})
                     return
-                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="vision")
                 result = suggest_wardrobe_additions(
                     wardrobe=wardrobe,
                     goal=str(body.get("goal", "expand_style")),
@@ -549,7 +829,10 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     claude_api_key=eff_keys["claude_api_key"],
                 )
                 if eff_keys["using_owner_key"]:
-                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
+                    result = _redact_secrets(result, server_secret_list)
+                result["quota"] = _apply_vision_usage_tracking(
+                    result, eff_keys, access, source_key="source", charge_when_no_warning=False
+                )
                 self._send_json(200, result)
                 return
 
@@ -560,7 +843,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     return
                 occasions = body.get("occasions")
                 occ_list = occasions if isinstance(occasions, list) else [str(occasions or "")]
-                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="vision")
                 result = plan_trip_packing(
                     wardrobe=wardrobe,
                     destination=str(body.get("destination", "")),
@@ -576,7 +859,10 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     claude_api_key=eff_keys["claude_api_key"],
                 )
                 if eff_keys["using_owner_key"]:
-                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
+                    result = _redact_secrets(result, server_secret_list)
+                result["quota"] = _apply_vision_usage_tracking(
+                    result, eff_keys, access, source_key="source", charge_when_no_warning=bool(wardrobe)
+                )
                 self._send_json(200, result)
                 return
 
@@ -596,7 +882,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 raw_hexes = body.get("extracted_hexes")
                 hex_list = [str(x) for x in raw_hexes] if isinstance(raw_hexes, list) else None
                 existing_subcats = body.get("existing_subcategories")
-                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="vision")
                 result = analyze_garment(
                     image_b64=image_b64,
                     mime_type=mime,
@@ -616,8 +902,11 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     claude_api_key=eff_keys["claude_api_key"],
                 )
                 if eff_keys["using_owner_key"]:
-                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
-                self._send_json(200, {"analysis": result})
+                    result = _redact_secrets(result, server_secret_list)
+                quota = _apply_vision_usage_tracking(
+                    result, eff_keys, access, source_key="ai_source", charge_when_no_warning=True
+                )
+                self._send_json(200, {"analysis": result, "quota": quota})
                 return
 
             if path == "/api/recommend":
@@ -625,8 +914,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 if not isinstance(wardrobe, list):
                     self._send_json(400, {"error": "Wardrobe must be a list of items."})
                     return
-                # Strip base64 image payloads if client accidentally included them; keep light metadata
-                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="vision")
                 result = recommend_outfits(
                     wardrobe=wardrobe,
                     occasion=str(body.get("occasion", "")),
@@ -642,29 +930,68 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     claude_api_key=eff_keys["claude_api_key"],
                 )
                 if eff_keys["using_owner_key"]:
-                    result = _redact_secrets(result, list(_get_server_ai_keys().values()))
+                    result = _redact_secrets(result, server_secret_list)
+                result["quota"] = _apply_vision_usage_tracking(
+                    result, eff_keys, access, source_key="ai_source", charge_when_no_warning=bool(wardrobe)
+                )
                 self._send_json(200, result)
                 return
 
             if path == "/api/explore-generate":
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="explore")
+                if eff_keys.get("quota_exceeded"):
+                    self._send_json(
+                        429,
+                        {
+                            "error": eff_keys.get("quota_warning"),
+                            "quota_exceeded": True,
+                            "quota": eff_keys.get("quota"),
+                        },
+                    )
+                    return
                 try:
-                    eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                     look = generate_explore_look(
                         gender=str(body.get("gender", "female")),
                         category=str(body.get("category", "all")),
                         style_prompt=str(body.get("style_prompt", "")),
                         model_photo_data=str(body.get("model_photo_data", "")),
                         gemini_api_key=eff_keys["gemini_api_key"],
+                        gemini_image_api_key=eff_keys["gemini_image_api_key"],
                         ai_provider=str(body.get("ai_provider", "")),
                         image_provider=str(body.get("image_provider", "")),
                         openai_api_key=eff_keys["openai_api_key"],
                         claude_api_key=eff_keys["claude_api_key"],
                     )
                     if eff_keys["using_owner_key"]:
-                        look = _redact_secrets(look, list(_get_server_ai_keys().values()))
-                    self._send_json(200, {"look": look})
+                        look = _redact_secrets(look, server_secret_list)
+                    if eff_keys.get("image_quota_exceeded"):
+                        look["image_quota_exceeded"] = True
+                        look["image_warning"] = eff_keys.get("image_quota_warning")
+                    scans_delta = 1 if eff_keys["used_owner_free_vision"] else 0
+                    images_delta = 1 if (eff_keys["used_owner_paid_image"] and bool(look.get("imageGeneratedByUserKey"))) else 0
+                    if scans_delta or images_delta:
+                        quota = record_user_usage(
+                            access["email"],
+                            access,
+                            scans_delta=scans_delta,
+                            images_delta=images_delta,
+                        )
+                    else:
+                        quota = get_user_usage(access["email"], access)
+                    self._send_json(200, {"look": look, "quota": quota})
                 except ValueError as exc:
-                    msg = _redact_secrets(str(exc), list(_get_server_ai_keys().values()))
+                    msg = _redact_secrets(str(exc), server_secret_list)
+                    if eff_keys["used_owner_free_vision"] and FREE_TIER_EXHAUSTED_RE.search(msg):
+                        quota = record_user_usage(access["email"], access, free_tier_hits_delta=1)
+                        self._send_json(
+                            429,
+                            {
+                                "error": FREE_TIER_EXHAUSTED_MSG,
+                                "free_tier_exhausted": True,
+                                "quota": quota,
+                            },
+                        )
+                        return
                     self._send_json(400, {"error": msg})
                 return
 
@@ -695,7 +1022,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/validate-person-photo":
-                eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="vision")
                 res = validate_person_photo(
                     image_data=str(body.get("image_data", "")),
                     gemini_api_key=eff_keys["gemini_api_key"],
@@ -705,15 +1032,29 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     claude_api_key=eff_keys["claude_api_key"],
                 )
                 if eff_keys["using_owner_key"]:
-                    res = _redact_secrets(res, list(_get_server_ai_keys().values()))
+                    res = _redact_secrets(res, server_secret_list)
+                res["quota"] = _apply_vision_usage_tracking(
+                    res, eff_keys, access, source_key="source", charge_when_no_warning=False
+                )
                 if not res.get("valid"):
                     res["error"] = res.get("reason") or "Invalid person photo."
                 self._send_json(200 if res.get("valid") else 400, res)
                 return
 
             if path == "/api/explore-tryon":
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="image")
+                if eff_keys.get("quota_exceeded"):
+                    usage = eff_keys.get("quota") or get_user_usage(access["email"], access)
+                    self._send_json(
+                        429,
+                        {
+                            "error": _tryon_quota_warning(usage),
+                            "quota_exceeded": True,
+                            "quota": usage,
+                        },
+                    )
+                    return
                 try:
-                    eff_keys = _resolve_effective_ai_keys(body, access, self.headers)
                     res = generate_trend_tryon(
                         title=str(body.get("title", "")),
                         pieces=body.get("pieces") if isinstance(body.get("pieces"), list) else [],
@@ -725,16 +1066,21 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         claude_api_key=eff_keys["claude_api_key"],
                     )
                     if eff_keys["using_owner_key"]:
-                        res = _redact_secrets(res, list(_get_server_ai_keys().values()))
+                        res = _redact_secrets(res, server_secret_list)
+                    if eff_keys["used_owner_paid_image"] and bool(res.get("imageUrl")):
+                        quota = record_user_usage(access["email"], access, images_delta=1)
+                    else:
+                        quota = get_user_usage(access["email"], access)
+                    res["quota"] = quota
                     self._send_json(200, res)
                 except ValueError as exc:
-                    msg = _redact_secrets(str(exc), list(_get_server_ai_keys().values()))
+                    msg = _redact_secrets(str(exc), server_secret_list)
                     self._send_json(400, {"error": msg})
                 return
 
             self._send_json(404, {"error": "Endpoint not found."})
         except Exception as exc:
-            msg = _redact_secrets(f"Server error: {exc}", list(_get_server_ai_keys().values()))
+            msg = _redact_secrets(f"Server error: {exc}", server_secret_list)
             self._send_json(500, {"error": msg})
 
 

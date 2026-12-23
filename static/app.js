@@ -68,9 +68,16 @@ const state = {
     has_server_gemini_key: false,
     has_server_openai_key: false,
     has_server_claude_key: false,
+    has_server_free_vision_key: false,
+    has_server_paid_image_key: false,
+    owner_weekly_scan_limit: 100,
+    owner_weekly_image_limit: 100,
+    kv_quota_enabled: false,
     default_subcategories: FALLBACK_SUBCATEGORIES,
     fashion_colors: FALLBACK_FASHION_COLORS,
   },
+  quota: null,
+  adminUsage: null,
   settings: {
     name: "My Wardrobe",
     email: "",
@@ -169,7 +176,9 @@ async function api(path, options = {}) {
     "Content-Type": "application/json",
     ...(state.access?.email ? { "X-Atelier-User-Email": state.access.email } : {}),
     ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-    ...(devOverride === "0" || devOverride === "1" || devOverride === "2" ? { "X-Atelier-Dev-Tier": devOverride } : {}),
+    ...(devOverride === "0" || devOverride === "1" || devOverride === "2" || devOverride === "3"
+      ? { "X-Atelier-Dev-Tier": devOverride }
+      : {}),
     ...(options.headers || {}),
   };
   const res = await fetch(path, {
@@ -1052,6 +1061,9 @@ async function bootstrap() {
 
 function showBlockedScreen() {
   state.access = { allowed: false, email: "", is_guest: false, is_developer: false, role: "blocked", features: {} };
+  state.quota = null;
+  state.adminUsage = null;
+  renderQuotaMeters();
   $("#auth-screen").classList.add("hidden");
   $("#setup-screen").classList.add("hidden");
   $("#app-shell").classList.add("hidden");
@@ -1337,6 +1349,10 @@ async function enterApp() {
   renderSavedOutfits();
   renderStats();
   switchView(state.settings.default_view || state.activeView || "wardrobe");
+  loadUserQuota();
+  if (isAdminOrDeveloper()) {
+    loadAdminUsage();
+  }
 }
 
 function updateStorageIndicators() {
@@ -1401,7 +1417,7 @@ function updateStarterSeedButton() {
 function getDevTierOverride() {
   if (!isAdminOrDeveloper()) return null;
   const raw = localStorage.getItem("atelier_dev_tier_override");
-  return raw === "0" ? 0 : raw === "1" ? 1 : raw === "2" ? 2 : 2;
+  return raw === "0" ? 0 : raw === "1" ? 1 : raw === "2" ? 2 : 3;
 }
 
 function hasFashionTrendsAccess() {
@@ -1424,13 +1440,26 @@ function hasOwnerAiKeyAccess() {
   return Boolean(state.access?.features?.owner_ai_key);
 }
 
+function hasUnlimitedAiAccess() {
+  if (isAdminOrDeveloper()) return getDevTierOverride() >= 3;
+  return Boolean(state.access?.features?.unlimited_ai);
+}
+
+function hasServerFreeVisionKey() {
+  return Boolean(state.serverConfig?.has_server_free_vision_key);
+}
+
+function hasServerPaidImageKey() {
+  return Boolean(state.serverConfig?.has_server_paid_image_key);
+}
+
 function getConfiguredServerProviders() {
   return ["gemini", "openai", "claude"].filter((p) => Boolean(state.serverConfig?.[`has_server_${p}_key`]));
 }
 
 function getServerAiProviders() {
   if (!hasOwnerAiKeyAccess()) return [];
-  return getConfiguredServerProviders();
+  return hasServerFreeVisionKey() ? ["gemini"] : [];
 }
 
 function getScanPhotoMode() {
@@ -1577,20 +1606,274 @@ function hasEffectiveTextAi() {
 function hasEffectiveImageAi() {
   return (
     Boolean(getActiveImageProvider().key) ||
-    (hasOwnerAiKeyAccess() && Boolean(state.serverConfig?.has_server_gemini_key || state.serverConfig?.has_server_openai_key))
+    (hasOwnerAiKeyAccess() && hasServerPaidImageKey())
   );
 }
 
 function isUsingOwnerKeyForText() {
-  return !getActiveTextProvider().key && getServerAiProviders().length > 0;
+  return (
+    !getActiveTextProvider().key &&
+    hasOwnerAiKeyAccess() &&
+    hasServerFreeVisionKey()
+  );
 }
 
 function isUsingOwnerKeyForImage() {
   return (
     !getActiveImageProvider().key &&
     hasOwnerAiKeyAccess() &&
-    Boolean(state.serverConfig?.has_server_gemini_key || state.serverConfig?.has_server_openai_key)
+    hasServerPaidImageKey()
   );
+}
+
+function getOwnerKeyLabelParts() {
+  const freeVision = hasServerFreeVisionKey();
+  const paidImg = hasServerPaidImageKey();
+  const paidImgProviders = [
+    state.serverConfig?.has_server_openai_key ? "OpenAI" : "",
+    state.serverConfig?.has_server_gemini_key ? "Gemini" : "",
+  ]
+    .filter(Boolean)
+    .join(" / ");
+  return {
+    freeVision,
+    paidImg,
+    paidImgLabel: paidImg ? `Paid Studio Image Key${paidImgProviders ? ` (${paidImgProviders})` : ""}` : "",
+  };
+}
+
+function applyQuotaUpdate(quota) {
+  if (quota && typeof quota === "object") {
+    state.quota = quota;
+    renderQuotaMeters();
+  }
+}
+
+function formatQuotaResetUtc(resetsAtUtc) {
+  if (!resetsAtUtc) return "Resets Mon 00:00 UTC";
+  const d = new Date(resetsAtUtc);
+  if (Number.isNaN(d.getTime())) return "Resets Mon 00:00 UTC";
+  const datePart = d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+  return `Resets Mon 00:00 UTC (${datePart})`;
+}
+
+function renderQuotaMeters() {
+  const containers = [$("#upload-quota-meter"), $("#account-quota-box")].filter(Boolean);
+  if (!containers.length) return;
+  const isGuest = Boolean(state.access?.is_guest);
+  const isDev = isAdminOrDeveloper();
+  const isSignedIn = Boolean(state.access?.allowed || isGuest);
+  if (!isSignedIn) {
+    containers.forEach((el) => {
+      el.classList.add("hidden");
+      el.innerHTML = "";
+    });
+    return;
+  }
+  const effectiveTier = isGuest ? 0 : isDev ? getDevTierOverride() : Number(state.access?.tier ?? 1);
+  const unlimited = hasUnlimitedAiAccess();
+  const { freeVision, paidImg } = getOwnerKeyLabelParts();
+  const q = state.quota;
+  const scanLimit = Number(q?.scan_limit ?? state.serverConfig?.owner_weekly_scan_limit ?? 100) || 100;
+  const imageLimit = Number(q?.image_limit ?? state.serverConfig?.owner_weekly_image_limit ?? 100) || 100;
+  const scansUsed = Math.max(0, Number(q?.scans_used ?? 0));
+  const imagesUsed = Math.max(0, Number(q?.images_used ?? 0));
+  const scansRemaining = Math.max(0, Number(q?.scans_remaining ?? scanLimit - scansUsed));
+  const imagesRemaining = Math.max(0, Number(q?.images_remaining ?? imageLimit - imagesUsed));
+  const kvTag = q && q.kv_backed === false ? " · Memory counter" : "";
+  const resetText = `${formatQuotaResetUtc(q?.resets_at_utc)}${kvTag}`;
+
+  const keyPillsHtml = `
+    <div class="quota-key-pills">
+      <span class="quota-key-pill ${freeVision ? "is-ready" : "is-missing"}">${freeVision ? "✓" : "○"} Free Vision Key ($0)</span>
+      <span class="quota-key-pill ${paidImg ? "is-ready" : "is-missing"}">${paidImg ? "✓" : "○"} Paid Studio Image Key</span>
+    </div>
+  `;
+
+  let html = "";
+  if (unlimited) {
+    const countText = q
+      ? `${scansUsed} scan${scansUsed === 1 ? "" : "s"} · ${imagesUsed} studio photo${imagesUsed === 1 ? "" : "s"} used this week`
+      : "Loading live weekly usage...";
+    html = `
+      <div class="quota-meter-head">
+        <span class="quota-meter-title">✓ Unlimited AI Quota (Admin · No Throttling)</span>
+        <span class="quota-meter-reset">${esc(q?.week_key ? `Week ${q.week_key}` : "Current Week")}${esc(kvTag)}</span>
+      </div>
+      <div class="quota-meter-row">
+        <strong>${esc(countText)}</strong>
+        <span>${esc(formatQuotaResetUtc(q?.resets_at_utc))}</span>
+      </div>
+      ${keyPillsHtml}
+      <p class="quota-meter-note">Owner keys run unthrottled on Tier 3 Admin. Switch preview to <strong>Tier 2 (Paid · 100/wk)</strong> in Settings to test the real weekly throttle.</p>
+    `;
+  } else if (effectiveTier === 2) {
+    const scanPct = Math.min(100, scanLimit > 0 ? Math.round((scansUsed / scanLimit) * 100) : 0);
+    const imgPct = Math.min(100, imageLimit > 0 ? Math.round((imagesUsed / imageLimit) * 100) : 0);
+    const scanBarCls = scanPct >= 100 ? "is-full" : scanPct >= 80 ? "is-warn" : "";
+    const imgBarCls = imgPct >= 100 ? "is-full" : imgPct >= 80 ? "is-warn" : "";
+    html = `
+      <div class="quota-meter-head">
+        <span class="quota-meter-title">Weekly Owner AI Quota (Tier 2 · Paid)</span>
+        <span class="quota-meter-reset">${esc(resetText)}</span>
+      </div>
+      <div class="quota-meter-grid">
+        <div class="quota-meter-item">
+          <div class="quota-meter-row">
+            <strong>Weekly AI Scans</strong>
+            <span>${scansUsed} / ${scanLimit} (${scansRemaining} left)</span>
+          </div>
+          <div class="quota-bar-track" role="progressbar" aria-valuenow="${scansUsed}" aria-valuemin="0" aria-valuemax="${scanLimit}" aria-label="Weekly AI Scans used">
+            <div class="quota-bar-fill ${scanBarCls}" style="width:${scanPct}%"></div>
+          </div>
+        </div>
+        <div class="quota-meter-item">
+          <div class="quota-meter-row">
+            <strong>Weekly Studio Photos</strong>
+            <span>${imagesUsed} / ${imageLimit} (${imagesRemaining} left)</span>
+          </div>
+          <div class="quota-bar-track" role="progressbar" aria-valuenow="${imagesUsed}" aria-valuemin="0" aria-valuemax="${imageLimit}" aria-label="Weekly Studio Photos used">
+            <div class="quota-bar-fill ${imgBarCls}" style="width:${imgPct}%"></div>
+          </div>
+        </div>
+      </div>
+      ${keyPillsHtml}
+      <p class="quota-meter-note">Owner keys throttle at ${scanLimit} scans/wk &amp; ${imageLimit} studio photos/wk (auto-falls back to Local Smart Scan / original photo). Personal BYOK API keys are unthrottled.</p>
+    `;
+  } else {
+    html = `
+      <div class="quota-meter-head">
+        <span class="quota-meter-title">Owner AI Keys Locked (${effectiveTier === 0 ? "Tier 0 · Guest" : "Tier 1 · Free"})</span>
+        <span class="quota-meter-reset">Local &amp; Cutout Unlimited</span>
+      </div>
+      <p class="quota-meter-note">Owner AI keys are reserved for Paid &amp; Admin tiers. <strong>Local Smart Scan</strong> and <strong>$0 Free Browser Cutout</strong> are unlimited${
+        effectiveTier === 0
+          ? ". Sign in with an allowlisted Google account to add a personal API key with zero site throttling."
+          : ", and adding a personal Gemini, OpenAI, or Claude API key in Settings unlocks AI with zero site throttling."
+      }</p>
+    `;
+  }
+
+  containers.forEach((el) => {
+    el.innerHTML = html;
+    el.classList.remove("hidden");
+  });
+}
+
+async function loadUserQuota() {
+  if (!state.access?.email && !state.access?.is_guest) return null;
+  try {
+    const data = await api("/api/quota");
+    if (data && typeof data === "object") {
+      state.quota = data;
+      if (typeof data.has_server_free_vision_key === "boolean") {
+        state.serverConfig.has_server_free_vision_key = data.has_server_free_vision_key;
+      }
+      if (typeof data.has_server_paid_image_key === "boolean") {
+        state.serverConfig.has_server_paid_image_key = data.has_server_paid_image_key;
+      }
+      renderQuotaMeters();
+      return data;
+    }
+  } catch {
+    renderQuotaMeters();
+  }
+  return null;
+}
+
+function renderAdminUsage() {
+  const summaryEl = $("#admin-usage-summary");
+  const wrapEl = $("#admin-usage-table-wrap");
+  if (!summaryEl || !wrapEl) return;
+  const data = state.adminUsage;
+  if (!data) {
+    summaryEl.innerHTML = "";
+    wrapEl.innerHTML = `<p class="admin-usage-empty">No usage snapshot loaded yet. Click ↻ Refresh to fetch this week's stats.</p>`;
+    return;
+  }
+  const scanLimit = Number(data.scan_limit ?? 100);
+  const imageLimit = Number(data.image_limit ?? 100);
+  summaryEl.innerHTML = [
+    `<span class="stat-pill">Week: <strong>${esc(data.week_key || "—")}</strong></span>`,
+    `<span class="stat-pill">Scans: <strong>${Number(data.total_scans ?? 0)}</strong></span>`,
+    `<span class="stat-pill">Studio Photos: <strong>${Number(data.total_images ?? 0)}</strong></span>`,
+    `<span class="stat-pill">Free-Tier 429s: <strong>${Number(data.total_free_tier_hits ?? 0)}</strong></span>`,
+    `<span class="stat-pill">Paid Cap: <strong>${scanLimit}/${imageLimit} wk</strong></span>`,
+    `<span class="stat-pill">Store: <strong>${data.kv_backed ? "Cloudflare KV" : "Memory"}</strong></span>`,
+  ].join("");
+
+  const users = Array.isArray(data.users) ? data.users : [];
+  if (!users.length) {
+    wrapEl.innerHTML = `<p class="admin-usage-empty">No AI usage recorded for ${esc(data.week_key || "this week")} yet.</p>`;
+    return;
+  }
+  const rowsHtml = users
+    .map((u) => {
+      const updatedStr = u.updated_at ? new Date(u.updated_at).toLocaleString() : "—";
+      const tierLabel = `T${Number(u.tier ?? 0)} · ${u.role || "user"}`;
+      return `
+        <tr>
+          <td>${esc(u.email || "unknown")}</td>
+          <td>${esc(tierLabel)}</td>
+          <td>${Number(u.scans_used ?? 0)}</td>
+          <td>${Number(u.images_used ?? 0)}</td>
+          <td>${Number(u.free_tier_hits ?? 0)}</td>
+          <td>${esc(updatedStr)}</td>
+          <td><button type="button" class="btn btn-secondary btn-sm admin-row-reset-btn" data-admin-reset-email="${esc(u.email || "")}">Reset</button></td>
+        </tr>
+      `;
+    })
+    .join("");
+  wrapEl.innerHTML = `
+    <table class="admin-usage-table" aria-label="All users weekly AI usage">
+      <thead>
+        <tr>
+          <th>Email</th>
+          <th>Tier</th>
+          <th>Scans</th>
+          <th>Studio Photos</th>
+          <th>Free-Tier 429s</th>
+          <th>Updated</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+  `;
+}
+
+async function loadAdminUsage() {
+  if (!isAdminOrDeveloper()) return null;
+  const wrapEl = $("#admin-usage-table-wrap");
+  try {
+    const data = await api("/api/admin/usage", {
+      headers: { "X-Atelier-Dev-Tier": "3" },
+    });
+    state.adminUsage = data;
+    renderAdminUsage();
+    return data;
+  } catch (err) {
+    if (wrapEl) {
+      wrapEl.innerHTML = `<p class="admin-usage-empty">Could not load usage: ${esc(err?.message || "request failed")}</p>`;
+    }
+    return null;
+  }
+}
+
+async function resetAdminUserQuota(email) {
+  const target = String(email || "").trim().toLowerCase();
+  if (!target || !isAdminOrDeveloper()) return;
+  try {
+    await api("/api/admin/usage/reset", {
+      method: "POST",
+      headers: { "X-Atelier-Dev-Tier": "3" },
+      body: JSON.stringify({ email: target }),
+    });
+    await Promise.all([loadUserQuota(), loadAdminUsage()]);
+    toast(`Reset weekly AI counter for ${target}.`);
+  } catch (err) {
+    toast(`Could not reset counter: ${err?.message || "request failed"}`, true);
+  }
 }
 
 function isAnyAiActive() {
@@ -1689,6 +1972,9 @@ async function requestStudioPhoto({
       ...getAiPayload(),
     }),
   });
+  if (res?.quota) {
+    applyQuotaUpdate(res.quota);
+  }
   if (res.imageUrl) {
     const compactStudio = await shrinkDataUrlForScan(res.imageUrl, 720, 0.86);
     return { ...res, imageUrl: compactStudio };
@@ -1722,20 +2008,22 @@ function syncStudioPhotoOptionUI() {
   if (!hasEffectiveImageAi()) {
     hint.textContent = getProviderKey("claude")
       ? "Claude does not generate images. Add a Paid Gemini or OpenAI key in Settings — or switch to Free Blank-BG Cutout ($0)."
-      : "Requires a Paid Gemini (~$0.034–$0.04/photo) or OpenAI (~$0.01–$0.05/photo) key or Owner Dev Key — or switch to Free Blank-BG Cutout ($0).";
+      : isUsingOwnerKeyForText()
+      ? "Owner Free Vision Key ($0) handles scanning only — no Paid Studio Image Key is configured. Add a personal Paid Gemini/OpenAI key or use Free Blank-BG Cutout ($0)."
+      : "Requires a Paid Gemini (~$0.034–$0.04/photo), OpenAI (~$0.01–$0.05/photo), or Owner Paid Studio Image Key — or switch to Free Blank-BG Cutout ($0).";
     return;
   }
   if (usingOwnerImg) {
-    const ownerImgList = [
-      state.serverConfig?.has_server_openai_key ? "OpenAI" : "",
-      state.serverConfig?.has_server_gemini_key ? "Gemini" : "",
-    ]
-      .filter(Boolean)
-      .join(" / ");
+    const { paidImgLabel } = getOwnerKeyLabelParts();
+    const quotaNote = hasUnlimitedAiAccess()
+      ? " · Admin Unlimited"
+      : state.quota && Number.isFinite(Number(state.quota.images_remaining))
+      ? ` · ${state.quota.images_remaining}/${state.quota.image_limit ?? 100} left this week`
+      : "";
     hint.textContent =
       totalPhotos > 0
-        ? `✓ Site Owner Dev Key (${ownerImgList}) ready for ${totalPhotos} staged photo${totalPhotos === 1 ? "" : "s"} (Front & Back).`
-        : `✓ Site Owner Dev Key (${ownerImgList}) ready for Front & Back blank-background studio photos.`;
+        ? `✓ Owner ${paidImgLabel}${quotaNote} ready for ${totalPhotos} staged photo${totalPhotos === 1 ? "" : "s"} (Front & Back).`
+        : `✓ Owner ${paidImgLabel}${quotaNote} ready for Front & Back blank-background studio photos.`;
     return;
   }
   const checked = lastFeatureResults[activeImg.provider];
@@ -1773,17 +2061,23 @@ function renderExploreTierInfo() {
     return;
   }
   if (isUsingOwnerKeyForImage()) {
+    const quotaTag = hasUnlimitedAiAccess()
+      ? " (Admin · Unlimited)"
+      : state.quota && Number.isFinite(Number(state.quota.images_remaining))
+      ? ` (${state.quota.images_remaining}/${state.quota.image_limit ?? 100} left this week)`
+      : "";
     bar.classList.add("is-paid-ready");
-    bar.innerHTML = `<span class="explore-tier-info-body"><strong>✓ Site Owner Dev Key Active:</strong> Paid image generation is enabled for Studio Garment Photos, AI look concepts, custom AI Lookbook photos, and Virtual Try-On.</span>`;
+    bar.innerHTML = `<span class="explore-tier-info-body"><strong>✓ Owner Paid Studio Image Key Active${esc(quotaTag)}:</strong> Paid image generation is enabled for Studio Garment Photos, custom AI Lookbook photos, and Virtual Try-On${isUsingOwnerKeyForText() ? ", paired with the $0 Free Vision Key for concepts." : "."}</span>`;
     bar.classList.remove("hidden");
     return;
   }
   const activeImg = getActiveImageProvider();
   const activeTxt = getActiveTextProvider();
   if (!activeImg.key) {
+    const txtLabel = activeTxt.label || "Owner Free Vision Key ($0)";
     bar.classList.add("is-free-only");
     bar.innerHTML = `
-      <span class="explore-tier-info-body"><strong>${esc(activeTxt.label || "Owner Dev Key")} Text/Vision Only:</strong> <strong>+ Generate AI Look</strong> creates AI styling concepts with curated stock photos. Add a <strong>ChatGPT (OpenAI)</strong> or <strong>Paid Gemini</strong> key in Settings to unlock Studio Garment Photos, AI Lookbook photos &amp; Virtual Try-On.</span>
+      <span class="explore-tier-info-body"><strong>${esc(txtLabel)} · Text/Vision Only:</strong> <strong>+ Generate AI Look</strong> creates AI styling concepts with curated stock photos. No Paid Studio Image Key is active — add a personal <strong>ChatGPT (OpenAI)</strong> or <strong>Paid Gemini</strong> key in Settings to unlock Studio Garment Photos, AI Lookbook photos &amp; Virtual Try-On.</span>
       <button type="button" class="btn btn-sm btn-secondary" data-check-gemini-features="true">Manage AI Keys →</button>
     `;
     bar.classList.remove("hidden");
@@ -1963,24 +2257,33 @@ function syncUserUI() {
   const hasEffectiveText = hasEffectiveTextAi();
   const hasEffectiveImg = hasEffectiveImageAi();
   const ownerKeyAccess = hasOwnerAiKeyAccess();
-  const configuredServerProviders = getConfiguredServerProviders();
-  const serverKeysReady = configuredServerProviders.length > 0;
-  const serverProvidersLabel = configuredServerProviders.map((p) => AI_PROVIDER_META[p]?.shortName || p).join(", ");
+  const unlimitedAi = hasUnlimitedAiAccess();
+  const hasFreeVision = hasServerFreeVisionKey();
+  const hasPaidImage = hasServerPaidImageKey();
+  const serverKeysReady = hasFreeVision || hasPaidImage;
+  const scanLimitCfg = Number(state.serverConfig?.owner_weekly_scan_limit ?? 100);
+  const imageLimitCfg = Number(state.serverConfig?.owner_weekly_image_limit ?? 100);
   const hasGemini = hasEffectiveText;
   const effectiveTier = isGuest ? 0 : isDev ? devTier : Number(state.access?.tier ?? 1);
 
   const ownerBadgeHtml = ownerKeyAccess
-    ? serverKeysReady
-      ? `<span class="owner-key-badge is-active">✓ Owner Dev Key Active</span>`
-      : `<span class="owner-key-badge is-pending">Owner Dev Key: Not set in Cloudflare yet</span>`
-    : `<span class="owner-key-badge is-locked">Owner Dev Key: Locked (${effectiveTier === 0 ? "Guest" : "Free"} Tier)</span>`;
+    ? hasFreeVision && hasPaidImage
+      ? `<span class="owner-key-badge is-active">✓ Free Vision ($0) + Paid Image${unlimitedAi ? " · Unlimited" : ""}</span>`
+      : hasFreeVision
+      ? `<span class="owner-key-badge is-active">✓ Free Vision ($0) · No Paid Image Key</span>`
+      : hasPaidImage
+      ? `<span class="owner-key-badge is-pending">Paid Image Ready · No Free Vision Key</span>`
+      : `<span class="owner-key-badge is-pending">Owner Keys: Not set in Cloudflare yet</span>`
+    : `<span class="owner-key-badge is-locked">Owner Keys: Locked (${effectiveTier === 0 ? "Guest" : "Free"} Tier)</span>`;
 
   $("#sidebar-user-name").textContent = s.name || "My Wardrobe";
   $("#sidebar-avatar").textContent = (s.name || "T").charAt(0).toUpperCase();
   $("#sidebar-ai-mode").textContent = hasPersonalText
     ? `${activeTxt.label} Vision Active`
     : usingOwnerText
-    ? "Owner Dev Key Active"
+    ? unlimitedAi
+      ? "Free Vision ($0) · Unlimited"
+      : "Owner Free Vision ($0)"
     : "Local Fallback Scan";
 
   $("#gemini-key-field-wrap")?.classList.toggle("hidden", isGuest);
@@ -2008,7 +2311,7 @@ function syncUserUI() {
     pill.textContent = hasPersonalText
       ? `${activeTxt.label} AI Enabled`
       : usingOwnerText
-      ? "Owner Dev Key Active"
+      ? "Owner Free Vision ($0)"
       : "Local Fallback";
     pill.classList.toggle("ai-active-pill", hasEffectiveText);
     pill.classList.toggle("ai-fallback-pill", !hasEffectiveText);
@@ -2021,7 +2324,7 @@ function syncUserUI() {
         ? `Generates an AI look concept (${activeTxt.label}) & custom photo (${activeImg.label})`
         : `Generates an AI look concept (${activeTxt.label}); add OpenAI or Paid Gemini for custom AI photos`
       : usingOwnerText
-      ? `Generates an AI look concept using Site Owner Dev Key${usingOwnerImg ? " & custom AI photo" : ""}`
+      ? `Generates an AI look concept using Owner Free Vision Key ($0)${usingOwnerImg ? " & Paid Studio Image Key photo" : ""}`
       : "Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings";
   }
   const instr = $("#gemini-key-instructions");
@@ -2036,19 +2339,28 @@ function syncUserUI() {
   const tierBadge = $("#sidebar-tier-badge");
   if (tierBadge) {
     tierBadge.textContent =
-      effectiveTier === 0 ? "Tier 0 · Guest" : effectiveTier === 2 ? "Tier 2 · Paid" : "Tier 1 · Free";
+      effectiveTier === 0
+        ? "Tier 0 · Guest"
+        : effectiveTier === 3
+        ? "Tier 3 · Admin"
+        : effectiveTier === 2
+        ? "Tier 2 · Paid"
+        : "Tier 1 · Free";
   }
   const tierBanner = $("#account-tier-banner");
   if (tierBanner) {
     if (effectiveTier === 0) {
       tierBanner.innerHTML =
-        `<strong>Account Tier: Tier 0 — Guest (Lowest Tier)${isDev ? " (Dev Preview)" : ""}.</strong> Includes Local Browser Storage (up to 200 items), <strong>$0 Free Browser Cutout</strong>, Local Smart Scan, Outfit Stylist, Saved Looks, and Wardrobe Stats. <strong>No Fashion Trends, Cloud Storage, Owner Dev Key, personal API keys, or Trip Planner.</strong> ${ownerBadgeHtml}`;
+        `<strong>Account Tier: Tier 0 — Guest (Lowest Tier)${isDev ? " (Dev Preview)" : ""}.</strong> Includes Local Browser Storage (up to 200 items), <strong>$0 Free Browser Cutout</strong>, Local Smart Scan, Outfit Stylist, Saved Looks, and Wardrobe Stats. <strong>No Fashion Trends, Cloud Storage, Owner AI Keys, personal API keys, or Trip Planner.</strong> ${ownerBadgeHtml}`;
     } else if (effectiveTier === 1) {
       tierBanner.innerHTML =
-        `<strong>Account Tier: Tier 1 — Free${isDev ? " (Dev Preview)" : ""}.</strong> Includes up to 400 items, Google Drive Cloud Storage, Fashion Trends, <strong>$0 Free Browser Cutout</strong>, and personal BYOK API keys (Gemini, OpenAI, Claude). <strong>No Owner Developer API Key, Trip Planner, or Piece Suggester.</strong> ${ownerBadgeHtml}`;
+        `<strong>Account Tier: Tier 1 — Free${isDev ? " (Dev Preview)" : ""}.</strong> Includes up to 400 items, Google Drive Cloud Storage, Fashion Trends, <strong>$0 Free Browser Cutout</strong>, and personal BYOK API keys (Gemini, OpenAI, Claude — zero site throttling). <strong>No Owner AI Keys, Trip Planner, or Piece Suggester.</strong> ${ownerBadgeHtml}`;
+    } else if (effectiveTier === 2) {
+      tierBanner.innerHTML =
+        `<strong>Account Tier: Tier 2 — Paid${isDev ? " (Dev Preview)" : ""}.</strong> Includes all Free features plus <strong>Trip Planner &amp; Smart Packing</strong>, <strong>Wardrobe Piece Suggester</strong>, and Owner AI Keys (${scanLimitCfg} scans/wk on Free Vision Key + ${imageLimitCfg} studio photos/wk on Paid Image Key; resets Mon 00:00 UTC). Personal BYOK keys are unthrottled. ${ownerBadgeHtml}`;
     } else {
       tierBanner.innerHTML =
-        `<strong>Account Tier: Tier 2 — Paid${isDev ? " (Admin · Full)" : ""}.</strong> Full access: all Free features plus <strong>Trip Planner &amp; Smart Packing</strong>, <strong>Wardrobe Piece Suggester</strong>, <strong>$0 Free Browser Cutout</strong>, and <strong>Owner Developer API Key</strong> access${serverKeysReady ? ` (connected: ${esc(serverProvidersLabel)})` : " (awaiting key in Cloudflare)"}. ${ownerBadgeHtml}`;
+        `<strong>Account Tier: Tier 3 — Admin (Unlimited).</strong> Full access to all features, <strong>Unlimited AI Quota (zero throttling)</strong> on Owner Free Vision ($0) &amp; Paid Studio Image keys, plus the All-Users Weekly AI Usage dashboard below. ${ownerBadgeHtml}`;
     }
   }
   $("#nav-trip-tier-badge")?.classList.toggle("hidden", hasTripPlanner);
@@ -2078,6 +2390,10 @@ function syncUserUI() {
       trip_planner: hasTripPlanner,
       piece_suggester: hasPieceSuggester,
       owner_ai_key: ownerKeyAccess,
+      unlimited_ai: unlimitedAi,
+      admin_usage_view: devTier >= 3,
+      free_vision_key: hasFreeVision,
+      paid_image_key: hasPaidImage,
       server_keys_ready: serverKeysReady,
     };
     $("#dev-flags-list").innerHTML =
@@ -2128,12 +2444,16 @@ function syncUserUI() {
   }
 
   $("#ai-status-banner").innerHTML = hasPersonalText
-    ? `<strong>${esc(activeTxt.label)} AI Vision Ready:</strong> Your photos are scanned with your personal ${esc(activeTxt.label)} key${hasEffectiveImg ? ` and AI studio photos use <strong>${esc(activeImg.key ? activeImg.label : "Owner Dev Key")}</strong>` : ""}. Saved only to your storage.${ownerKeyAccess ? ` ${ownerBadgeHtml}` : ""}`
+    ? `<strong>${esc(activeTxt.label)} AI Vision Ready:</strong> Your photos are scanned with your personal ${esc(activeTxt.label)} key (zero site throttling)${hasEffectiveImg ? ` and AI studio photos use <strong>${esc(activeImg.key ? activeImg.label : "Owner Paid Studio Image Key")}</strong>` : ""}. Saved only to your storage.${ownerKeyAccess ? ` ${ownerBadgeHtml}` : ""}`
     : usingOwnerText
-    ? `<strong>Owner Dev Key Active:</strong> Your photos are scanned using the site owner's key (${esc(serverProvidersLabel)})${usingOwnerImg ? " — AI studio photos enabled too" : ""}. You can still add a personal key anytime in Settings. ${ownerBadgeHtml}`
+    ? `<strong>Owner Free Vision Key Active ($0):</strong> Scans &amp; text run on the site's non-billed Gemini Free Vision key${
+        usingOwnerImg
+          ? " · <strong>Paid Studio Image Key</strong> enabled for AI studio photos"
+          : " · no Paid Studio Image Key set (use $0 Free Browser Cutout or add a personal image key)"
+      }${unlimitedAi ? " · <strong>Admin Unlimited</strong>" : ` · ${scanLimitCfg} scans/wk cap`}. ${ownerBadgeHtml}`
     : isGuest
     ? "<strong>Local Fallback Scan (Guest):</strong> Works right away on this device with $0 Free Browser Cutout. Sign in with Google to connect personal Gemini, OpenAI, or Claude keys."
-    : `<strong>Local Fallback Scan Active:</strong> No personal AI API key is set, so Tanuki uses its built-in scanner alongside <strong>$0 Free Browser Cutout</strong>. ${ownerBadgeHtml}`;
+    : `<strong>Local Fallback Scan Active:</strong> No personal AI API key is set${ownerKeyAccess && !hasFreeVision ? " (Owner Free Vision Key not configured)" : ""}, so Tanuki uses its built-in scanner alongside <strong>$0 Free Browser Cutout</strong>. ${ownerBadgeHtml}`;
 
   const quotaDisclaimer = $("#ai-quota-disclaimer");
   if (quotaDisclaimer) {
@@ -2185,6 +2505,7 @@ function syncUserUI() {
 
   applyAppearanceSettings();
   updateStorageIndicators();
+  renderQuotaMeters();
 }
 
 /* ---------- NAVIGATION ---------- */
@@ -2212,6 +2533,14 @@ function switchView(viewName) {
     loadSiteWeeklyTrends();
   } else if (viewName === "stats") {
     renderStats();
+  } else if (viewName === "upload") {
+    renderQuotaMeters();
+  } else if (viewName === "account") {
+    renderQuotaMeters();
+    loadUserQuota();
+    if (isAdminOrDeveloper()) {
+      loadAdminUsage();
+    }
   }
 }
 
@@ -2821,7 +3150,7 @@ async function runStagedBatchScan() {
   const activeTxt = getActiveTextProvider();
   const activeImg = getActiveImageProvider();
   const hadUserKey = hasEffectiveTextAi();
-  const textScanLabel = activeTxt.key ? activeTxt.label : isUsingOwnerKeyForText() ? "Owner Dev Key" : "";
+  const textScanLabel = activeTxt.key ? activeTxt.label : isUsingOwnerKeyForText() ? "Owner Free Vision ($0)" : "";
   const photoMode = getScanPhotoMode();
   const wantAiStudio = photoMode === "ai-studio" && hasEffectiveImageAi();
   const wantFreeCutout = photoMode === "free-cutout";
@@ -2842,7 +3171,11 @@ async function runStagedBatchScan() {
   let cursor = 0;
   let batchAiWarning = null;
   let quotaHit = false;
+  let ownerWeeklyQuotaHit = false;
+  let ownerFreeTierHit = false;
+  let byokQuotaHit = false;
   let studioImageBlocked = false;
+  let studioWeeklyQuotaHit = false;
   let studioWarning = null;
   let studioGeneratedCount = 0;
   let usedOwnerKeyForStudio = false;
@@ -2873,11 +3206,23 @@ async function runStagedBatchScan() {
             ...aiPayload,
           }),
         });
+        if (res.quota) {
+          applyQuotaUpdate(res.quota);
+        }
         const analysis = res.analysis || {};
-        if (analysis.ai_warning) {
+        if (analysis.quota_exceeded) {
+          ownerWeeklyQuotaHit = true;
+          quotaHit = true;
+          if (!batchAiWarning && analysis.ai_warning) batchAiWarning = analysis.ai_warning;
+        } else if (analysis.free_tier_exhausted) {
+          ownerFreeTierHit = true;
+          quotaHit = true;
+          if (!batchAiWarning && analysis.ai_warning) batchAiWarning = analysis.ai_warning;
+        } else if (analysis.ai_warning) {
           if (!batchAiWarning) batchAiWarning = analysis.ai_warning;
           if (/quota|rate limit|429|resource_exhausted|insufficient/i.test(analysis.ai_warning)) {
             quotaHit = true;
+            if (activeTxt.key) byokQuotaHit = true;
           }
         }
         const fellBackFromAi =
@@ -2973,6 +3318,12 @@ async function runStagedBatchScan() {
                 jobs.push(requestStudioPhoto({ sourceDataUrl: origBack, side: "back", ...commonMeta }));
               }
               const [frontStudio, backStudio] = await Promise.all(jobs);
+              if (frontStudio?.quota) applyQuotaUpdate(frontStudio.quota);
+              if (backStudio?.quota) applyQuotaUpdate(backStudio.quota);
+              if (frontStudio?.quota_exceeded || backStudio?.quota_exceeded) {
+                studioWeeklyQuotaHit = true;
+                studioImageBlocked = true;
+              }
               if (frontStudio?.imageUrl) {
                 frontImgUrl = frontStudio.imageUrl;
                 studioFrontDone = true;
@@ -2981,7 +3332,7 @@ async function runStagedBatchScan() {
                 if (frontStudio.used_owner_key || isUsingOwnerKeyForImage()) usedOwnerKeyForStudio = true;
               } else if (frontStudio?.warning) {
                 if (!studioWarning) studioWarning = frontStudio.warning;
-                if (frontStudio.paid_tier_required || frontStudio.unsupported_by_provider || /quota|credit|billing|429/i.test(frontStudio.warning)) {
+                if (frontStudio.quota_exceeded || frontStudio.paid_tier_required || frontStudio.unsupported_by_provider || /quota|credit|billing|429/i.test(frontStudio.warning)) {
                   studioImageBlocked = true;
                 }
               }
@@ -3057,11 +3408,21 @@ async function runStagedBatchScan() {
 
   if (quotaBanner) {
     const notes = [];
-    if (fallbackScannedCount > 0) {
-      const keptPart = geminiScannedCount
-        ? `${geminiScannedCount} ${geminiScannedCount === 1 ? "piece was" : "pieces were"} scanned by AI and kept.`
-        : "";
-      notes.push(`<strong>AI Quota Reached Mid-Batch:</strong> ${keptPart} ${fallbackScannedCount} ${fallbackScannedCount === 1 ? "piece" : "pieces"} fell back to <strong>Local Smart Scan</strong> so nothing was lost.`);
+    const keptPart = geminiScannedCount
+      ? `${geminiScannedCount} ${geminiScannedCount === 1 ? "piece was" : "pieces were"} scanned by AI and kept.`
+      : "";
+    const scanCap = Number(state.quota?.scan_limit ?? state.serverConfig?.owner_weekly_scan_limit ?? 100);
+    const imgCap = Number(state.quota?.image_limit ?? state.serverConfig?.owner_weekly_image_limit ?? 100);
+    if (ownerWeeklyQuotaHit) {
+      notes.push(`<strong>Weekly Paid Tier Limit Reached (${scanCap}/wk):</strong> ${keptPart} Remaining piece(s) fell back to <strong>Local Smart Scan</strong> — resets Mon 00:00 UTC. Add a personal BYOK API key for unthrottled scans.`);
+    }
+    if (ownerFreeTierHit) {
+      notes.push(`<strong>Shared Free Tier Vision AI Exhausted ($0 paid credits spent):</strong> ${keptPart} Fell back to <strong>Local Smart Scan</strong> until Google Free Tier resets.`);
+    }
+    if (byokQuotaHit && fallbackScannedCount > 0 && !ownerWeeklyQuotaHit && !ownerFreeTierHit) {
+      notes.push(`<strong>Personal AI Key Quota Reached Mid-Batch:</strong> ${keptPart} ${fallbackScannedCount} ${fallbackScannedCount === 1 ? "piece" : "pieces"} fell back to <strong>Local Smart Scan</strong> so nothing was lost.`);
+    } else if (fallbackScannedCount > 0 && !ownerWeeklyQuotaHit && !ownerFreeTierHit && !byokQuotaHit) {
+      notes.push(`<strong>AI Fallback Used Mid-Batch:</strong> ${keptPart} ${fallbackScannedCount} ${fallbackScannedCount === 1 ? "piece" : "pieces"} fell back to <strong>Local Smart Scan</strong> so nothing was lost.`);
     }
     if (cutoutWarning) {
       notes.push(`<strong>Free Cutout Notice:</strong> Kept original photo(s) — ${esc(cutoutWarning)}`);
@@ -3069,10 +3430,13 @@ async function runStagedBatchScan() {
     if (cutoutGeneratedCount > 0) {
       notes.push(`<strong>✓ Created ${cutoutGeneratedCount} free blank-BG ${cutoutGeneratedCount === 1 ? "cutout" : "cutouts"} ($0 on-device)</strong>. Use <strong>Cutout</strong>, <strong>Rebuild</strong>, or <strong>Revert</strong> on any card to adjust.`);
     }
-    if (studioWarning) {
+    if (studioWeeklyQuotaHit) {
+      notes.push(`<strong>Studio Photo Weekly Limit Reached (${imgCap}/wk):</strong> Kept original photo(s) — <strong>$0 Free Blank-BG Cutout</strong> is still available. Weekly cap resets Mon 00:00 UTC.`);
+    } else if (studioWarning) {
       notes.push(`<strong>Studio Photo Notice:</strong> Kept original photo(s) — ${esc(studioWarning)}`);
-    } else if (studioGeneratedCount > 0) {
-      notes.push(`<strong>✓ Generated ${studioGeneratedCount} clean studio ${studioGeneratedCount === 1 ? "photo" : "photos"}</strong>${usedOwnerKeyForStudio ? " (via Owner Dev Key)" : ""} on a blank background. Use <strong>Rebuild</strong> on any card to adjust with extra context or revert.`);
+    }
+    if (studioGeneratedCount > 0) {
+      notes.push(`<strong>✓ Generated ${studioGeneratedCount} clean studio ${studioGeneratedCount === 1 ? "photo" : "photos"}</strong>${usedOwnerKeyForStudio ? " (via Owner Paid Studio Image Key)" : ""} on a blank background. Use <strong>Rebuild</strong> on any card to adjust with extra context or revert.`);
     }
     if (notes.length) {
       quotaBanner.innerHTML = `<span>${notes.join("<br />")}</span>`;
@@ -3082,7 +3446,12 @@ async function runStagedBatchScan() {
       quotaBanner.innerHTML = "";
     }
   }
-  if (batchAiWarning) {
+  renderQuotaMeters();
+  if (ownerWeeklyQuotaHit) {
+    toast("Weekly Paid Tier scan limit reached — fell back to Local Smart Scan (resets Mon 00:00 UTC).", true);
+  } else if (ownerFreeTierHit) {
+    toast("Shared Free Tier Vision AI exhausted ($0 spent) — fell back to Local Smart Scan.", true);
+  } else if (batchAiWarning) {
     toast(`AI fallback: ${batchAiWarning} Used Local Smart Scan for remaining pieces.`, true);
   }
   if (validResults.length) {
@@ -4282,7 +4651,7 @@ function renderExploreCardHtml(ex, { isSavedSection = false } = {}) {
           ${
             isSavedSection
               ? `<button type="button" class="btn btn-danger btn-sm" data-remove-saved-trend="${esc(ex.id)}">Remove</button>`
-              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${hasEffectiveImageAi() ? `title="Generates try-on using ${esc(getActiveImageProvider().label || "Site Owner Dev Key")}"` : 'disabled title="Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to enable Virtual Try-On"'}>Try On (My Photo)</button>`}
+              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${hasEffectiveImageAi() ? `title="Generates try-on using ${esc(getActiveImageProvider().label || "Owner Paid Studio Image Key")}"` : 'disabled title="Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to enable Virtual Try-On"'}>Try On (My Photo)</button>`}
                  <button type="button" class="btn btn-secondary btn-sm" data-toggle-save-trend="${esc(ex.id)}">${saved ? "Saved ✓" : "Save Trend"}</button>`
           }
         </div>
@@ -5317,7 +5686,8 @@ function bindEvents() {
             }),
           });
           const a = res.analysis || {};
-          if (a.ai_warning && /quota|rate limit|429|resource_exhausted/i.test(a.ai_warning)) {
+          if (res.quota) applyQuotaUpdate(res.quota);
+          if (a.quota_exceeded || a.free_tier_exhausted || (a.ai_warning && /quota|rate limit|429|resource_exhausted/i.test(a.ai_warning))) {
             quotaHit = true;
           }
           if (a.quality_ok !== false) {
@@ -5575,6 +5945,7 @@ function bindEvents() {
         }),
       });
       const a = res.analysis || {};
+      if (res.quota) applyQuotaUpdate(res.quota);
       if (a.quality_ok === false) {
         toast(a.quality_reason || "Photo could not be re-scanned automatically; keeping existing details.", true);
         return;
@@ -5867,7 +6238,7 @@ function bindEvents() {
       renderWardrobe();
       $("#edit-rebuild-photo-box")?.classList.add("hidden");
       if ($("#edit-rebuild-context")) $("#edit-rebuild-context").value = "";
-      toast(`Rebuilt ${side} studio photo with ${res.used_owner_key ? "Owner Dev Key" : res.provider === "openai" ? "OpenAI" : "Gemini"}!`);
+      toast(`Rebuilt ${side} studio photo with ${res.used_owner_key ? "Owner Paid Studio Image Key" : res.provider === "openai" ? "OpenAI" : "Gemini"}!`);
     } catch (err) {
       toast(err.message || "Could not generate studio photo.", true);
     } finally {
@@ -6176,7 +6547,7 @@ function bindEvents() {
         }
         q.rebuildSide = "";
         renderScanQueue();
-        toast(`Rebuilt ${side} studio photo${res.used_owner_key ? " (Owner Dev Key)" : ""}!`);
+        toast(`Rebuilt ${side} studio photo${res.used_owner_key ? " (Owner Paid Studio Image Key)" : ""}!`);
       } catch (err) {
         toast(err.message || "Could not generate studio photo.", true);
       } finally {
@@ -7063,19 +7434,61 @@ function bindEvents() {
     });
   }
 
-  $("#dev-tier-pills")?.addEventListener("click", (e) => {
+  $("#dev-tier-pills")?.addEventListener("click", async (e) => {
     const pill = e.target.closest(".pill[data-dev-tier]");
     if (!pill || !isAdminOrDeveloper()) return;
-    const chosen = ["0", "1", "2"].includes(pill.dataset.devTier) ? pill.dataset.devTier : "2";
+    const chosen = ["0", "1", "2", "3"].includes(pill.dataset.devTier) ? pill.dataset.devTier : "3";
     localStorage.setItem("atelier_dev_tier_override", chosen);
     syncUserUI();
+    await loadUserQuota();
+    if (isAdminOrDeveloper()) {
+      await loadAdminUsage();
+    }
     toast(
       chosen === "0"
-        ? "Developer preview switched to Tier 0 (Guest)."
+        ? "Admin preview switched to Tier 0 (Guest)."
         : chosen === "1"
-        ? "Developer preview switched to Tier 1 (Free · Owner Dev Key locked)."
-        : "Developer preview switched to Tier 2 (Paid · Owner Dev Key + all features unlocked)."
+        ? "Admin preview switched to Tier 1 (Free · Owner AI keys locked)."
+        : chosen === "2"
+        ? "Admin preview switched to Tier 2 (Paid · 100/wk throttle preview active)."
+        : "Admin preview switched to Tier 3 (Admin · Unlimited, zero throttling)."
     );
+  });
+
+  $("#admin-refresh-usage-btn")?.addEventListener("click", async () => {
+    const btn = $("#admin-refresh-usage-btn");
+    if (btn) btn.disabled = true;
+    try {
+      await Promise.all([loadUserQuota(), loadAdminUsage()]);
+      toast("Refreshed weekly AI usage stats.");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  $("#admin-reset-my-quota-btn")?.addEventListener("click", async () => {
+    const email = state.access?.email;
+    if (!email) return;
+    const btn = $("#admin-reset-my-quota-btn");
+    if (btn) btn.disabled = true;
+    try {
+      await resetAdminUserQuota(email);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  $("#admin-usage-table-wrap")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-admin-reset-email]");
+    if (!btn) return;
+    const email = btn.dataset.adminResetEmail;
+    if (!email) return;
+    btn.disabled = true;
+    try {
+      await resetAdminUserQuota(email);
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   function renderSavedPieceIdeas() {
@@ -7456,7 +7869,7 @@ function bindEvents() {
       openAiKeyModal("gemini");
       return;
     }
-    const activeTxtLabel = activeTxt.key ? activeTxt.label : "Owner Dev Key";
+    const activeTxtLabel = activeTxt.key ? activeTxt.label : "Owner Free Vision Key ($0)";
     const btn = $("#explore-generate-btn");
     btn.disabled = true;
     btn.textContent = "Generating...";
@@ -7471,6 +7884,7 @@ function bindEvents() {
           ...getAiPayload(),
         }),
       });
+      if (data?.quota) applyQuotaUpdate(data.quota);
       if (data.look) {
         const { weekKey } = getCurrentWeekInfo();
         const currentPool = getWeeklyTrendsPool();
@@ -7537,6 +7951,7 @@ function bindEvents() {
             ...getAiPayload(),
           }),
         });
+        if (res?.quota) applyQuotaUpdate(res.quota);
         if (res.imageUrl) {
           state.tryOnImages[id] = res.imageUrl;
           renderExploreGrid();
@@ -8016,6 +8431,9 @@ function bindEvents() {
     localStorage.removeItem("atelier_last_email");
     state.wardrobe = [];
     state.outfits = [];
+    state.quota = null;
+    state.adminUsage = null;
+    renderQuotaMeters();
     showAuthScreen();
   });
 

@@ -1,4 +1,4 @@
-/** Allowlist, site password gate, guest mode, and developer-role access control. */
+/** Allowlist, site password gate, guest mode, and 4-tier role-based access control. */
 
 export const DEFAULT_SITE_PASSWORD = "kelvinwong";
 export const GUEST_EMAIL = "guest@local.browser";
@@ -96,6 +96,8 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
         trip_planner: false,
         piece_suggester: false,
         owner_ai_key: false,
+        unlimited_ai: false,
+        admin_usage_view: false,
       },
     };
   }
@@ -118,6 +120,8 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
         trip_planner: false,
         piece_suggester: false,
         owner_ai_key: false,
+        unlimited_ai: false,
+        admin_usage_view: false,
       },
       error: "A valid allowlisted email address is required.",
     };
@@ -149,6 +153,8 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
         trip_planner: false,
         piece_suggester: false,
         owner_ai_key: false,
+        unlimited_ai: false,
+        admin_usage_view: false,
       },
       error: `'${clean}' is not on the Tanuki Wardrobe allowlist.`,
     };
@@ -167,7 +173,7 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
         is_admin: true,
         is_developer: true,
         is_paid: true,
-        role: "developer",
+        role: "admin",
         tier: 0,
         tier_label: "Admin (Previewing Tier 0 · Guest)",
         max_wardrobe_items: 200,
@@ -179,6 +185,8 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
           trip_planner: false,
           piece_suggester: false,
           owner_ai_key: false,
+          unlimited_ai: false,
+          admin_usage_view: true,
         },
       };
     }
@@ -190,7 +198,7 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
         is_admin: true,
         is_developer: true,
         is_paid: true,
-        role: "developer",
+        role: "admin",
         tier: 1,
         tier_label: "Admin (Previewing Tier 1 · Free)",
         max_wardrobe_items: 400,
@@ -202,6 +210,33 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
           trip_planner: false,
           piece_suggester: false,
           owner_ai_key: false,
+          unlimited_ai: false,
+          admin_usage_view: true,
+        },
+      };
+    }
+    if (overrideStr === "2") {
+      return {
+        allowed: true,
+        email: clean,
+        is_guest: false,
+        is_admin: true,
+        is_developer: true,
+        is_paid: true,
+        role: "admin",
+        tier: 2,
+        tier_label: "Admin (Previewing Tier 2 · Paid 100/wk)",
+        max_wardrobe_items: 400,
+        features: {
+          all_features: false,
+          developer_tools: true,
+          cloud_storage: true,
+          fashion_trends: true,
+          trip_planner: true,
+          piece_suggester: true,
+          owner_ai_key: true,
+          unlimited_ai: false,
+          admin_usage_view: true,
         },
       };
     }
@@ -212,9 +247,9 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
       is_admin: true,
       is_developer: true,
       is_paid: true,
-      role: "developer",
-      tier: 2,
-      tier_label: "Admin (Tier 2 · Paid + Dev Key)",
+      role: "admin",
+      tier: 3,
+      tier_label: "Admin (Tier 3 · Unlimited)",
       max_wardrobe_items: null,
       features: {
         all_features: true,
@@ -224,6 +259,8 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
         trip_planner: true,
         piece_suggester: true,
         owner_ai_key: true,
+        unlimited_ai: true,
+        admin_usage_view: true,
       },
     };
   }
@@ -238,7 +275,7 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
       is_paid: true,
       role: "paid",
       tier: 2,
-      tier_label: "Paid Tier · Dev Key",
+      tier_label: "Paid Tier · 100/wk Dev Key",
       max_wardrobe_items: 400,
       features: {
         all_features: false,
@@ -248,6 +285,8 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
         trip_planner: true,
         piece_suggester: true,
         owner_ai_key: true,
+        unlimited_ai: false,
+        admin_usage_view: false,
       },
     };
   }
@@ -271,6 +310,8 @@ export function evaluateAccess(email, env = {}, devTierOverride = null) {
       trip_planner: false,
       piece_suggester: false,
       owner_ai_key: false,
+      unlimited_ai: false,
+      admin_usage_view: false,
     },
   };
 }
