@@ -1,3 +1,7 @@
 name = "tanuki"
 compatibility_date = "2025-01-01"
 pages_build_output_dir = "static"
+
+[[kv_namespaces]]
+binding = "USAGE_QUOTA_KV"
+id = "9baffdf67cc24889aba643b01333509c"
