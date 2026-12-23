@@ -69,6 +69,15 @@ _SILHOUETTES: Dict[str, str] = {
 }
 
 _BACK_SILHOUETTES: Dict[str, str] = {
+    "tee": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360">
+      <rect width="320" height="360" fill="#F6F3EE"/>
+      <path d="M98 76 L130 62 Q160 68 190 62 L222 76 L264 114 L236 150 L214 134 L214 294 L106 294 L106 134 L84 150 L56 114 Z"
+            fill="{color}" stroke="#18181B" stroke-opacity="0.16" stroke-width="2.5" stroke-linejoin="round"/>
+      <path d="M130 62 Q160 72 190 62" fill="none" stroke="#18181B" stroke-opacity="0.2" stroke-width="2"/>
+      <circle cx="160" cy="146" r="24" fill="none" stroke="#18181B" stroke-opacity="0.28" stroke-width="2"/>
+      <path d="M142 154 L156 136 L166 148 L173 140 L180 154 Z" fill="none" stroke="#18181B" stroke-opacity="0.32" stroke-width="2" stroke-linejoin="round"/>
+      <line x1="138" y1="184" x2="182" y2="184" stroke="#18181B" stroke-opacity="0.24" stroke-width="2" stroke-linecap="round"/>
+    </svg>""",
     "shirt": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360">
       <rect width="320" height="360" fill="#F6F3EE"/>
       <path d="M104 72 L134 58 Q160 66 186 58 L216 72 L258 122 L242 214 L216 208 L214 296 L106 296 L104 208 L78 214 L62 122 Z"
@@ -76,12 +85,22 @@ _BACK_SILHOUETTES: Dict[str, str] = {
       <line x1="94" y1="108" x2="226" y2="108" stroke="#18181B" stroke-opacity="0.2" stroke-width="2"/>
       <line x1="160" y1="108" x2="160" y2="148" stroke="#18181B" stroke-opacity="0.18" stroke-width="2"/>
     </svg>""",
+    "sweater": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360">
+      <rect width="320" height="360" fill="#F6F3EE"/>
+      <path d="M98 76 Q160 64 222 76 L262 132 L242 232 L214 226 L212 292 L108 292 L106 226 L78 232 L58 132 Z"
+            fill="{color}" stroke="#18181B" stroke-opacity="0.18" stroke-width="2.5" stroke-linejoin="round"/>
+      <rect x="108" y="276" width="104" height="16" fill="#18181B" fill-opacity="0.12"/>
+      <path d="M126 70 Q160 78 194 70" fill="none" stroke="#18181B" stroke-opacity="0.22" stroke-width="3"/>
+      <line x1="126" y1="74" x2="106" y2="140" stroke="#18181B" stroke-opacity="0.2" stroke-width="2" stroke-dasharray="4 3"/>
+      <line x1="194" y1="74" x2="214" y2="140" stroke="#18181B" stroke-opacity="0.2" stroke-width="2" stroke-dasharray="4 3"/>
+    </svg>""",
     "jacket": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360">
       <rect width="320" height="360" fill="#F6F3EE"/>
       <path d="M94 68 L134 56 Q160 64 186 56 L226 68 L266 126 L246 246 L216 242 L214 306 L106 306 L104 242 L74 246 L54 126 Z"
             fill="{color}" stroke="#18181B" stroke-opacity="0.18" stroke-width="2.5" stroke-linejoin="round"/>
       <line x1="88" y1="114" x2="232" y2="114" stroke="#18181B" stroke-opacity="0.22" stroke-width="2"/>
       <line x1="160" y1="114" x2="160" y2="306" stroke="#18181B" stroke-opacity="0.16" stroke-width="2"/>
+      <path d="M160 250 L160 306" stroke="#18181B" stroke-opacity="0.32" stroke-width="3"/>
     </svg>""",
     "pants": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360">
       <rect width="320" height="360" fill="#F6F3EE"/>
@@ -90,6 +109,17 @@ _BACK_SILHOUETTES: Dict[str, str] = {
       <line x1="102" y1="78" x2="218" y2="78" stroke="#18181B" stroke-opacity="0.2" stroke-width="2"/>
       <rect x="114" y="92" width="32" height="34" rx="4" fill="none" stroke="#18181B" stroke-opacity="0.24" stroke-width="2"/>
       <rect x="174" y="92" width="32" height="34" rx="4" fill="none" stroke="#18181B" stroke-opacity="0.24" stroke-width="2"/>
+    </svg>""",
+    "sneaker": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 360">
+      <rect width="320" height="360" fill="#F6F3EE"/>
+      <path d="M98 136 Q130 124 152 136 L156 228 L94 228 Z"
+            fill="{color}" stroke="#18181B" stroke-opacity="0.2" stroke-width="2.5" stroke-linejoin="round"/>
+      <path d="M168 136 Q190 124 222 136 L226 228 L164 228 Z"
+            fill="{color}" stroke="#18181B" stroke-opacity="0.2" stroke-width="2.5" stroke-linejoin="round"/>
+      <rect x="112" y="142" width="26" height="16" rx="4" fill="#D6C5B3" stroke="#18181B" stroke-opacity="0.22" stroke-width="1.5"/>
+      <rect x="182" y="142" width="26" height="16" rx="4" fill="#D6C5B3" stroke="#18181B" stroke-opacity="0.22" stroke-width="1.5"/>
+      <rect x="92" y="226" width="66" height="20" rx="6" fill="#FFFFFF" stroke="#18181B" stroke-opacity="0.22" stroke-width="2"/>
+      <rect x="162" y="226" width="66" height="20" rx="6" fill="#FFFFFF" stroke="#18181B" stroke-opacity="0.22" stroke-width="2"/>
     </svg>""",
 }
 
@@ -358,8 +388,12 @@ def build_starter_bundle() -> Dict[str, Any]:
         back_url = ""
         if piece["shape"] in _BACK_SILHOUETTES and piece["name"] in (
             "Ivory Crisp Oxford Shirt",
+            "Espresso Merino Knit Sweater",
+            "Heavyweight Crisp White Tee",
             "90s Straight Indigo Jeans",
             "Olive Weatherproof Utility Jacket",
+            "Camel Tailored Wool Overcoat",
+            "Ivory Minimal Leather Sneakers",
         ):
             back_svg = _BACK_SILHOUETTES[str(piece["shape"])].format(color=piece["primary_hex"])
             back_b64 = base64.b64encode(back_svg.encode("utf-8")).decode("ascii")

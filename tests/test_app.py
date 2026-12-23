@@ -544,6 +544,8 @@ class AtelierStatelessTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(starter["items"]), 13)
         self.assertTrue(starter["items"][0]["image_data"].startswith("data:image/svg+xml;base64,"))
+        front_back_items = [i for i in starter["items"] if i.get("back_image_data", "").startswith("data:image/svg+xml;base64,")]
+        self.assertEqual(len(front_back_items), 7)
         self.assertIsInstance(starter["items"][0]["colors"], list)
         self.assertGreaterEqual(len(starter["items"][0]["colors"]), 1)
 
@@ -1531,6 +1533,12 @@ try {{
 }} finally {{
   globalThis.fetch = origMpFetch;
 }}
+
+const starterResp = await onRequest({{ request: new Request("https://example.test/api/starter-wardrobe"), env: TEST_ENV }});
+assert.equal(starterResp.status, 200);
+const starterJson = await starterResp.json();
+assert.equal(starterJson.items.length, 13);
+assert.equal(starterJson.items.filter((i) => String(i.back_image_data || "").startsWith("data:image/svg+xml;base64,")).length, 7);
 
 console.log("JS_PARITY_OK");
 """
