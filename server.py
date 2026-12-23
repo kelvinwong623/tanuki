@@ -623,7 +623,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     self._send_json(
                         403,
                         {
-                            "error": "Trip Planner is a Tier 2 feature. Sign in with a Tier 2 allowlisted account to unlock it.",
+                            "error": "Trip Planner is a Tier 2 (Paid) or Tier 3 (Admin) feature. Sign in with a Paid or Admin account to unlock it.",
                             "required_tier": 2,
                             "current_tier": access.get("tier", 0),
                         },
@@ -633,7 +633,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     self._send_json(
                         403,
                         {
-                            "error": "Piece Suggester is a Tier 2 feature. Sign in with a Tier 2 allowlisted account to unlock it.",
+                            "error": "Piece Suggester is a Tier 2 (Paid) or Tier 3 (Admin) feature. Sign in with a Paid or Admin account to unlock it.",
                             "required_tier": 2,
                             "current_tier": access.get("tier", 0),
                         },
@@ -643,7 +643,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     self._send_json(
                         403,
                         {
-                            "error": "Fashion Trends is a Tier 1+ feature. Sign in with an allowlisted Google account to unlock it.",
+                            "error": "Fashion Trends is available on Tier 1 (Free), Tier 2 (Paid), and Tier 3 (Admin) accounts. Sign in with an allowlisted Google account to unlock it.",
                             "required_tier": 1,
                             "current_tier": access.get("tier", 0),
                         },

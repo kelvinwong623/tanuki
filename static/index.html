@@ -81,7 +81,7 @@
 
           <div id="dev-test-signin-wrap" class="hidden" style="margin-top:4px;">
             <button type="button" id="dev-test-signin-btn" class="btn btn-secondary btn-sm btn-full">
-              Dev Test Account (test@atelier.dev · Localhost Only)
+              Admin Test Account (test@atelier.dev · Localhost Only)
             </button>
           </div>
         </div>
@@ -91,7 +91,7 @@
         <div class="guest-warning-box">
           <strong>Guest Mode (This Device Only · Up to 200 Items)</strong>
           <p>
-            Saves your closet only in this browser and won't sync to other devices. Sign in with Google above for up to 400 items and cloud backup.
+            Saves your closet only in this browser with Local Smart Scan and $0 Free Browser Cutout. Sign in with Google above for up to 400 items, cloud backup, Fashion Trends, and AI keys.
           </p>
           <button type="button" id="guest-signin-btn" class="btn btn-secondary btn-full">
             Continue as Guest
@@ -150,7 +150,7 @@
 
         <label class="checkbox-row">
           <input type="checkbox" id="setup-starter" checked />
-          <span>Start with 13 sample pieces so I can try outfit matching right away</span>
+          <span>Start with 13 sample pieces (7 with Front + Back views) so I can try outfit matching right away</span>
         </label>
 
         <details class="setup-details">
@@ -177,7 +177,7 @@
               <span>Personal Gemini API Key (Optional)</span>
               <input type="password" id="setup-gemini-key" placeholder="Paste Gemini API key or leave blank" autocomplete="off" />
               <small class="field-hint">
-                Want smarter AI? Paste a Gemini key below (or add <strong>Gemini</strong>, <strong>ChatGPT / OpenAI</strong>, or <strong>Claude</strong> later in Settings). Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio → API keys</a>, click <strong>+ Create API key</strong>, and copy the key (<code>AQ.</code> or <code>AIza</code>). Free Gemini keys power Photo Scan, Stylist, Trip Planner &amp; Look Concepts; blank-background Studio Photos, AI Lookbook photos &amp; Virtual Try-On require Paid Gemini or OpenAI API credits.
+                Want smarter AI? Paste a Gemini key below (or add <strong>Gemini</strong>, <strong>ChatGPT / OpenAI</strong>, or <strong>Claude</strong> later in Settings). Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio → API keys</a>, click <strong>+ Create API key</strong>, and copy the key (<code>AQ.</code> or <code>AIza</code>). Free Gemini keys power Photo Scan, Stylist, Trip Planner &amp; Look Concepts; blank-background Studio Photos, AI Lookbook photos &amp; Virtual Try-On require Paid Gemini or OpenAI API credits. Paid Tier (Tier 2) and Admin (Tier 3) accounts also include shared Owner AI keys.
               </small>
               <p id="setup-gemini-error" class="form-error hidden"></p>
             </label>
@@ -260,7 +260,7 @@
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <strong id="sidebar-user-name">User</strong>
               <span id="sidebar-tier-badge" class="source-pill">Tier 0</span>
-              <span id="sidebar-dev-badge" class="dev-badge hidden">DEV</span>
+              <span id="sidebar-dev-badge" class="dev-badge hidden">ADMIN</span>
             </div>
             <span id="sidebar-ai-mode">Smart Scan Ready</span>
           </div>
@@ -654,8 +654,8 @@
       <!-- 3B. FASHION TRENDS -->
       <section id="view-explore" class="view hidden">
         <div id="explore-locked-card" class="card empty-state hidden">
-          <h3>Tier 1 Feature Locked</h3>
-          <p>Fashion Trends is available for <strong>Tier 1</strong> and <strong>Tier 2</strong> allowlisted Google accounts. Guest Mode (<strong>Tier 0</strong>) includes Local Wardrobe, Smart Color Scan, Outfit Stylist, Saved Looks, and Wardrobe Stats.</p>
+          <h3>Tier 1+ Feature Locked</h3>
+          <p>Fashion Trends is available on <strong>Tier 1 (Free)</strong>, <strong>Tier 2 (Paid)</strong>, and <strong>Tier 3 (Admin)</strong> Google accounts. Guest Mode (<strong>Tier 0</strong>) includes Local Wardrobe (up to 200 items), Local Smart Scan, $0 Free Browser Cutout, Outfit Stylist, Saved Looks, and Wardrobe Stats.</p>
         </div>
 
         <div id="explore-body">
@@ -720,7 +720,7 @@
                 <button type="button" class="pill" data-explore-gender="male">Male</button>
               </div>
               <input type="file" id="explore-model-photo-input" accept="image/*" class="hidden" />
-              <button type="button" id="explore-upload-photo-btn" class="btn btn-sm btn-secondary" title="Upload a photo of a person to verify (Free Tier) and use with Virtual Try-On (requires Gemini Paid Tier billing)">
+              <button type="button" id="explore-upload-photo-btn" class="btn btn-sm btn-secondary" title="Upload a person photo to verify (Free Vision AI) and use with Virtual Try-On (uses Paid/Admin Owner Image Key or a personal Paid Gemini / OpenAI key)">
                 + My Model Photo
               </button>
               <div id="explore-custom-model-chip" class="explore-custom-model-chip hidden">
@@ -732,7 +732,7 @@
           </div>
 
           <div id="guest-trends-note" class="info-banner hidden" style="margin-bottom:12px;">
-            <strong>Guest Mode:</strong> You can browse all 10 weekly AI fashion trends, save style formulas, and style from your closet. Sign in with Google to unlock custom person try-on and personal Gemini AI features.
+            <strong>Guest Mode:</strong> You can browse all 10 weekly AI fashion trends, save style formulas, and style from your closet. Sign in with Google to unlock custom person try-on and AI features (personal Gemini, OpenAI, or Claude keys — or shared Owner AI on Paid Tier).
           </div>
           <div id="explore-ai-notice" class="explore-ai-notice hidden" role="status" aria-live="polite"></div>
           <div id="explore-grid" class="explore-grid"></div>
@@ -744,20 +744,20 @@
       <section id="view-trip" class="view hidden">
         <div class="view-header">
           <div>
-            <h2>Trip Planner &amp; Smart Packing <span class="source-pill">Tier 2</span> <span id="trip-ai-pill" class="source-pill">Local Fallback</span></h2>
+            <h2>Trip Planner &amp; Smart Packing <span class="source-pill">Tier 2 · Paid</span> <span id="trip-ai-pill" class="source-pill">Local Fallback</span></h2>
             <p class="view-sub">Plan outfits for every day of your trip and get a compact packing list that reuses key pieces.</p>
           </div>
         </div>
 
         <div id="trip-locked-card" class="card empty-state hidden">
-          <h3>Tier 2 Feature Locked</h3>
-          <p id="trip-locked-reason">Trip Planner is available on Tier 2 allowlisted accounts.</p>
+          <h3>Paid Feature Locked (Tier 2+)</h3>
+          <p id="trip-locked-reason">Trip Planner is available on Tier 2 (Paid) and Tier 3 (Admin) accounts.</p>
         </div>
 
         <div id="trip-planner-body" class="stack-form">
           <div id="trip-ai-active-banner" class="info-banner ai-active-banner hidden">
-            <span><strong>Gemini AI Enabled:</strong> Day-by-day plans &amp; notes powered by your Gemini key.</span>
-            <button type="button" class="btn btn-sm btn-ghost" data-jump-gemini-settings="true">Manage Key in Settings →</button>
+            <span><strong>AI Stylist Enabled:</strong> Day-by-day plans &amp; notes powered by your active AI provider (or Owner Free Vision Key on Paid/Admin tiers).</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-jump-gemini-settings="true">Manage AI in Settings →</button>
           </div>
           <div id="trip-api-reminder" class="info-banner api-reminder-banner hidden">
             <span><strong>Want smarter trip notes?</strong> Tanuki packs using built-in rules. Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings for custom day-by-day styling tips.</span>
@@ -845,20 +845,20 @@
       <section id="view-suggester" class="view hidden">
         <div class="view-header">
           <div>
-            <h2>Wardrobe Piece Suggester <span class="source-pill">Tier 2</span> <span id="suggester-ai-pill" class="source-pill">Local Fallback</span></h2>
+            <h2>Wardrobe Piece Suggester <span class="source-pill">Tier 2 · Paid</span> <span id="suggester-ai-pill" class="source-pill">Local Fallback</span></h2>
             <p class="view-sub">Describe what you're looking for or pick a goal below to discover new pieces that pair with your closet.</p>
           </div>
         </div>
 
         <div id="suggester-locked-card" class="card empty-state hidden">
-          <h3>Tier 2 Feature Locked</h3>
-          <p>Piece Suggester is available on Tier 2 allowlisted accounts.</p>
+          <h3>Paid Feature Locked (Tier 2+)</h3>
+          <p>Piece Suggester is available on Tier 2 (Paid) and Tier 3 (Admin) accounts.</p>
         </div>
 
         <div id="suggester-body" class="suggester-layout">
           <div id="suggester-ai-active-banner" class="info-banner ai-active-banner hidden">
-            <span><strong>Gemini AI Enabled:</strong> Suggestions tailored by Gemini using your key.</span>
-            <button type="button" class="btn btn-sm btn-ghost" data-jump-gemini-settings="true">Manage Key in Settings →</button>
+            <span><strong>AI Stylist Enabled:</strong> Shopping suggestions powered by your active AI provider (or Owner Free Vision Key on Paid/Admin tiers).</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-jump-gemini-settings="true">Manage AI in Settings →</button>
           </div>
           <div id="suggester-api-reminder" class="info-banner api-reminder-banner hidden">
             <span><strong>Want custom AI shopping ideas?</strong> Tanuki uses built-in gap matching. Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings for tailored suggestions.</span>
@@ -1000,7 +1000,7 @@
                     <button type="button" id="setting-remove-model-btn" class="btn btn-sm btn-danger hidden">Remove Photo</button>
                   </div>
                 </div>
-                <small id="setting-model-photo-hint" class="field-hint">Stored only in your own browser or Google Drive. Photo verification works on Gemini Free Tier; generating Virtual Try-On images requires Google AI Studio Paid Tier billing.</small>
+                <small id="setting-model-photo-hint" class="field-hint">Stored only in your own browser or Google Drive. Photo verification uses Free Vision AI ($0); Virtual Try-On uses your Paid/Admin Owner Image Key or a personal Paid Gemini / OpenAI key.</small>
               </div>
               <div class="two-col">
                 <label class="field">
@@ -1159,7 +1159,7 @@
                           <td><code>gemini-3.5-flash-lite</code> / <code>4-hydrogen</code> / <code>3.1-flash-lite</code> (vision/text); <code>gemini-3.1-flash-lite-image</code> / <code>nano-banana-2.1</code> (1K images)</td>
                           <td><strong>$0 Free Tier</strong> (~15/min, ~500–1,000/day)<br />Paid: ~$0.25–$0.30/1M in, $1.50–$2.50/1M out (~$0.20–$0.30 per 400 scans)</td>
                           <td><strong>Paid Tier only:</strong> ~$0.034–$0.04/photo (~$13.60–$16.00 per 400 photos)</td>
-                          <td>Google may train on Free Tier prompts. Paid Tier requires Google AI Studio billing (separate from Google One AI Premium).</td>
+                          <td>Google determines Free vs. Paid Tier at the Google Cloud project level (billed projects charge all calls; no separate free quota on a paid project). Separate from Google One AI Premium. Google may train on Free Tier prompts.</td>
                         </tr>
                         <tr>
                           <td><strong>ChatGPT (OpenAI)</strong><br /><a href="https://openai.com/api/pricing/" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
@@ -1182,12 +1182,12 @@
                     <li><strong>Free On-Device Cutout ($0):</strong> Runs privately in your browser using quantized <code>briaai/RMBG-1.4</code> (one-time ~44 MB model download cached locally in your browser). Requires no API key, works for Guest, Free, and Claude users, and outputs <code>600×750</code> <code>#F7F7F5</code> blank-background cutouts.</li>
                     <li><strong>Image sizing specs:</strong> Scans resize to <code>384px</code> JPEG (~755–910 tokens/photo) to cut token cost. Studio Photo references send <code>768px</code> JPEG and save outputs compressed to <code>720px</code> JPEG (~35–55 KB) in your browser or Google Drive.</li>
                     <li><strong>Billing rules:</strong> Front + Back paired items use <strong>2</strong> studio photo generations; each <strong>Rebuild</strong> uses <strong>1</strong> new generation. Once saved, browsing, filtering, and local outfit matching cost <strong>$0</strong>.</li>
-                    <li><strong>Safety tip:</strong> Tanuki never stores keys on a server and never charges you directly — set a monthly spend cap or budget alert (e.g., $5–$20) in your provider's billing console. All estimates are approximate and may change with provider pricing.</li>
+                    <li><strong>Privacy &amp; Safety tip:</strong> Personal BYOK API keys stay exclusively in your browser or Google Drive (never on Tanuki's server). For Tier 2 (Paid · 100/wk) and Tier 3 (Admin · Unlimited) accounts, the site owner's shared Free Vision &amp; Paid Image keys live encrypted server-side in Cloudflare and are never exposed to the browser. Always set a monthly spend cap (e.g., $5–$20) in your provider's billing console.</li>
                   </ul>
                 </details>
               </div>
               <div id="guest-ai-notice" class="info-banner hidden">
-                <strong>Guest Mode:</strong> Uses built-in Local Color &amp; Smart Scan and deterministic outfit rules. Sign in with an allowlisted Google account to connect Gemini, ChatGPT (OpenAI), or Claude API keys.
+                <strong>Guest Mode:</strong> Uses built-in Local Smart Scan, $0 Free Browser Cutout, and deterministic outfit rules. Sign in with an allowlisted Google account to connect personal Gemini, ChatGPT (OpenAI), or Claude API keys (or use shared Owner AI on Paid Tier).
               </div>
               <button type="submit" class="btn btn-primary">Save Preferences</button>
             </form>
@@ -1223,8 +1223,8 @@
 
             <div id="developer-card" class="dev-panel hidden">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <strong>Developer Mode Active</strong>
-                <span class="dev-badge">DEV</span>
+                <strong>Admin &amp; Developer Mode Active</strong>
+                <span class="dev-badge">ADMIN</span>
               </div>
               <p class="muted" style="margin:6px 0 8px;font-size:0.84rem;">
                 Signed in as <strong id="dev-account-email"></strong>. All feature flags and experimental tools are enabled for this account.
@@ -1334,7 +1334,7 @@
                 <button type="button" id="edit-rebuild-revert-btn" class="btn btn-secondary btn-sm hidden">Revert Original</button>
                 <button type="button" id="edit-rebuild-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
               </div>
-              <small class="rebuild-cost-note">Uses 1 image generation (~$0.034–$0.04 on Paid Gemini or ~$0.01–$0.05 on OpenAI). Original photo is kept so you can revert anytime.</small>
+              <small class="rebuild-cost-note">Uses 1 studio image generation (counts toward Paid Tier 100/wk Owner Image Key quota, unlimited for Admin, or ~$0.034–$0.04 on personal Paid Gemini / ~$0.01–$0.05 on OpenAI). Or use Free Cutout ($0) above. Original photo is kept so you can revert anytime.</small>
             </div>
             <div class="wear-counter-row" role="group" aria-label="Wear count">
               <span class="wear-counter-label">Wears</span>
@@ -1608,7 +1608,7 @@
         <label class="field">
           <span id="gemini-key-modal-label">Gemini API Key</span>
           <input type="password" id="modal-gemini-key" required placeholder="Paste your AQ. or AIza... Gemini API key" autocomplete="off" />
-          <small class="field-hint">Saved only in your browser or Google Drive—never on Tanuki's server.</small>
+          <small class="field-hint">Personal key saved only in your browser or Google Drive — never on Tanuki's server.</small>
           <p id="modal-gemini-error" class="form-error hidden"></p>
         </label>
         <details id="gemini-key-instructions" class="setup-details" open>

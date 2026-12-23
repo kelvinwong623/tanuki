@@ -1389,10 +1389,10 @@ function updateStorageIndicators() {
     ? ` Last synced: ${new Date(state.gdrive.lastSyncedAt).toLocaleTimeString()}.`
     : "";
   $("#storage-detail-box").innerHTML = isDrive
-    ? `<strong>Google Drive Sync Active</strong> (${esc(state.settings.email || state.settings.name)}). Your closet lives in <code>Atelier Wardrobe/atelier-wardrobe.json</code> on your Drive.${esc(syncedNote)} <strong>Zero data is stored on our website server.</strong>`
+    ? `<strong>Google Drive Sync Active</strong> (${esc(state.settings.email || state.settings.name)}). Your closet lives in <code>Atelier Wardrobe/atelier-wardrobe.json</code> on your Drive.${esc(syncedNote)} <strong>Zero photos or wardrobe data are stored on our website server.</strong>`
     : isGuest
     ? `<strong>⚠️ Guest Mode (Local Browser Only):</strong> Your ${state.wardrobe.length} pieces and ${state.outfits.length} saved looks are stored <strong>only in this browser</strong>. Clearing browser data or switching devices will lose access — click <strong>Switch Storage / Sign Out</strong> below to sign in with an allowlisted account for Google Drive cloud storage.`
-    : `<strong>Local Browser Storage (IndexedDB) Active.</strong> All ${state.wardrobe.length} pieces and ${state.outfits.length} saved looks are stored only on this device. <strong>Zero data is stored on our website server.</strong>`;
+    : `<strong>Local Browser Storage (IndexedDB) Active.</strong> All ${state.wardrobe.length} pieces and ${state.outfits.length} saved looks are stored only on this device. <strong>Zero photos or wardrobe data are stored on our website server.</strong>`;
 }
 
 function getStarterWardrobeItems() {
@@ -2351,13 +2351,13 @@ function syncUserUI() {
   if (tierBanner) {
     if (effectiveTier === 0) {
       tierBanner.innerHTML =
-        `<strong>Account Tier: Tier 0 — Guest (Lowest Tier)${isDev ? " (Dev Preview)" : ""}.</strong> Includes Local Browser Storage (up to 200 items), <strong>$0 Free Browser Cutout</strong>, Local Smart Scan, Outfit Stylist, Saved Looks, and Wardrobe Stats. <strong>No Fashion Trends, Cloud Storage, Owner AI Keys, personal API keys, or Trip Planner.</strong> ${ownerBadgeHtml}`;
+        `<strong>Account Tier: Tier 0 — Guest (Lowest Tier)${isDev ? " (Admin Preview)" : ""}.</strong> Includes Local Browser Storage (up to 200 items), <strong>$0 Free Browser Cutout</strong>, Local Smart Scan, Outfit Stylist, Saved Looks, and Wardrobe Stats. <strong>No Fashion Trends, Cloud Storage, Owner AI Keys, personal API keys, or Trip Planner.</strong> ${ownerBadgeHtml}`;
     } else if (effectiveTier === 1) {
       tierBanner.innerHTML =
-        `<strong>Account Tier: Tier 1 — Free${isDev ? " (Dev Preview)" : ""}.</strong> Includes up to 400 items, Google Drive Cloud Storage, Fashion Trends, <strong>$0 Free Browser Cutout</strong>, and personal BYOK API keys (Gemini, OpenAI, Claude — zero site throttling). <strong>No Owner AI Keys, Trip Planner, or Piece Suggester.</strong> ${ownerBadgeHtml}`;
+        `<strong>Account Tier: Tier 1 — Free${isDev ? " (Admin Preview)" : ""}.</strong> Includes up to 400 items, Google Drive Cloud Storage, Fashion Trends, <strong>$0 Free Browser Cutout</strong>, and personal BYOK API keys (Gemini, OpenAI, Claude — zero site throttling). <strong>No Owner AI Keys, Trip Planner, or Piece Suggester.</strong> ${ownerBadgeHtml}`;
     } else if (effectiveTier === 2) {
       tierBanner.innerHTML =
-        `<strong>Account Tier: Tier 2 — Paid${isDev ? " (Dev Preview)" : ""}.</strong> Includes all Free features plus <strong>Trip Planner &amp; Smart Packing</strong>, <strong>Wardrobe Piece Suggester</strong>, and Owner AI Keys (${scanLimitCfg} scans/wk on Free Vision Key + ${imageLimitCfg} studio photos/wk on Paid Image Key; resets Mon 00:00 UTC). Personal BYOK keys are unthrottled. ${ownerBadgeHtml}`;
+        `<strong>Account Tier: Tier 2 — Paid${isDev ? " (Admin Preview)" : ""}.</strong> Includes all Free features plus <strong>Trip Planner &amp; Smart Packing</strong>, <strong>Wardrobe Piece Suggester</strong>, and Owner AI Keys (${scanLimitCfg} scans/wk on Free Vision Key + ${imageLimitCfg} studio photos/wk on Paid Image Key; resets Mon 00:00 UTC). Personal BYOK keys are unthrottled. ${ownerBadgeHtml}`;
     } else {
       tierBanner.innerHTML =
         `<strong>Account Tier: Tier 3 — Admin (Unlimited).</strong> Full access to all features, <strong>Unlimited AI Quota (zero throttling)</strong> on Owner Free Vision ($0) &amp; Paid Studio Image keys, plus the All-Users Weekly AI Usage dashboard below. ${ownerBadgeHtml}`;
@@ -4139,7 +4139,7 @@ function renderStylistResults() {
     root.innerHTML = `
       <div class="empty-state">
         <h3>Add a few pieces to start styling</h3>
-        <p>Upload at least a top and bottom (or dress) plus shoes, or load starter pieces in Storage &amp; AI.</p>
+        <p>Upload at least a top and bottom (or dress) plus shoes, or load starter pieces in Settings.</p>
       </div>
     `;
     return;
@@ -5319,7 +5319,7 @@ function bindEvents() {
   $("#dev-test-signin-btn").addEventListener("click", async () => {
     const ok = await enterLocalStorage("test@atelier.dev");
     if (ok && state.settings.setup_completed) {
-      toast("Signed in to Dev Test Account (test@atelier.dev).");
+      toast("Signed in to Admin Test Account (test@atelier.dev · Tier 3 Unlimited).");
     }
   });
 
@@ -7655,7 +7655,7 @@ function bindEvents() {
   $("#suggester-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!hasPieceSuggesterAccess()) {
-      toast("Piece Suggester requires a Tier 2 allowlisted account.", true);
+      toast("Piece Suggester requires a Tier 2 (Paid) or Tier 3 (Admin) account.", true);
       return;
     }
     const btn = $("#suggester-btn");
@@ -7693,7 +7693,7 @@ function bindEvents() {
   $("#trip-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!hasTripPlannerAccess()) {
-      toast("Trip Planner requires a Tier 2 allowlisted account.", true);
+      toast("Trip Planner requires a Tier 2 (Paid) or Tier 3 (Admin) account.", true);
       return;
     }
     if (!state.wardrobe.length) {
@@ -7967,7 +7967,7 @@ function bindEvents() {
           toast(msg, true);
         }
       } catch (err) {
-        const msg = err?.message || "Could not generate try-on image with your Gemini API key.";
+        const msg = err?.message || "Could not generate try-on image. Check your Owner Paid Image Key or personal Gemini / OpenAI key in Settings.";
         showExploreAiNotice({
           title: `Try-on image failed for "${found.title}"`,
           detail: msg,
@@ -8363,7 +8363,7 @@ function bindEvents() {
       return;
     }
     const count = await addStarterBundle();
-    toast(`Added ${count} starter pieces to your storage.`);
+    toast(`Added ${count} starter pieces (7 with Front + Back views) to your storage.`);
   }
   $("#empty-seed-btn").addEventListener("click", seedStarter);
   $("#account-seed-btn").addEventListener("click", seedStarter);

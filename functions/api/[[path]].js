@@ -497,14 +497,14 @@ export async function onRequest(context) {
         }
         if (path === "/api/trip-plan" && !access.features?.trip_planner) {
           return jsonResponse(403, {
-            error: "Trip Planner is a Tier 2 feature. Sign in with a Tier 2 allowlisted account to unlock it.",
+            error: "Trip Planner is a Tier 2 (Paid) or Tier 3 (Admin) feature. Sign in with a Paid or Admin account to unlock it.",
             required_tier: 2,
             current_tier: access.tier ?? 0,
           });
         }
         if (path === "/api/suggest-pieces" && !access.features?.piece_suggester) {
           return jsonResponse(403, {
-            error: "Piece Suggester is a Tier 2 feature. Sign in with a Tier 2 allowlisted account to unlock it.",
+            error: "Piece Suggester is a Tier 2 (Paid) or Tier 3 (Admin) feature. Sign in with a Paid or Admin account to unlock it.",
             required_tier: 2,
             current_tier: access.tier ?? 0,
           });
@@ -514,7 +514,7 @@ export async function onRequest(context) {
           !access.features?.fashion_trends
         ) {
           return jsonResponse(403, {
-            error: "Fashion Trends is a Tier 1+ feature. Sign in with an allowlisted Google account to unlock it.",
+            error: "Fashion Trends is available on Tier 1 (Free), Tier 2 (Paid), and Tier 3 (Admin) accounts. Sign in with an allowlisted Google account to unlock it.",
             required_tier: 1,
             current_tier: access.tier ?? 0,
           });
