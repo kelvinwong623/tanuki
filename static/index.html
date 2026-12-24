@@ -5,6 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Tanuki — Smart Wardrobe &amp; Outfit Stylist</title>
   <link rel="icon" type="image/jpeg" href="/tanuki-logo.jpg" />
+  <script>
+    (function () {
+      try {
+        var validModes = { light: 1, dark: 1, auto: 1 };
+        var validPalettes = { classic: 1, plum: 1, tokyo: 1, sage: 1 };
+        var raw = localStorage.getItem("atelier_appearance_v1");
+        var prefs = raw ? JSON.parse(raw) : {};
+        var mode = String(prefs && prefs.mode || "").trim().toLowerCase();
+        if (!mode) mode = String(localStorage.getItem("atelier_theme") || "").trim().toLowerCase();
+        if (mode === "system") mode = "auto";
+        if (!validModes[mode]) mode = "light";
+        var palette = String(prefs && prefs.palette || "").trim().toLowerCase();
+        if (!validPalettes[palette]) palette = "classic";
+        var lightPalette = String(prefs && prefs.lightPalette || "").trim().toLowerCase();
+        if (!validPalettes[lightPalette]) lightPalette = palette;
+        var darkPalette = String(prefs && prefs.darkPalette || "").trim().toLowerCase();
+        if (!validPalettes[darkPalette]) darkPalette = palette;
+        var sysDark = false;
+        if (mode === "auto" && window.matchMedia) {
+          sysDark = Boolean(window.matchMedia("(prefers-color-scheme: dark)").matches);
+        }
+        var theme = mode === "auto" ? (sysDark ? "dark" : "light") : mode;
+        var effectivePalette = theme === "dark" ? darkPalette : lightPalette;
+        var root = document.documentElement;
+        root.dataset.theme = theme;
+        root.dataset.palette = effectivePalette;
+        root.dataset.lightWells = String(Boolean(prefs && prefs.lightWells));
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -42,7 +72,7 @@
       <div class="quick-pills" id="auth-theme-pills" role="group" aria-label="Theme preference">
         <button type="button" class="pill active" data-theme-choice="light">☀ Light</button>
         <button type="button" class="pill" data-theme-choice="dark">☾ Dark</button>
-        <button type="button" class="pill" data-theme-choice="system">System</button>
+        <button type="button" class="pill" data-theme-choice="auto">◐ Auto (Device)</button>
       </div>
     </div>
     <div class="auth-shell">
@@ -169,7 +199,7 @@
                 <select id="setup-theme">
                   <option value="light">Light</option>
                   <option value="dark">Dark</option>
-                  <option value="system">System (Auto)</option>
+                  <option value="auto">Auto (Device)</option>
                 </select>
               </label>
             </div>
@@ -209,6 +239,7 @@
       </div>
 
       <nav class="side-nav">
+        <div class="nav-group-label">Closet</div>
         <button type="button" class="nav-btn active" data-view="wardrobe">
           <svg viewBox="0 0 24 24" class="nav-icon"><path d="M4 7h16v13H4zM9 7V5a3 3 0 0 1 6 0v2"/></svg>
           <span>Wardrobe</span>
@@ -218,21 +249,24 @@
           <svg viewBox="0 0 24 24" class="nav-icon"><path d="M12 5v14M5 12h14"/></svg>
           <span>Add &amp; Scan</span>
         </button>
+        <button type="button" class="nav-btn" data-view="calendar">
+          <svg viewBox="0 0 24 24" class="nav-icon"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+          <span>Calendar</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="saved">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M6 4h12v17l-6-4-6 4z"/></svg>
+          <span>Saved Looks</span>
+          <span id="nav-saved-count" class="nav-badge">0</span>
+        </button>
+
+        <div class="nav-group-label">Style &amp; Plan</div>
         <button type="button" class="nav-btn" data-view="stylist">
           <svg viewBox="0 0 24 24" class="nav-icon"><path d="M12 3l2.2 5.3L20 10l-4.5 3.7L17 20l-5-3.2L7 20l1.5-6.3L4 10l5.8-1.7z"/></svg>
           <span>Outfit Stylist</span>
         </button>
-        <button type="button" class="nav-btn" data-view="calendar">
-          <svg viewBox="0 0 24 24" class="nav-icon"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
-          <span>Outfit Calendar</span>
-        </button>
-        <button type="button" class="nav-btn" data-view="shopcheck">
-          <svg viewBox="0 0 24 24" class="nav-icon" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
-          <span>Shop Check</span>
-        </button>
         <button type="button" class="nav-btn" data-view="explore">
           <svg viewBox="0 0 24 24" class="nav-icon"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
-          <span>Fashion Trends</span>
+          <span>Explore</span>
           <span id="nav-explore-tier-badge" class="nav-badge hidden">Tier 1</span>
         </button>
         <button type="button" class="nav-btn" data-view="trip">
@@ -240,21 +274,15 @@
           <span>Trip Planner</span>
           <span id="nav-trip-tier-badge" class="nav-badge hidden">Tier 2</span>
         </button>
-        <button type="button" class="nav-btn" data-view="suggester">
-          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.7.5 1 1.2 1 2h6c0-.8.3-1.5 1-2A7 7 0 0 0 12 2z"/></svg>
-          <span>Piece Suggester</span>
-          <span id="nav-suggester-tier-badge" class="nav-badge hidden">Tier 2</span>
-        </button>
-        <button type="button" class="nav-btn" data-view="saved">
-          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M6 4h12v17l-6-4-6 4z"/></svg>
-          <span>Saved Looks</span>
-          <span id="nav-saved-count" class="nav-badge">0</span>
-        </button>
+
+        <div class="nav-group-label">Insights</div>
         <button type="button" class="nav-btn" data-view="stats">
           <svg viewBox="0 0 24 24" class="nav-icon"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></svg>
           <span>Wardrobe Stats</span>
         </button>
-        <button type="button" class="nav-btn" data-view="account">
+
+        <div class="nav-group-divider" aria-hidden="true"></div>
+        <button type="button" class="nav-btn nav-btn-utility" data-view="account">
           <svg viewBox="0 0 24 24" class="nav-icon"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74.02-1.25.4-1.51 1z"/></svg>
           <span>Settings</span>
         </button>
@@ -388,7 +416,7 @@
           </div>
         </div>
 
-        <details class="card scan-guidelines-card" open>
+        <details class="card scan-guidelines-card">
           <summary class="scan-guidelines-summary">
             <span id="scan-guidelines-title">Photo Guidelines for Best Scan</span>
             <small class="muted">Tap to collapse/expand</small>
@@ -462,7 +490,7 @@
             <span><strong>Want smarter photo scanning?</strong> Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings for richer garment, fabric, and style descriptions.</span>
             <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
           </div>
-          <details class="card scan-compare-card" open>
+          <details class="card scan-compare-card">
             <summary class="scan-guidelines-summary">
               <span>Local Smart Scan (Free) vs. AI Photo Scan — What's the Difference?</span>
               <small class="muted">Tap to collapse/expand</small>
@@ -900,6 +928,19 @@
 
       <!-- 3A-2. SHOP FIT CHECK ("WILL THIS MATCH MY CLOSET?") -->
       <section id="view-shopcheck" class="view hidden">
+        <div class="explore-subtabs" role="tablist" aria-label="Explore sections">
+          <button type="button" class="explore-subtab" data-explore-subview="explore" role="tab" aria-selected="false">
+            <span>Trends</span>
+            <span data-explore-tier-badge class="nav-badge explore-subtab-badge hidden">Tier 1</span>
+          </button>
+          <button type="button" class="explore-subtab active" data-explore-subview="shopcheck" role="tab" aria-selected="true">
+            <span>Shop Check</span>
+          </button>
+          <button type="button" class="explore-subtab" data-explore-subview="suggester" role="tab" aria-selected="false">
+            <span>Piece Suggester</span>
+            <span data-suggester-tier-badge class="nav-badge explore-subtab-badge hidden">Tier 2</span>
+          </button>
+        </div>
         <div class="view-header">
           <div>
             <h2>Shop Fit Check <span id="shopcheck-mode-pill" class="source-pill">Local Smart Scan ($0)</span></h2>
@@ -1089,6 +1130,19 @@
 
       <!-- 3B. FASHION TRENDS -->
       <section id="view-explore" class="view hidden">
+        <div class="explore-subtabs" role="tablist" aria-label="Explore sections">
+          <button type="button" class="explore-subtab active" data-explore-subview="explore" role="tab" aria-selected="true">
+            <span>Trends</span>
+            <span data-explore-tier-badge class="nav-badge explore-subtab-badge hidden">Tier 1</span>
+          </button>
+          <button type="button" class="explore-subtab" data-explore-subview="shopcheck" role="tab" aria-selected="false">
+            <span>Shop Check</span>
+          </button>
+          <button type="button" class="explore-subtab" data-explore-subview="suggester" role="tab" aria-selected="false">
+            <span>Piece Suggester</span>
+            <span id="nav-suggester-tier-badge" data-suggester-tier-badge class="nav-badge explore-subtab-badge hidden">Tier 2</span>
+          </button>
+        </div>
         <div id="explore-locked-card" class="card empty-state hidden">
           <h3>Tier 1+ Feature Locked</h3>
           <p>Fashion Trends is available on <strong>Tier 1 (Free)</strong>, <strong>Tier 2 (Paid)</strong>, and <strong>Tier 3 (Admin)</strong> Google accounts. Guest Mode (<strong>Tier 0</strong>) includes Local Wardrobe (up to 200 items), Local Smart Scan, $0 Free Browser Cutout, Outfit Stylist, Saved Looks, and Wardrobe Stats.</p>
@@ -1279,6 +1333,19 @@
 
       <!-- 3D. PIECE SUGGESTER (TIER 2 FEATURE) -->
       <section id="view-suggester" class="view hidden">
+        <div class="explore-subtabs" role="tablist" aria-label="Explore sections">
+          <button type="button" class="explore-subtab" data-explore-subview="explore" role="tab" aria-selected="false">
+            <span>Trends</span>
+            <span data-explore-tier-badge class="nav-badge explore-subtab-badge hidden">Tier 1</span>
+          </button>
+          <button type="button" class="explore-subtab" data-explore-subview="shopcheck" role="tab" aria-selected="false">
+            <span>Shop Check</span>
+          </button>
+          <button type="button" class="explore-subtab active" data-explore-subview="suggester" role="tab" aria-selected="true">
+            <span>Piece Suggester</span>
+            <span data-suggester-tier-badge class="nav-badge explore-subtab-badge hidden">Tier 2</span>
+          </button>
+        </div>
         <div class="view-header">
           <div>
             <h2>Wardrobe Piece Suggester <span class="source-pill">Tier 2 · Paid</span> <span id="suggester-ai-pill" class="source-pill">Local Fallback</span></h2>
@@ -1411,13 +1478,69 @@
         <div class="account-grid">
           <div class="stack-form">
             <div class="card stack-form">
-              <h3>Appearance &amp; General</h3>
+              <h3>Appearance &amp; Themes</h3>
               <div class="field">
-                <span>Theme</span>
-                <div class="quick-pills" id="theme-pills">
+                <span>Mode</span>
+                <div class="quick-pills" id="theme-pills" role="group" aria-label="Theme mode">
                   <button type="button" class="pill active" data-theme-choice="light">☀ Light</button>
                   <button type="button" class="pill" data-theme-choice="dark">☾ Dark</button>
-                  <button type="button" class="pill" data-theme-choice="system">System</button>
+                  <button type="button" class="pill" data-theme-choice="auto">◐ Auto (Device)</button>
+                </div>
+              </div>
+              <div class="field">
+                <div class="field-label-row">
+                  <span>Color Palettes</span>
+                  <small id="theme-split-status" class="muted hidden"></small>
+                </div>
+                <div id="theme-palette-grid" class="theme-palette-grid" role="radiogroup" aria-label="Color palette"></div>
+              </div>
+              <div class="field">
+                <span>Optional Split Day / Night Pairing</span>
+                <div class="two-col theme-pair-row">
+                  <label class="field">
+                    <span>Light Palette</span>
+                    <select id="theme-light-palette" aria-label="Light mode palette">
+                      <option value="classic">Classic</option>
+                      <option value="plum">Twilight Plum</option>
+                      <option value="tokyo">Tokyo Skyline</option>
+                      <option value="sage">Kyoto Sage</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Dark Palette</span>
+                    <select id="theme-dark-palette" aria-label="Dark mode palette">
+                      <option value="classic">Classic</option>
+                      <option value="plum">Twilight Plum</option>
+                      <option value="tokyo">Tokyo Skyline</option>
+                      <option value="sage">Kyoto Sage</option>
+                    </select>
+                  </label>
+                </div>
+                <small class="field-hint">Picking a palette card sets both modes to match. Change either dropdown to pair separate day and night palettes (e.g., Classic by day + Tokyo Skyline at night).</small>
+              </div>
+              <div class="field theme-display-options">
+                <span>Display Options</span>
+                <label class="checkbox-row theme-wells-toggle-row">
+                  <input type="checkbox" id="theme-light-wells-toggle" />
+                  <span class="theme-wells-copy">
+                    <strong>Soft Neutral Garment Tiles</strong>
+                    <small class="field-hint">Use soft light-grey garment tiles (<code>#EAEAE8</code>) in Dark Mode so dark coats, navy pants, and black shoes keep crisp contrast.</small>
+                  </span>
+                </label>
+                <div class="theme-wells-diagram" aria-hidden="true">
+                  <div class="theme-wells-chip">
+                    <span class="theme-wells-swatch" style="background:#32363F;border-color:#4A4F5C;">
+                      <svg viewBox="0 0 24 24" class="theme-wells-garment"><path d="M8 5l4 2 4-2 4 4-2 4-2-1v7H8v-7l-2 1-2-4z" fill="#18181B" stroke="#2D313A" stroke-width="0.8"/></svg>
+                    </span>
+                    <small>#32363F</small>
+                  </div>
+                  <span class="theme-wells-arrow">→</span>
+                  <div class="theme-wells-chip">
+                    <span class="theme-wells-swatch" style="background:#EAEAE8;border-color:#D0D0CC;">
+                      <svg viewBox="0 0 24 24" class="theme-wells-garment"><path d="M8 5l4 2 4-2 4 4-2 4-2-1v7H8v-7l-2 1-2-4z" fill="#18181B" stroke="#D0D0CC" stroke-width="0.5"/></svg>
+                    </span>
+                    <small>#EAEAE8</small>
+                  </div>
                 </div>
               </div>
               <div class="field">
@@ -1578,7 +1701,7 @@
                   </div>
                 </div>
 
-                <details class="ai-specs-details" open>
+                <details class="ai-specs-details">
                   <summary>API Specifications, Limitations &amp; Estimated Costs</summary>
                   <div class="ai-specs-table-wrap">
                     <table class="ai-specs-table" aria-label="AI provider specifications, limitations, and estimated costs">
@@ -1697,53 +1820,60 @@
       </section>
     </main>
 
-    <!-- Mobile Bottom Navigation -->
+    <!-- Mobile Bottom Navigation (5 crisp slots) -->
     <nav class="mobile-nav" aria-label="Mobile navigation">
       <button type="button" class="mnav-btn active" data-view="wardrobe">
         <svg viewBox="0 0 24 24"><path d="M4 7h16v13H4zM9 7V5a3 3 0 0 1 6 0v2"/></svg>
         <span>Closet</span>
       </button>
-      <button type="button" class="mnav-btn" data-view="upload">
-        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-        <span>Scan</span>
+      <button type="button" class="mnav-btn" data-view="calendar">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+        <span>Calendar</span>
+      </button>
+      <button type="button" class="mnav-btn" data-view="explore">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+        <span>Explore</span>
       </button>
       <button type="button" class="mnav-btn" data-view="stylist">
         <svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.3L20 10l-4.5 3.7L17 20l-5-3.2L7 20l1.5-6.3L4 10l5.8-1.7z"/></svg>
         <span>Stylist</span>
       </button>
-      <button type="button" class="mnav-btn" data-view="calendar">
-        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
-        <span>Calendar</span>
-      </button>
-      <button type="button" class="mnav-btn" data-view="shopcheck">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
-        <span>Shop</span>
-      </button>
-      <button type="button" class="mnav-btn" data-view="explore">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
-        <span>Trends</span>
-      </button>
-      <button type="button" class="mnav-btn" data-view="trip">
-        <svg viewBox="0 0 24 24"><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M4 6h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/></svg>
-        <span>Trip</span>
-      </button>
-      <button type="button" class="mnav-btn" data-view="suggester">
-        <svg viewBox="0 0 24 24"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.7.5 1 1.2 1 2h6c0-.8.3-1.5 1-2A7 7 0 0 0 12 2z"/></svg>
-        <span>Ideas</span>
-      </button>
-      <button type="button" class="mnav-btn" data-view="saved">
-        <svg viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4-6 4z"/></svg>
-        <span>Saved</span>
-      </button>
-      <button type="button" class="mnav-btn" data-view="stats">
-        <svg viewBox="0 0 24 24"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></svg>
-        <span>Stats</span>
-      </button>
-      <button type="button" class="mnav-btn" data-view="account">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74.02-1.25.4-1.51 1z"/></svg>
-        <span>Settings</span>
+      <button type="button" id="mobile-more-btn" class="mnav-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="mobile-more-sheet">
+        <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+        <span>More</span>
       </button>
     </nav>
+
+    <!-- Mobile More Slide-Up Sheet -->
+    <div id="mobile-more-backdrop" class="mobile-more-backdrop hidden" aria-hidden="true"></div>
+    <div id="mobile-more-sheet" class="mobile-more-sheet hidden" role="dialog" aria-modal="true" aria-label="More navigation options">
+      <div class="mobile-more-sheet-head">
+        <strong>More</strong>
+        <button type="button" id="mobile-more-close-btn" class="icon-close" aria-label="Close menu">✕</button>
+      </div>
+      <div class="mobile-more-list">
+        <button type="button" class="mobile-more-item" data-view="upload">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Add &amp; Scan</span>
+        </button>
+        <button type="button" class="mobile-more-item" data-view="saved">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M6 4h12v17l-6-4-6 4z"/></svg>
+          <span>Saved Looks</span>
+        </button>
+        <button type="button" class="mobile-more-item" data-view="trip">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M4 6h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/></svg>
+          <span>Trip Planner</span>
+        </button>
+        <button type="button" class="mobile-more-item" data-view="stats">
+          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></svg>
+          <span>Wardrobe Stats</span>
+        </button>
+        <button type="button" class="mobile-more-item" data-view="account">
+          <svg viewBox="0 0 24 24" class="nav-icon"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74.02-1.25.4-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- MODAL: EDIT / INSPECT GARMENT -->

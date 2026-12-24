@@ -470,7 +470,7 @@ async function runStudioCutout(sourceDataUrl, options) {
     maxInputPx = 768,
     outputWidth = 600,
     outputHeight = 750,
-    backgroundHex = "#F7F7F5",
+    backgroundHex = "#F4F4F4",
     jpegQuality = 0.86,
     paddingRatio = 0.08,
     threshold = 18,

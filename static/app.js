@@ -13,6 +13,64 @@ import {
   buildMonthGrid,
   computeOutfitWearInsights,
 } from "./calendar_utils.js";
+import {
+  PALETTE_CATALOG,
+  VALID_MODES,
+  VALID_PALETTES,
+  resolveEffectiveTheme,
+  applyAppearance,
+  loadSavedAppearance,
+  watchSystemTheme,
+} from "./theme_system.js";
+
+function normalizeModePref(rawMode) {
+  const clean = String(rawMode || "").trim().toLowerCase();
+  const mapped = clean === "system" ? "auto" : clean;
+  return VALID_MODES.includes(mapped) ? mapped : "light";
+}
+
+function normalizePalettePref(rawPalette, fallback = "classic") {
+  const clean = String(rawPalette || "").trim().toLowerCase();
+  return VALID_PALETTES.includes(clean) ? clean : fallback;
+}
+
+function readInitialAppearancePrefs() {
+  const saved = loadSavedAppearance();
+  const hasV1 = Boolean(localStorage.getItem("atelier_appearance_v1"));
+  const legacyMode = localStorage.getItem("atelier_theme");
+  const mode = hasV1 ? saved.mode : normalizeModePref(legacyMode || saved.mode);
+  const palette = normalizePalettePref(saved.palette, "classic");
+  return {
+    theme: mode,
+    theme_mode: mode,
+    theme_palette: palette,
+    theme_light_palette: normalizePalettePref(saved.lightPalette, palette),
+    theme_dark_palette: normalizePalettePref(saved.darkPalette, palette),
+    theme_light_wells: Boolean(saved.lightWells),
+  };
+}
+
+function resolveSettingsAppearance(source = {}, fallbackToSaved = false) {
+  const saved = readInitialAppearancePrefs();
+  const rawMode = source.theme_mode ?? source.theme ?? (fallbackToSaved ? saved.theme_mode : "light");
+  const mode = normalizeModePref(rawMode);
+  const palette = normalizePalettePref(source.theme_palette ?? (fallbackToSaved ? saved.theme_palette : "classic"), "classic");
+  const lightPalette = normalizePalettePref(
+    source.theme_light_palette ?? (fallbackToSaved ? saved.theme_light_palette : palette),
+    palette
+  );
+  const darkPalette = normalizePalettePref(
+    source.theme_dark_palette ?? (fallbackToSaved ? saved.theme_dark_palette : palette),
+    palette
+  );
+  const lightWells =
+    typeof source.theme_light_wells === "boolean"
+      ? source.theme_light_wells
+      : fallbackToSaved
+      ? saved.theme_light_wells
+      : false;
+  return { mode, palette, lightPalette, darkPalette, lightWells };
+}
 
 const FALLBACK_SUBCATEGORIES = {
   tops: ["T-Shirt", "Button-Up Shirt", "Crewneck Sweater", "Turtleneck", "Cardigan", "Hoodie / Sweatshirt", "Knit Top", "Polo", "Tank / Camisole", "Blouse"],
@@ -105,7 +163,7 @@ const state = {
     auto_studio_photos: true,
     scan_photo_mode: "free-cutout",
     custom_subcategories: {},
-    theme: localStorage.getItem("atelier_theme") || "light",
+    ...readInitialAppearancePrefs(),
     font_size: localStorage.getItem("atelier_font_size") || "md",
     compact_grid: localStorage.getItem("atelier_compact_grid") === "true",
     default_view: "wardrobe",
@@ -411,6 +469,7 @@ function upgradeOutfit(outfit) {
 
 function migrateSettings(raw = {}, fallbacks = {}) {
   const s = raw && typeof raw === "object" ? raw : {};
+  const ap = resolveSettingsAppearance(s, true);
   return {
     ...s,
     name: s.name || fallbacks.name || "My Wardrobe",
@@ -425,7 +484,12 @@ function migrateSettings(raw = {}, fallbacks = {}) {
     auto_studio_photos: s.auto_studio_photos !== false,
     scan_photo_mode: ["free-cutout", "ai-studio", "original"].includes(s.scan_photo_mode) ? s.scan_photo_mode : "free-cutout",
     custom_subcategories: s.custom_subcategories && typeof s.custom_subcategories === "object" ? s.custom_subcategories : {},
-    theme: s.theme || localStorage.getItem("atelier_theme") || "light",
+    theme: ap.mode,
+    theme_mode: ap.mode,
+    theme_palette: ap.palette,
+    theme_light_palette: ap.lightPalette,
+    theme_dark_palette: ap.darkPalette,
+    theme_light_wells: ap.lightWells,
     font_size: s.font_size || localStorage.getItem("atelier_font_size") || "md",
     compact_grid: s.compact_grid ?? (localStorage.getItem("atelier_compact_grid") === "true"),
     default_view: s.default_view || "wardrobe",
@@ -957,28 +1021,99 @@ const FONT_SIZE_MAP = {
   xl: "19px",
 };
 
+function renderThemePaletteGrid(resolved) {
+  const grid = $("#theme-palette-grid");
+  if (!grid) return;
+  const activeMode = resolved?.theme === "dark" ? "dark" : "light";
+  const splitActive = resolved.lightPalette !== resolved.darkPalette;
+
+  const statusEl = $("#theme-split-status");
+  if (statusEl) {
+    if (splitActive) {
+      const lightName = PALETTE_CATALOG[resolved.lightPalette]?.name || resolved.lightPalette;
+      const darkName = PALETTE_CATALOG[resolved.darkPalette]?.name || resolved.darkPalette;
+      statusEl.textContent = `Split: ${lightName} (Light) · ${darkName} (Dark)`;
+      statusEl.classList.remove("hidden");
+    } else {
+      statusEl.textContent = "";
+      statusEl.classList.add("hidden");
+    }
+  }
+
+  grid.innerHTML = VALID_PALETTES.map((key) => {
+    const entry = PALETTE_CATALOG[key];
+    if (!entry) return "";
+    const tok = entry[activeMode] || entry.light;
+    const isActive = resolved.palette === key;
+    const lt = entry.light;
+    const dk = entry.dark;
+    return `
+      <button type="button" class="theme-palette-card${isActive ? " active" : ""}" data-palette-choice="${esc(key)}" role="radio" aria-checked="${String(isActive)}" aria-label="${esc(entry.name)} palette — ${esc(entry.subtitle)}">
+        <div class="theme-preview-window" style="background:${esc(tok.bg)};border-color:${esc(tok.border)};color:${esc(tok.ink)};" aria-hidden="true">
+          <div class="theme-preview-sidebar" style="background:${esc(tok.surface)};border-right-color:${esc(tok.border)};">
+            <span class="theme-preview-nav-line is-active" style="background:${esc(tok.accent)};opacity:1;"></span>
+            <span class="theme-preview-nav-line"></span>
+            <span class="theme-preview-nav-line"></span>
+          </div>
+          <div class="theme-preview-main">
+            <span class="theme-preview-bar" style="background:${esc(tok.ink)};"></span>
+            <div class="theme-preview-tiles">
+              <span class="theme-preview-tile" style="background:${esc(tok.well)};border-color:${esc(tok.border)};"></span>
+              <span class="theme-preview-tile" style="background:${esc(tok.well)};border-color:${esc(tok.border)};"></span>
+              <span class="theme-preview-tile" style="background:${esc(tok.well)};border-color:${esc(tok.border)};"></span>
+            </div>
+          </div>
+        </div>
+        <div class="theme-palette-card-head">
+          <span class="theme-palette-name">${esc(entry.name)}</span>
+          <span class="theme-active-badge${isActive ? "" : " hidden"}">ACTIVE ✓</span>
+        </div>
+        <span class="theme-palette-sub">${esc(entry.subtitle)}</span>
+        <div class="theme-palette-dots" aria-hidden="true">
+          <span class="theme-palette-dot" title="Light background" style="background:${esc(lt.bg)};"></span>
+          <span class="theme-palette-dot" title="Light accent" style="background:${esc(lt.accent)};"></span>
+          <span class="theme-palette-dot" title="Dark background" style="background:${esc(dk.bg)};"></span>
+          <span class="theme-palette-dot" title="Dark accent" style="background:${esc(dk.accent)};"></span>
+        </div>
+      </button>
+    `;
+  }).join("");
+}
+
 function applyAppearanceSettings() {
-  const theme = state.settings.theme || "light";
+  const ap = resolveSettingsAppearance(state.settings, true);
+  state.settings.theme = ap.mode;
+  state.settings.theme_mode = ap.mode;
+  state.settings.theme_palette = ap.palette;
+  state.settings.theme_light_palette = ap.lightPalette;
+  state.settings.theme_dark_palette = ap.darkPalette;
+  state.settings.theme_light_wells = ap.lightWells;
+
   const fontSize = state.settings.font_size || "md";
   const compact = Boolean(state.settings.compact_grid);
   const exploreGender = state.settings.explore_model_gender === "male" ? "male" : "female";
 
-  let resolvedTheme = theme;
-  if (theme === "system") {
-    resolvedTheme = window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
-  document.documentElement.dataset.theme = resolvedTheme;
+  const resolved = applyAppearance(ap);
   document.documentElement.style.setProperty("--base-font-size", FONT_SIZE_MAP[fontSize] || "15px");
   document.documentElement.dataset.compact = compact ? "true" : "false";
 
-  localStorage.setItem("atelier_theme", theme);
+  localStorage.setItem("atelier_theme", resolved.mode);
   localStorage.setItem("atelier_font_size", fontSize);
   localStorage.setItem("atelier_compact_grid", compact ? "true" : "false");
   localStorage.setItem("atelier_explore_gender", exploreGender);
 
   $$("#theme-pills [data-theme-choice], #auth-theme-pills [data-theme-choice]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.themeChoice === theme);
+    const btnMode = normalizeModePref(btn.dataset.themeChoice);
+    const active = btnMode === resolved.mode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
   });
+  if ($("#theme-light-palette")) $("#theme-light-palette").value = resolved.lightPalette;
+  if ($("#theme-dark-palette")) $("#theme-dark-palette").value = resolved.darkPalette;
+  if ($("#theme-light-wells-toggle")) $("#theme-light-wells-toggle").checked = Boolean(resolved.lightWells);
+  if ($("#setup-theme")) $("#setup-theme").value = resolved.mode;
+  renderThemePaletteGrid(resolved);
+
   $$("#explore-gender-pills [data-explore-gender], #setting-explore-gender-pills [data-explore-gender]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.exploreGender === exploreGender);
   });
@@ -1077,8 +1212,10 @@ function compressModelPhotoFile(file) {
 
 async function bootstrap() {
   applyAppearanceSettings();
-  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener("change", () => {
-    if (state.settings.theme === "system") applyAppearanceSettings();
+  watchSystemTheme(() => {
+    if (normalizeModePref(state.settings.theme_mode || state.settings.theme) === "auto") {
+      applyAppearanceSettings();
+    }
   });
   try {
     const cfg = await api("/api/config");
@@ -1170,7 +1307,7 @@ function showSetupScreen(allowDriveChoice = true) {
     : state.access.email.split("@")[0];
   $("#setup-unit").value = state.settings.preferred_unit || "F";
   $("#setup-city").value = state.settings.default_city || "";
-  $("#setup-theme").value = state.settings.theme || "light";
+  $("#setup-theme").value = normalizeModePref(state.settings.theme_mode || state.settings.theme);
   $("#setup-gemini-key").value = state.settings.gemini_api_key || "";
   $("#setup-starter").checked = state.wardrobe.length === 0;
 
@@ -1214,6 +1351,7 @@ async function enterLocalStorage(overrideEmail = "") {
     sameAccount && (existing.settings?.setup_completed || existing.items?.length > 0)
   );
 
+  const localAppearance = resolveSettingsAppearance(sameAccount ? existing.settings || {} : {}, true);
   state.settings = {
     name: (sameAccount && existing.settings?.name) || access.email.split("@")[0],
     email: access.email,
@@ -1230,7 +1368,12 @@ async function enterLocalStorage(overrideEmail = "") {
         ? existing.settings.scan_photo_mode
         : "free-cutout",
     custom_subcategories: (sameAccount && existing.settings?.custom_subcategories) || {},
-    theme: (sameAccount && existing.settings?.theme) || localStorage.getItem("atelier_theme") || "light",
+    theme: localAppearance.mode,
+    theme_mode: localAppearance.mode,
+    theme_palette: localAppearance.palette,
+    theme_light_palette: localAppearance.lightPalette,
+    theme_dark_palette: localAppearance.darkPalette,
+    theme_light_wells: localAppearance.lightWells,
     font_size: (sameAccount && existing.settings?.font_size) || localStorage.getItem("atelier_font_size") || "md",
     compact_grid: sameAccount ? Boolean(existing.settings?.compact_grid) : (localStorage.getItem("atelier_compact_grid") === "true"),
     default_view: (sameAccount && existing.settings?.default_view) || "wardrobe",
@@ -1264,6 +1407,7 @@ async function enterGuestMode(silentResume = false) {
   const existing = await LocalBrowserStore.loadAll();
   const isGuestData = !existing.settings?.email || existing.settings.email === "guest@local.browser";
 
+  const guestAppearance = resolveSettingsAppearance(isGuestData ? existing.settings || {} : {}, true);
   state.settings = {
     name: (isGuestData && existing.settings?.name) || "Guest Closet",
     email: "guest@local.browser",
@@ -1280,7 +1424,12 @@ async function enterGuestMode(silentResume = false) {
         ? existing.settings.scan_photo_mode
         : "free-cutout",
     custom_subcategories: (isGuestData && existing.settings?.custom_subcategories) || {},
-    theme: (isGuestData && existing.settings?.theme) || localStorage.getItem("atelier_theme") || "light",
+    theme: guestAppearance.mode,
+    theme_mode: guestAppearance.mode,
+    theme_palette: guestAppearance.palette,
+    theme_light_palette: guestAppearance.lightPalette,
+    theme_dark_palette: guestAppearance.darkPalette,
+    theme_light_wells: guestAppearance.lightWells,
     font_size: (isGuestData && existing.settings?.font_size) || localStorage.getItem("atelier_font_size") || "md",
     compact_grid: isGuestData ? Boolean(existing.settings?.compact_grid) : false,
     default_view: (isGuestData && existing.settings?.default_view) || "wardrobe",
@@ -1389,7 +1538,7 @@ async function enterGoogleDriveStorage(clientId) {
     image_provider: "auto",
     auto_studio_photos: true,
     custom_subcategories: {},
-    theme: localStorage.getItem("atelier_theme") || "light",
+    ...readInitialAppearancePrefs(),
     font_size: localStorage.getItem("atelier_font_size") || "md",
     compact_grid: localStorage.getItem("atelier_compact_grid") === "true",
     default_view: "wardrobe",
@@ -2453,6 +2602,7 @@ function syncUserUI() {
   const hasTripPlanner = hasTripPlannerAccess();
   const hasPieceSuggester = hasPieceSuggesterAccess();
   $("#nav-explore-tier-badge")?.classList.toggle("hidden", hasFashionTrends);
+  $$("[data-explore-tier-badge]").forEach((el) => el.classList.toggle("hidden", hasFashionTrends));
   $("#explore-locked-card")?.classList.toggle("hidden", hasFashionTrends);
   $("#explore-body")?.classList.toggle("hidden", !hasFashionTrends);
   const tierBadge = $("#sidebar-tier-badge");
@@ -2486,6 +2636,7 @@ function syncUserUI() {
   $("#trip-locked-card")?.classList.toggle("hidden", hasTripPlanner);
   $("#trip-planner-body")?.classList.toggle("hidden", !hasTripPlanner);
   $("#nav-suggester-tier-badge")?.classList.toggle("hidden", hasPieceSuggester);
+  $$("[data-suggester-tier-badge]").forEach((el) => el.classList.toggle("hidden", hasPieceSuggester));
   $("#suggester-locked-card")?.classList.toggle("hidden", hasPieceSuggester);
   $("#suggester-body")?.classList.toggle("hidden", !hasPieceSuggester);
   if ($("#trip-temp-unit-label")) {
@@ -2622,25 +2773,76 @@ function syncUserUI() {
     renderStagedItems();
   }
 
+  syncUploadCalmDefaults();
   applyAppearanceSettings();
   updateStorageIndicators();
   renderQuotaMeters();
   syncShopCheckScanStatus();
 }
 
+function syncUploadCalmDefaults() {
+  const guidelines = $("#view-upload .scan-guidelines-card");
+  if (guidelines) {
+    guidelines.open = state.wardrobe.length === 0;
+  }
+  const compare = $("#view-upload .scan-compare-card");
+  if (compare) {
+    compare.open = !hasEffectiveTextAi();
+  }
+}
+
 /* ---------- NAVIGATION ---------- */
+
+const EXPLORE_SUBVIEWS = new Set(["explore", "shopcheck", "suggester"]);
+const MOBILE_MORE_VIEWS = new Set(["upload", "saved", "trip", "stats", "account"]);
+
+function openMobileMoreSheet() {
+  const sheet = $("#mobile-more-sheet");
+  const backdrop = $("#mobile-more-backdrop");
+  const btn = $("#mobile-more-btn");
+  if (!sheet || !backdrop) return;
+  backdrop.classList.remove("hidden");
+  sheet.classList.remove("hidden");
+  if (btn) btn.setAttribute("aria-expanded", "true");
+}
+
+function closeMobileMoreSheet() {
+  const sheet = $("#mobile-more-sheet");
+  const backdrop = $("#mobile-more-backdrop");
+  const btn = $("#mobile-more-btn");
+  if (!sheet || !backdrop) return;
+  backdrop.classList.add("hidden");
+  sheet.classList.add("hidden");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
 
 function switchView(viewName) {
   if (state.activeView === "wardrobe" && viewName !== "wardrobe" && state.wardrobeBackViewIds?.size) {
     state.wardrobeBackViewIds.clear();
   }
+  closeMobileMoreSheet();
   state.activeView = viewName;
+  const isExploreGroup = EXPLORE_SUBVIEWS.has(viewName);
   $$(".view").forEach((el) => {
     el.classList.toggle("hidden", el.id !== `view-${viewName}`);
     el.classList.toggle("active", el.id === `view-${viewName}`);
   });
   $$(".nav-btn, .mnav-btn").forEach((btn) => {
+    if (btn.id === "mobile-more-btn") {
+      btn.classList.toggle("active", MOBILE_MORE_VIEWS.has(viewName));
+      return;
+    }
+    const target = btn.dataset.view;
+    const isMatch = target === "explore" ? isExploreGroup : target === viewName;
+    btn.classList.toggle("active", isMatch);
+  });
+  $$(".mobile-more-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === viewName);
+  });
+  $$(".explore-subtab").forEach((btn) => {
+    const active = btn.dataset.exploreSubview === viewName;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
   });
 
   if (viewName === "wardrobe") {
@@ -2658,6 +2860,7 @@ function switchView(viewName) {
   } else if (viewName === "stats") {
     renderStats();
   } else if (viewName === "upload") {
+    syncUploadCalmDefaults();
     renderQuotaMeters();
   } else if (viewName === "account") {
     renderQuotaMeters();
@@ -2915,6 +3118,15 @@ function renderWardrobe() {
     </span>
   `;
 
+  const top20RankCount = Math.max(1, Math.ceil(state.wardrobe.length * 0.2));
+  const mostWornIds = new Set(
+    [...state.wardrobe]
+      .filter((i) => (Number(i.wear_count) || 0) >= 5)
+      .sort((a, b) => (Number(b.wear_count) || 0) - (Number(a.wear_count) || 0))
+      .slice(0, top20RankCount)
+      .map((i) => i.id)
+  );
+
   grid.innerHTML = items
     .map((item) => {
       const isSelected = Boolean(state.wardrobeSelectMode && state.selectedWardrobeIds?.has(item.id));
@@ -2922,29 +3134,50 @@ function renderWardrobe() {
       const showBack = hasBack && Boolean(state.wardrobeBackViewIds?.has(item.id));
       const rawImgSrc = String((showBack ? item.back_image_data : item.image_data) || "").trim();
       const imgSrc = rawImgSrc || WARDROBE_PLACEHOLDER_IMG;
+      const colors = normalizeItemColors(item);
+      const visibleColors = colors.slice(0, 4);
+      const extraColors = colors.length - visibleColors.length;
+      const wearCount = Math.max(0, Number(item.wear_count) || 0);
+      const isMostWorn = mostWornIds.has(item.id);
+      const wearNotes = [];
+      if (isItemOutdated(item)) wearNotes.push("Sync");
+      if (item.manually_edited) wearNotes.push("Edited");
+      const wearText = wearCount > 0 ? `${wearCount} ${wearCount === 1 ? "wear" : "wears"}` : "Unworn";
+      const wearLine = wearNotes.length ? `${wearText} · ${wearNotes.join(" · ")}` : wearText;
+      const listMetaHtml = isListMode
+        ? `
+          <div class="garment-list-meta">
+            <div class="garment-meta">${esc(item.subcategory || item.category)} · ${esc(item.fabric)}${categoryUsesFit(item.category) && item.fit ? ` · ${esc(item.fit)}` : ""}</div>
+            <div class="tag-row">
+              ${colors.slice(0, 3).map((c) => `<span class="mini-tag">${esc(c.name)}</span>`).join("")}
+              ${hasBack ? `<span class="mini-tag">Front + Back</span>` : ""}
+              ${(item.seasons || []).slice(0, 4).map((s) => `<span class="mini-tag">${esc(s)}</span>`).join("")}
+              ${isItemOutdated(item) ? `<span class="mini-tag is-sync-tag" title="Older item format — click Sync above to update">Needs Sync</span>` : ""}
+            </div>
+          </div>
+        `
+        : "";
       return `
       <article class="garment-card${state.wardrobeSelectMode ? " is-selectable" : ""}${isSelected ? " is-selected" : ""}" data-item-id="${esc(item.id)}" tabindex="0" aria-label="${esc(item.name)}${state.wardrobeSelectMode ? (isSelected ? " (selected)" : " (not selected)") : ""}">
         <div class="garment-media">
           ${state.wardrobeSelectMode ? `<span class="garment-select-check${isSelected ? " is-checked" : ""}" aria-hidden="true">${isSelected ? "✓" : ""}</span>` : ""}
           <img src="${esc(imgSrc)}" alt="${esc(item.name)}${showBack ? " (Back)" : ""}" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${WARDROBE_PLACEHOLDER_IMG}';}" />
-          <span class="cat-tag">${esc(item.subcategory || item.category)}</span>
-          ${renderColorBadgeHTML(item)}
           ${
             hasBack
-              ? `<button type="button" class="card-side-toggle${showBack ? " is-back" : ""}" data-toggle-side="${esc(item.id)}" aria-pressed="${showBack}" aria-label="Show ${showBack ? "front" : "back"} photo of ${esc(item.name)}" title="Switch between Front and Back photo">${showBack ? "Back ↻" : "Front ↻"}</button>`
+              ? `<button type="button" class="garment-fb-btn${showBack ? " is-back" : ""}" data-toggle-side="${esc(item.id)}" aria-pressed="${showBack}" aria-label="Show ${showBack ? "front" : "back"} photo of ${esc(item.name)}" title="${showBack ? "Showing back — click for front" : "Showing front — click for back"}">F/B</button>`
               : ""
           }
         </div>
         <div class="garment-body">
-          <h3 class="garment-title">${esc(item.name)}</h3>
-          <div class="garment-meta">${esc(item.fabric)}${categoryUsesFit(item.category) && item.fit ? ` · ${esc(item.fit)}` : ""}</div>
-          <div class="tag-row">
-            ${item.brand ? `<span class="mini-tag">${esc(item.brand)}</span>` : ""}
-            ${item.back_image_data ? `<span class="mini-tag">Front + Back</span>` : ""}
-            ${(item.seasons || []).slice(0, 3).map((s) => `<span class="mini-tag">${esc(s)}</span>`).join("")}
-            ${isItemOutdated(item) ? `<span class="mini-tag is-sync-tag" title="Older item format — click Sync above to update">Needs Sync</span>` : ""}
-            ${item.manually_edited ? `<span class="mini-tag">Edited</span>` : ""}
+          <div class="garment-swatches" aria-label="Colors: ${esc(colors.map((c) => c.name).join(", "))}">
+            ${visibleColors.map((c) => `<span class="garment-swatch" title="${esc(c.name)}" style="background:${esc(c.hex)}"></span>`).join("")}
+            ${extraColors > 0 ? `<span class="garment-swatch-more">+${extraColors}</span>` : ""}
           </div>
+          <div class="garment-brand">${item.brand ? esc(item.brand) : "&nbsp;"}</div>
+          <h3 class="garment-title">${esc(item.name)}</h3>
+          <div class="garment-meta-wears">${esc(wearLine)}</div>
+          ${isMostWorn ? `<div class="garment-most-worn-tag">MOST WORN</div>` : ""}
+          ${listMetaHtml}
         </div>
       </article>
     `;
@@ -7191,7 +7424,9 @@ function bindEvents() {
     state.settings.name = $("#setup-name").value.trim() || state.access.email.split("@")[0];
     state.settings.preferred_unit = $("#setup-unit").value;
     state.settings.default_city = $("#setup-city").value.trim();
-    state.settings.theme = $("#setup-theme").value;
+    const setupTheme = normalizeModePref($("#setup-theme").value);
+    state.settings.theme = setupTheme;
+    state.settings.theme_mode = setupTheme;
     const keyVal = $("#setup-gemini-key").value.trim();
     if (keyVal) {
       const submitBtn = $("#setup-form button[type='submit']");
@@ -7249,13 +7484,28 @@ function bindEvents() {
     }
   });
 
-  // Navigation (delegated for dynamic jump buttons too)
+  // Navigation (delegated for dynamic jump buttons & explore sub-tabs)
   document.body.addEventListener("click", (e) => {
     const jump = e.target.closest("[data-view-jump]");
     if (jump) {
       switchView(jump.dataset.viewJump);
+      return;
+    }
+    const subtab = e.target.closest("[data-explore-subview]");
+    if (subtab) {
+      switchView(subtab.dataset.exploreSubview);
     }
   });
+  $("#mobile-more-btn")?.addEventListener("click", () => {
+    const sheet = $("#mobile-more-sheet");
+    if (sheet && !sheet.classList.contains("hidden")) {
+      closeMobileMoreSheet();
+    } else {
+      openMobileMoreSheet();
+    }
+  });
+  $("#mobile-more-backdrop")?.addEventListener("click", closeMobileMoreSheet);
+  $("#mobile-more-close-btn")?.addEventListener("click", closeMobileMoreSheet);
   $$(".side-nav .nav-btn").forEach((btn) => {
     const lbl = btn.querySelector("span")?.textContent?.trim();
     if (lbl && !btn.title) btn.title = lbl;
@@ -7451,7 +7701,9 @@ function bindEvents() {
       }
       sideBtn.classList.toggle("is-back", showBack);
       sideBtn.setAttribute("aria-pressed", String(showBack));
-      sideBtn.textContent = showBack ? "Back ↻" : "Front ↻";
+      sideBtn.setAttribute("aria-label", `Show ${showBack ? "front" : "back"} photo of ${item.name}`);
+      sideBtn.title = showBack ? "Showing back — click for front" : "Showing front — click for back";
+      sideBtn.textContent = "F/B";
       return;
     }
     const card = e.target.closest("[data-item-id]");
@@ -7670,6 +7922,11 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    const moreSheet = $("#mobile-more-sheet");
+    if (moreSheet && !moreSheet.classList.contains("hidden")) {
+      closeMobileMoreSheet();
+      return;
+    }
     const openModals = $$(".modal:not(.hidden)");
     if (openModals.length) {
       closeModal(openModals[openModals.length - 1].id);
@@ -10214,14 +10471,55 @@ function bindEvents() {
   $("#auth-theme-pills")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-theme-choice]");
     if (!btn) return;
-    state.settings.theme = btn.dataset.themeChoice;
+    const nextMode = normalizeModePref(btn.dataset.themeChoice);
+    state.settings.theme = nextMode;
+    state.settings.theme_mode = nextMode;
     applyAppearanceSettings();
   });
 
-  $("#theme-pills").addEventListener("click", async (e) => {
+  $("#theme-pills")?.addEventListener("click", async (e) => {
     const btn = e.target.closest("[data-theme-choice]");
     if (!btn) return;
-    state.settings.theme = btn.dataset.themeChoice;
+    const nextMode = normalizeModePref(btn.dataset.themeChoice);
+    state.settings.theme = nextMode;
+    state.settings.theme_mode = nextMode;
+    applyAppearanceSettings();
+    await persistSettingsOnly();
+  });
+
+  $("#theme-palette-grid")?.addEventListener("click", async (e) => {
+    const card = e.target.closest("[data-palette-choice]");
+    if (!card) return;
+    const nextPalette = normalizePalettePref(card.dataset.paletteChoice, "classic");
+    state.settings.theme_palette = nextPalette;
+    state.settings.theme_light_palette = nextPalette;
+    state.settings.theme_dark_palette = nextPalette;
+    applyAppearanceSettings();
+    await persistSettingsOnly();
+  });
+
+  $("#theme-light-palette")?.addEventListener("change", async (e) => {
+    const nextLight = normalizePalettePref(e.target.value, "classic");
+    state.settings.theme_light_palette = nextLight;
+    if (state.settings.theme_dark_palette === nextLight) {
+      state.settings.theme_palette = nextLight;
+    }
+    applyAppearanceSettings();
+    await persistSettingsOnly();
+  });
+
+  $("#theme-dark-palette")?.addEventListener("change", async (e) => {
+    const nextDark = normalizePalettePref(e.target.value, "classic");
+    state.settings.theme_dark_palette = nextDark;
+    if (state.settings.theme_light_palette === nextDark) {
+      state.settings.theme_palette = nextDark;
+    }
+    applyAppearanceSettings();
+    await persistSettingsOnly();
+  });
+
+  $("#theme-light-wells-toggle")?.addEventListener("change", async (e) => {
+    state.settings.theme_light_wells = Boolean(e.target.checked);
     applyAppearanceSettings();
     await persistSettingsOnly();
   });
