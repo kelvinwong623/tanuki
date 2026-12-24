@@ -1,11 +1,26 @@
 /* Client-owned storage layer: Browser IndexedDB + Personal Google Drive (Zero Server Storage) */
 
 const DB_NAME = "atelier_wardrobe_v2";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const DRIVE_FOLDER_NAME = "Atelier Wardrobe";
 const DRIVE_DATA_FILENAME = "atelier-wardrobe.json";
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
-export const CURRENT_SCHEMA_VERSION = 3;
+export const CURRENT_SCHEMA_VERSION = 4;
+
+function compareStringsDesc(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (sb > sa) return 1;
+  if (sb < sa) return -1;
+  return 0;
+}
+
+function sortCalendarLogs(logs) {
+  return logs.sort((a, b) => {
+    const dateDiff = compareStringsDesc(a?.date, b?.date);
+    return dateDiff !== 0 ? dateDiff : compareStringsDesc(a?.created_at, b?.created_at);
+  });
+}
 
 function openIdb() {
   return new Promise((resolve, reject) => {
@@ -17,6 +32,9 @@ function openIdb() {
       }
       if (!db.objectStoreNames.contains("outfits")) {
         db.createObjectStore("outfits", { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains("calendar")) {
+        db.createObjectStore("calendar", { keyPath: "id" });
       }
       if (!db.objectStoreNames.contains("meta")) {
         db.createObjectStore("meta", { keyPath: "key" });
@@ -37,10 +55,11 @@ function idbReq(request) {
 export const LocalBrowserStore = {
   async loadAll() {
     const db = await openIdb();
-    const tx = db.transaction(["items", "outfits", "meta"], "readonly");
-    const [items, outfits, settingsRow] = await Promise.all([
+    const tx = db.transaction(["items", "outfits", "calendar", "meta"], "readonly");
+    const [items, outfits, calendarLogs, settingsRow] = await Promise.all([
       idbReq(tx.objectStore("items").getAll()),
       idbReq(tx.objectStore("outfits").getAll()),
+      idbReq(tx.objectStore("calendar").getAll()),
       idbReq(tx.objectStore("meta").get("settings")),
     ]);
     items.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
@@ -48,9 +67,11 @@ export const LocalBrowserStore = {
       const favDiff = (b.is_favorite ? 1 : 0) - (a.is_favorite ? 1 : 0);
       return favDiff !== 0 ? favDiff : (b.created_at || "").localeCompare(a.created_at || "");
     });
+    sortCalendarLogs(calendarLogs);
     return {
       items,
       outfits,
+      calendar_logs: calendarLogs,
       settings: settingsRow?.value || null,
     };
   },
@@ -79,22 +100,37 @@ export const LocalBrowserStore = {
     await idbReq(tx.objectStore("outfits").delete(outfitId));
   },
 
+  async saveCalendarLog(entry) {
+    const db = await openIdb();
+    const tx = db.transaction("calendar", "readwrite");
+    await idbReq(tx.objectStore("calendar").put(entry));
+  },
+
+  async deleteCalendarLog(entryId) {
+    const db = await openIdb();
+    const tx = db.transaction("calendar", "readwrite");
+    await idbReq(tx.objectStore("calendar").delete(entryId));
+  },
+
   async saveSettings(settings) {
     const db = await openIdb();
     const tx = db.transaction("meta", "readwrite");
     await idbReq(tx.objectStore("meta").put({ key: "settings", value: settings }));
   },
 
-  async replaceAll({ items = [], outfits = [], settings = null }) {
+  async replaceAll({ items = [], outfits = [], calendar_logs = [], settings = null }) {
     const db = await openIdb();
-    const tx = db.transaction(["items", "outfits", "meta"], "readwrite");
+    const tx = db.transaction(["items", "outfits", "calendar", "meta"], "readwrite");
     const itemStore = tx.objectStore("items");
     const outfitStore = tx.objectStore("outfits");
+    const calendarStore = tx.objectStore("calendar");
     const metaStore = tx.objectStore("meta");
     itemStore.clear();
     outfitStore.clear();
+    calendarStore.clear();
     items.forEach((i) => itemStore.put(i));
     outfits.forEach((o) => outfitStore.put(o));
+    (Array.isArray(calendar_logs) ? calendar_logs : []).forEach((c) => calendarStore.put(c));
     if (settings) {
       metaStore.put({ key: "settings", value: settings });
     }
@@ -106,9 +142,10 @@ export const LocalBrowserStore = {
 
   async clearAll() {
     const db = await openIdb();
-    const tx = db.transaction(["items", "outfits", "meta"], "readwrite");
+    const tx = db.transaction(["items", "outfits", "calendar", "meta"], "readwrite");
     tx.objectStore("items").clear();
     tx.objectStore("outfits").clear();
+    tx.objectStore("calendar").clear();
     tx.objectStore("meta").clear();
     return new Promise((resolve, reject) => {
       tx.oncomplete = () => resolve();
@@ -263,7 +300,13 @@ export class GoogleDriveStore {
 
   async loadAll() {
     if (!this.fileId) {
-      return { version: CURRENT_SCHEMA_VERSION, items: [], outfits: [], settings: null };
+      return {
+        version: CURRENT_SCHEMA_VERSION,
+        items: [],
+        outfits: [],
+        calendar_logs: [],
+        settings: null,
+      };
     }
     const res = await this._driveFetch(
       `https://www.googleapis.com/drive/v3/files/${this.fileId}?alt=media`
@@ -274,17 +317,21 @@ export class GoogleDriveStore {
       version: Number(payload.version || 1),
       items: Array.isArray(payload.items) ? payload.items : [],
       outfits: Array.isArray(payload.outfits) ? payload.outfits : [],
+      calendar_logs: sortCalendarLogs(
+        Array.isArray(payload.calendar_logs) ? [...payload.calendar_logs] : []
+      ),
       settings: payload.settings || null,
     };
   }
 
-  async saveAll({ items = [], outfits = [], settings = null }) {
+  async saveAll({ items = [], outfits = [], calendar_logs = [], settings = null }) {
     const content = JSON.stringify({
       version: CURRENT_SCHEMA_VERSION,
       updated_at: new Date().toISOString(),
       settings,
       items,
       outfits,
+      calendar_logs: Array.isArray(calendar_logs) ? calendar_logs : [],
     });
 
     const boundary = `atelier_sync_${Math.random().toString(36).slice(2)}`;

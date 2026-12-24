@@ -222,6 +222,14 @@
           <svg viewBox="0 0 24 24" class="nav-icon"><path d="M12 3l2.2 5.3L20 10l-4.5 3.7L17 20l-5-3.2L7 20l1.5-6.3L4 10l5.8-1.7z"/></svg>
           <span>Outfit Stylist</span>
         </button>
+        <button type="button" class="nav-btn" data-view="calendar">
+          <svg viewBox="0 0 24 24" class="nav-icon"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+          <span>Outfit Calendar</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="shopcheck">
+          <svg viewBox="0 0 24 24" class="nav-icon" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+          <span>Shop Check</span>
+        </button>
         <button type="button" class="nav-btn" data-view="explore">
           <svg viewBox="0 0 24 24" class="nav-icon"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
           <span>Fashion Trends</span>
@@ -454,6 +462,64 @@
             <span><strong>Want smarter photo scanning?</strong> Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings for richer garment, fabric, and style descriptions.</span>
             <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
           </div>
+          <details class="card scan-compare-card" open>
+            <summary class="scan-guidelines-summary">
+              <span>Local Smart Scan (Free) vs. AI Photo Scan — What's the Difference?</span>
+              <small class="muted">Tap to collapse/expand</small>
+            </summary>
+            <div class="ai-specs-table-wrap scan-compare-table-wrap">
+              <table class="ai-specs-table scan-compare-table" aria-label="Comparison between Local Smart Scan and AI Photo Scan">
+                <thead>
+                  <tr>
+                    <th>Feature</th>
+                    <th>Local Smart Scan (Free)</th>
+                    <th>AI Photo Scan (Gemini / OpenAI / Claude)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Garment &amp; Subcategory Detection</strong></td>
+                    <td>Pixel &amp; aspect-ratio heuristics (broad garment guesses)</td>
+                    <td>Exact recognition (e.g. Air Force 1 Low sneakers vs. tee)</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Brand Detection</strong></td>
+                    <td>Not detected (manual entry)</td>
+                    <td>Logo &amp; silhouette detection (e.g. Nike, Uniqlo)</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Multi-Color Accuracy</strong></td>
+                    <td>Average hue extraction from image center</td>
+                    <td>Separates primary body color vs. accent &amp; trim colors</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Fabric, Fit &amp; Formality</strong></td>
+                    <td>Defaults / manual entry after scan</td>
+                    <td>Inferred from drape, texture, sheen &amp; cut</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Front + Back Understanding</strong></td>
+                    <td>Separate basic read per side</td>
+                    <td>Unified front + back detail extraction</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Outfit Photo Wardrobe Match</strong></td>
+                    <td>Basic color-band fallback</td>
+                    <td>Visual piece-by-piece closet matching</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Cost &amp; Privacy</strong></td>
+                    <td><strong>$0 always, offline</strong> — photos never leave your device</td>
+                    <td><strong>$0 on Free Vision Key / BYOK</strong>; Studio Photo optional (~$0.04)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="scan-compare-cta-wrap" class="scan-compare-cta hidden">
+              <span class="muted">No active AI key detected. Add one anytime for exact garment, brand &amp; fabric recognition.</span>
+              <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
+            </div>
+          </details>
           <div id="batch-progress-banner" class="batch-progress hidden" aria-live="polite">
             <div class="batch-progress-top">
               <strong id="batch-progress-text">Scanning photos...</strong>
@@ -649,6 +715,376 @@
         </div>
 
         <div id="stylist-results" class="stylist-results"></div>
+      </section>
+
+      <!-- 3A. OUTFIT CALENDAR & PHOTO MATCHER -->
+      <section id="view-calendar" class="view hidden">
+        <div class="view-header">
+          <div>
+            <h2>Outfit Calendar</h2>
+            <p class="view-sub">Log daily outfits, revisit repeats, or scan an outfit photo to check what is already in your closet.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" id="calendar-log-today-btn" class="btn btn-primary">+ Log Today</button>
+          </div>
+        </div>
+
+        <div class="calendar-layout">
+          <div class="card calendar-month-card">
+            <div class="calendar-month-bar">
+              <div class="calendar-month-nav">
+                <button type="button" id="calendar-prev-month" class="btn btn-secondary btn-sm" aria-label="Previous month">‹</button>
+                <h3 id="calendar-month-label" class="calendar-month-label">Month</h3>
+                <button type="button" id="calendar-next-month" class="btn btn-secondary btn-sm" aria-label="Next month">›</button>
+              </div>
+              <button type="button" id="calendar-today-btn" class="btn btn-secondary btn-sm">Today</button>
+            </div>
+
+            <div class="calendar-weekdays" aria-hidden="true">
+              <span>SUN</span>
+              <span>MON</span>
+              <span>TUE</span>
+              <span>WED</span>
+              <span>THU</span>
+              <span>FRI</span>
+              <span>SAT</span>
+            </div>
+
+            <div id="calendar-month-grid" class="calendar-grid" role="grid" aria-label="Outfit calendar month grid"></div>
+
+            <div class="calendar-legend" aria-hidden="true">
+              <span class="calendar-legend-item"><span class="calendar-legend-swatch is-today"></span>Today</span>
+              <span class="calendar-legend-item"><span class="calendar-legend-swatch is-selected"></span>Selected</span>
+              <span class="calendar-legend-item"><span class="calendar-legend-dot"></span>Logged outfit(s)</span>
+            </div>
+          </div>
+
+          <aside id="calendar-day-panel" class="card calendar-day-panel" aria-live="polite">
+            <div class="calendar-day-head">
+              <div>
+                <h3 id="calendar-selected-date-label">Selected Date</h3>
+                <p id="calendar-selected-date-sub" class="muted" style="margin:2px 0 0;font-size:0.84rem;">0 outfits logged</p>
+              </div>
+            </div>
+
+            <div id="calendar-day-logs" class="calendar-day-logs"></div>
+
+            <div class="calendar-composer">
+              <div class="calendar-composer-head">
+                <strong>Log an Outfit for This Date</strong>
+              </div>
+
+              <div id="calendar-mode-tabs" class="quick-pills" role="tablist" aria-label="Outfit log mode">
+                <button type="button" class="pill active" data-cal-mode="saved" role="tab" aria-selected="true">Saved Look</button>
+                <button type="button" class="pill" data-cal-mode="custom" role="tab" aria-selected="false">Build Custom</button>
+                <button type="button" class="pill" data-cal-mode="scan" role="tab" aria-selected="false">Scan Outfit Photo</button>
+              </div>
+
+              <!-- Mode 1: Saved Look -->
+              <div id="calendar-mode-saved" class="calendar-mode-panel">
+                <div id="calendar-saved-empty" class="info-banner hidden">
+                  <span>No saved outfits yet. Use <strong>Build Custom</strong>, <strong>Scan Outfit Photo</strong>, or create looks in Outfit Stylist.</span>
+                  <button type="button" class="btn btn-sm btn-secondary" data-view-jump="stylist">Open Stylist</button>
+                </div>
+                <div id="calendar-saved-form" class="stack-form">
+                  <label class="field">
+                    <span>Choose Saved Look</span>
+                    <select id="calendar-saved-select" aria-label="Choose a saved look"></select>
+                  </label>
+                  <div id="calendar-saved-preview" class="calendar-saved-preview"></div>
+                  <label class="field">
+                    <span>Notes (Optional)</span>
+                    <textarea id="calendar-saved-notes" rows="2" placeholder="Weather, occasion, how it felt..."></textarea>
+                  </label>
+                  <button type="button" id="calendar-save-saved-btn" class="btn btn-primary btn-full">Save to Date</button>
+                </div>
+              </div>
+
+              <!-- Mode 2: Build Custom -->
+              <div id="calendar-mode-custom" class="calendar-mode-panel hidden stack-form">
+                <div class="two-col">
+                  <label class="field">
+                    <span>Outfit Name (Optional)</span>
+                    <input type="text" id="calendar-custom-name" placeholder="e.g. Rainy Day Errands" />
+                  </label>
+                  <label class="field">
+                    <span>Formality</span>
+                    <select id="calendar-custom-formality">
+                      <option value="casual">Casual</option>
+                      <option value="semi_formal">Semi-Formal</option>
+                      <option value="formal">Formal</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="field">
+                  <div class="field-label-row">
+                    <span>Select Pieces (<span id="calendar-custom-count">0</span>)</span>
+                    <button type="button" id="calendar-custom-clear-btn" class="btn btn-secondary btn-sm">Clear</button>
+                  </div>
+                  <input type="search" id="calendar-piece-search" placeholder="Filter pieces by name, color, or category..." aria-label="Filter wardrobe pieces for outfit" />
+                  <div id="calendar-piece-picker" class="calendar-piece-picker"></div>
+                </div>
+                <label class="field">
+                  <span>Notes (Optional)</span>
+                  <textarea id="calendar-custom-notes" rows="2" placeholder="Occasion, comfort, layering tweaks..."></textarea>
+                </label>
+                <button type="button" id="calendar-save-custom-btn" class="btn btn-primary btn-full">Save to Date</button>
+              </div>
+
+              <!-- Mode 3: Scan Outfit Photo -->
+              <div id="calendar-mode-scan" class="calendar-mode-panel hidden stack-form">
+                <input type="file" id="calendar-scan-input" accept="image/*" class="file-input-hidden" aria-label="Upload outfit photo to match wardrobe" />
+                <div class="calendar-scan-drop">
+                  <p class="muted" style="margin:0;font-size:0.84rem;">Upload a mirror pic or street-style photo. Tanuki matches pieces against your closet and flags anything you don't own yet.</p>
+                  <button type="button" id="calendar-scan-pick-btn" class="btn btn-secondary btn-sm">Choose Outfit Photo / Camera</button>
+                </div>
+
+                <div id="calendar-scan-preview-wrap" class="calendar-scan-preview-wrap hidden">
+                  <img id="calendar-scan-preview-img" src="" alt="Scanned outfit preview" />
+                  <div class="calendar-scan-preview-meta">
+                    <div class="calendar-scan-badges">
+                      <span id="calendar-scan-source-pill" class="source-pill">Ready</span>
+                    </div>
+                    <p id="calendar-scan-status" class="muted" style="margin:0;font-size:0.82rem;"></p>
+                    <p id="calendar-scan-warning" class="calendar-scan-warning hidden"></p>
+                  </div>
+                </div>
+
+                <div id="calendar-scan-results" class="stack-form hidden">
+                  <div class="calendar-match-section">
+                    <div class="field-label-row">
+                      <strong>Matched in Your Wardrobe (<span id="calendar-matched-count">0</span>)</strong>
+                      <small class="muted">Uncheck any piece to adjust</small>
+                    </div>
+                    <div id="calendar-scan-matched" class="calendar-match-list"></div>
+                  </div>
+
+                  <div id="calendar-unmatched-section" class="calendar-match-section">
+                    <div class="field-label-row">
+                      <strong>Not in Wardrobe (<span id="calendar-unmatched-count">0</span>)</strong>
+                      <button type="button" class="btn btn-secondary btn-sm" data-view-jump="upload">+ Add Piece</button>
+                    </div>
+                    <div id="calendar-scan-unmatched" class="calendar-match-list"></div>
+                  </div>
+
+                  <div class="two-col">
+                    <label class="field">
+                      <span>Outfit Name</span>
+                      <input type="text" id="calendar-scan-name" placeholder="e.g. Scanned Street Look" />
+                    </label>
+                    <label class="field">
+                      <span>Formality</span>
+                      <select id="calendar-scan-formality">
+                        <option value="casual">Casual</option>
+                        <option value="semi_formal">Semi-Formal</option>
+                        <option value="formal">Formal</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <label class="field">
+                    <span>Notes (Optional)</span>
+                    <textarea id="calendar-scan-notes" rows="2" placeholder="Where you saw or wore this look..."></textarea>
+                  </label>
+
+                  <div class="two-col">
+                    <button type="button" id="calendar-scan-clear-btn" class="btn btn-secondary">Clear Scan</button>
+                    <button type="button" id="calendar-save-scan-btn" class="btn btn-primary">Save to Date</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 3A-2. SHOP FIT CHECK ("WILL THIS MATCH MY CLOSET?") -->
+      <section id="view-shopcheck" class="view hidden">
+        <div class="view-header">
+          <div>
+            <h2>Shop Fit Check <span id="shopcheck-mode-pill" class="source-pill">Local Smart Scan ($0)</span></h2>
+            <p class="view-sub">Shopping in a store or online? Snap a photo or paste a product link to see if it pairs well with what you already own — without saving it to your closet.</p>
+          </div>
+        </div>
+
+        <form id="shopcheck-form" class="card shopcheck-upload-card stack-form" aria-label="Check store piece against closet" novalidate>
+          <div id="shopcheck-mode-tabs" class="shopcheck-mode-tabs" role="tablist" aria-label="Store piece input method">
+            <button type="button" id="shopcheck-tab-photo" class="shopcheck-mode-tab active" data-shopcheck-mode="photo" role="tab" aria-selected="true" aria-controls="shopcheck-panel-photo">
+              <span aria-hidden="true">📷</span>
+              <span>Snap / Upload Photo</span>
+            </button>
+            <button type="button" id="shopcheck-tab-link" class="shopcheck-mode-tab" data-shopcheck-mode="link" role="tab" aria-selected="false" aria-controls="shopcheck-panel-link" tabindex="-1">
+              <span aria-hidden="true">🔗</span>
+              <span>Paste Store Link</span>
+            </button>
+          </div>
+
+          <!-- Mode 1: Photo Upload -->
+          <div id="shopcheck-panel-photo" class="shopcheck-mode-panel" role="tabpanel" aria-labelledby="shopcheck-tab-photo">
+            <div id="shopcheck-dropzone" class="drop-zone shopcheck-dropzone">
+              <input type="file" id="shopcheck-photo-input" accept="image/*" class="file-input-hidden" aria-label="Take or choose a store photo" />
+              <div id="shopcheck-dropzone-empty" class="drop-zone-inner">
+                <div class="upload-badge">Try Before You Buy</div>
+                <h3>Snap or drop a photo of a piece you're considering</h3>
+                <p>Hold it up on a hanger, snap a fitting-room pic, or drop a screenshot from an online store — nothing gets added to your closet unless you choose to.</p>
+                <div class="upload-controls">
+                  <button type="button" id="shopcheck-pick-btn" class="btn btn-primary">Take / Choose Store Photo</button>
+                </div>
+              </div>
+              <div id="shopcheck-preview-wrap" class="shopcheck-preview-wrap hidden">
+                <div class="shopcheck-preview-thumb-wrap">
+                  <img id="shopcheck-preview-img" src="" alt="Uploaded store piece preview" />
+                  <span class="shopcheck-instore-badge">IN STORE</span>
+                </div>
+                <div class="shopcheck-preview-details">
+                  <strong id="shopcheck-preview-filename">Store Photo Ready</strong>
+                  <div id="shopcheck-preview-colors" class="shopcheck-preview-colors"></div>
+                  <p class="muted" style="margin:0;font-size:0.84rem;">Add optional hints below, then run a match check against your wardrobe.</p>
+                  <div class="shopcheck-preview-btns">
+                    <button type="button" id="shopcheck-change-photo-btn" class="btn btn-secondary btn-sm">Replace Photo</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode 2: Paste Store Link -->
+          <div id="shopcheck-panel-link" class="shopcheck-mode-panel shopcheck-link-panel hidden" role="tabpanel" aria-labelledby="shopcheck-tab-link">
+            <div class="field">
+              <label for="shopcheck-url-input" class="shopcheck-url-label">Online Store Product URL</label>
+              <div class="shopcheck-url-input-row">
+                <input
+                  type="url"
+                  id="shopcheck-url-input"
+                  name="product_url"
+                  placeholder="https://www.uniqlo.com/us/en/products/..."
+                  autocomplete="off"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="go"
+                  aria-describedby="shopcheck-url-helper shopcheck-url-error"
+                />
+                <button type="submit" id="shopcheck-url-btn" class="btn btn-primary">Check Store Link</button>
+              </div>
+              <small id="shopcheck-url-helper" class="field-hint">
+                Paste a public <code>https://</code> product link. If a retailer blocks automated link previews, switching to a quick screenshot in the Photo tab takes 2 seconds.
+              </small>
+              <p id="shopcheck-url-error" class="form-error hidden" role="alert"></p>
+            </div>
+
+            <div id="shopcheck-blocked-notice" class="shopcheck-blocked-notice hidden" role="status">
+              <div class="shopcheck-blocked-copy">
+                <strong>Store Blocked Link Preview</strong>
+                <p id="shopcheck-blocked-msg"></p>
+              </div>
+              <button type="button" id="shopcheck-switch-photo-btn" class="btn btn-primary btn-sm">Switch to Photo Upload</button>
+            </div>
+          </div>
+
+          <div class="shopcheck-controls-row">
+            <label class="field" for="shopcheck-category">
+              <span>Category Hint</span>
+              <select id="shopcheck-category" name="user_category">
+                <option value="">Auto-detect</option>
+                <option value="tops">Tops</option>
+                <option value="bottoms">Bottoms</option>
+                <option value="outerwear">Outerwear</option>
+                <option value="dresses">Dresses</option>
+                <option value="shoes">Shoes</option>
+                <option value="accessories">Accessories</option>
+              </select>
+            </label>
+            <label class="field" for="shopcheck-occasion">
+              <span>Occasion</span>
+              <select id="shopcheck-occasion" name="occasion">
+                <option value="">Everyday / Any</option>
+                <option value="Work / Office">Work / Office</option>
+                <option value="Dinner / Date Night">Date Night</option>
+                <option value="Smart Casual">Smart Casual</option>
+                <option value="Wedding / Formal Event">Formal</option>
+              </select>
+            </label>
+            <label class="field" for="shopcheck-hint">
+              <span>Optional Note</span>
+              <input type="text" id="shopcheck-hint" name="hint" placeholder="e.g. olive overshirt, wide-leg chinos..." />
+            </label>
+          </div>
+
+          <div class="shopcheck-actions-row">
+            <p id="shopcheck-scan-status" class="shopcheck-scan-status" role="status"></p>
+            <div class="shopcheck-cta-group">
+              <button type="button" id="shopcheck-clear-btn" class="btn btn-secondary">Clear</button>
+              <button type="submit" id="shopcheck-run-btn" class="btn btn-primary" disabled>Check Closet Match</button>
+            </div>
+          </div>
+        </form>
+
+        <div id="shopcheck-results" class="shopcheck-results hidden" aria-live="polite">
+          <article id="shopcheck-verdict-card" class="card shopcheck-verdict-card"></article>
+
+          <form id="shopcheck-edit-card" class="card shopcheck-edit-card" aria-label="Quick edit scanned store item">
+            <div class="shopcheck-edit-thumb">
+              <img id="shopcheck-edit-img" src="" alt="Scanned store item thumbnail" />
+              <span class="shopcheck-instore-badge">IN STORE</span>
+            </div>
+            <div class="shopcheck-edit-fields">
+              <div class="shopcheck-edit-head">
+                <strong>Quick-Edit Detected Piece</strong>
+                <small class="muted">Spot a wrong guess? Tweak below and re-check outfits for $0 (no AI tokens).</small>
+              </div>
+              <div class="shopcheck-edit-grid">
+                <label class="field" for="shopcheck-edit-name">
+                  <span>Piece Name</span>
+                  <input type="text" id="shopcheck-edit-name" name="name" required placeholder="e.g. Olive Twill Overshirt" />
+                </label>
+                <label class="field" for="shopcheck-edit-category">
+                  <span>Category</span>
+                  <select id="shopcheck-edit-category" name="category">
+                    <option value="tops">Tops</option>
+                    <option value="bottoms">Bottoms</option>
+                    <option value="outerwear">Outerwear</option>
+                    <option value="dresses">Dresses</option>
+                    <option value="shoes">Shoes</option>
+                    <option value="accessories">Accessories</option>
+                  </select>
+                </label>
+                <div class="field">
+                  <label for="shopcheck-edit-color" class="shopcheck-color-field-label">Primary Color</label>
+                  <div class="shopcheck-color-picker-wrap">
+                    <input type="color" id="shopcheck-edit-color" name="color_hex" value="#556B2F" />
+                    <span id="shopcheck-edit-color-label" class="shopcheck-color-name">Olive</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="shopcheck-edit-action">
+              <button type="submit" id="shopcheck-recheck-btn" class="btn btn-secondary">Re-check Outfits ($0)</button>
+            </div>
+          </form>
+
+          <section id="shopcheck-outfits-section" class="shopcheck-outfits-section">
+            <div class="shopcheck-section-head">
+              <div>
+                <h3 id="shopcheck-outfits-heading">Matching Outfits With Your Closet</h3>
+                <p id="shopcheck-outfits-sub" class="view-sub">See how this store piece pairs with items you already own.</p>
+              </div>
+            </div>
+            <div id="shopcheck-outfits-grid" class="shopcheck-outfits-grid"></div>
+          </section>
+
+          <div id="shopcheck-decision-bar" class="card shopcheck-decision-bar">
+            <div class="shopcheck-decision-copy">
+              <strong>Decided on this piece?</strong>
+              <span class="muted">Save it to your closet if you bought it, bookmark it to your wishlist, or scan something else.</span>
+            </div>
+            <div class="shopcheck-decision-actions">
+              <button type="button" id="shopcheck-buy-btn" class="btn btn-primary">Bought It → Add to Wardrobe</button>
+              <button type="button" id="shopcheck-wishlist-btn" class="btn btn-secondary">Save to Wishlist</button>
+              <button type="button" id="shopcheck-reset-btn" class="btn btn-secondary">Check Another Piece</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- 3B. FASHION TRENDS -->
@@ -1018,6 +1454,8 @@
                     <option value="wardrobe">Wardrobe</option>
                     <option value="explore">Fashion Trends</option>
                     <option value="stylist">Outfit Stylist</option>
+                    <option value="calendar">Outfit Calendar</option>
+                    <option value="shopcheck">Shop Check</option>
                     <option value="stats">Wardrobe Stats</option>
                   </select>
                 </label>
@@ -1272,6 +1710,14 @@
       <button type="button" class="mnav-btn" data-view="stylist">
         <svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.3L20 10l-4.5 3.7L17 20l-5-3.2L7 20l1.5-6.3L4 10l5.8-1.7z"/></svg>
         <span>Stylist</span>
+      </button>
+      <button type="button" class="mnav-btn" data-view="calendar">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+        <span>Calendar</span>
+      </button>
+      <button type="button" class="mnav-btn" data-view="shopcheck">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+        <span>Shop</span>
       </button>
       <button type="button" class="mnav-btn" data-view="explore">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>

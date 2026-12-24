@@ -1,8 +1,10 @@
 /** AI garment scanning (Gemini Vision + Local Smart Scan) and fashion outfit engine for Cloudflare Pages. */
 
 import {
+  FASHION_COLORS,
   evaluatePaletteHarmony,
   extractItemColors,
+  hexToRgb,
   nearestFashionColor,
   normalizeColorList,
 } from "./color_utils.js";
@@ -2822,5 +2824,1444 @@ export async function suggestWardrobeAdditions({
     closet_snapshot: { total, neutral_pct: neutralPct, accent_pct: accentPct, rain_ready: rainReady },
     suggestions: tagged.slice(0, 4),
     ...(aiWarning ? { ai_warning: aiWarning } : {}),
+  };
+}
+
+function normalizeHexStr(raw) {
+  let cleaned = String(raw || "").trim().toUpperCase();
+  if (!cleaned) return "";
+  if (!cleaned.startsWith("#")) cleaned = `#${cleaned}`;
+  if (/^#[0-9A-F]{3}$/.test(cleaned)) {
+    cleaned = `#${cleaned[1]}${cleaned[1]}${cleaned[2]}${cleaned[2]}${cleaned[3]}${cleaned[3]}`;
+  }
+  return /^#[0-9A-F]{6}$/.test(cleaned) ? cleaned : "";
+}
+
+function rgbDistance(hexA, hexB) {
+  const [r1, g1, b1] = hexToRgb(hexA);
+  const [r2, g2, b2] = hexToRgb(hexB);
+  return Math.sqrt((r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2);
+}
+
+function clampFormalityLabel(raw) {
+  const val = String(raw || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  if (val === "casual" || val === "semi_formal" || val === "formal") return val;
+  if (val === "smart_casual" || val === "business_casual" || val === "elevated" || val === "semiformal") {
+    return "semi_formal";
+  }
+  if (val === "dressy" || val === "black_tie" || val === "business_formal") return "formal";
+  return "casual";
+}
+
+export async function matchOutfitPhoto({
+  imageData = "",
+  wardrobe = [],
+  colorBands = null,
+  geminiApiKey = "",
+  aiProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
+} = {}) {
+  const items = (Array.isArray(wardrobe) ? wardrobe : []).filter(
+    (it) => it && typeof it === "object" && String(it.id || "").trim()
+  );
+  const validIds = new Map(items.map((it) => [String(it.id), it]));
+
+  const catalog = items.slice(0, 80).map((it) => {
+    const parsedForm = Number.parseInt(String(it.formality ?? 2), 10);
+    return {
+      id: String(it.id),
+      name: String(it.name || "").slice(0, 60),
+      category: String(it.category || ""),
+      subcategory: String(it.subcategory || ""),
+      brand: String(it.brand || "").slice(0, 40),
+      primary_color: String(it.primary_color || ""),
+      colors: extractItemColors(it).slice(0, 3).map((c) => c.name),
+      formality: Number.isFinite(parsedForm) ? parsedForm : 2,
+      fabric: String(it.fabric || "").slice(0, 30),
+    };
+  });
+
+  const parsedImg = parseDataUrl(imageData);
+  const { provider, apiKey } = resolveTextProvider({
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+    claudeApiKey,
+  });
+  let aiWarning = null;
+
+  if (apiKey && parsedImg?.data) {
+    const prompt =
+      "Analyze the outfit worn in this photo and match visible garments to the user's wardrobe catalog JSON below.\n" +
+      `Catalog: ${JSON.stringify(catalog)}\n` +
+      "Return ONLY valid JSON:\n" +
+      '{"outfit_name":"short editorial look name","formality_estimate":"casual|semi_formal|formal",' +
+      '"detected_colors":[{"name":"Color","hex":"#RRGGBB"}],' +
+      '"matched_items":[{"item_id":"EXACT id from catalog","role":"top|outerwear|bottom|dress|shoes|accessory","confidence":0.85,"reason":"concise reason"}],' +
+      '"unmatched_items":[{"role":"top|outerwear|bottom|dress|shoes|accessory","description":"visible piece not in closet","color":"Color","category":"tops|bottoms|outerwear|dresses|shoes|accessories"}]}\n' +
+      "Only include item_id values that appear verbatim in Catalog. Do not repeat an item_id.";
+
+    const aiRes = await callAiWithError(provider, apiKey, prompt, parsedImg.data, parsedImg.mimeType, {
+      timeoutMs: 22000,
+      maxOutputTokens: 900,
+    });
+    if (aiRes.data && typeof aiRes.data === "object") {
+      const data = aiRes.data;
+      const detectedColors = [];
+      const seenHexes = new Set();
+      for (const entry of (Array.isArray(data.detected_colors) ? data.detected_colors : []).slice(0, 8)) {
+        if (!entry || typeof entry !== "object") continue;
+        const hx = normalizeHexStr(entry.hex);
+        if (!hx || seenHexes.has(hx)) continue;
+        seenHexes.add(hx);
+        const name = String(entry.name || nearestFashionColor(hx).name).trim().slice(0, 40);
+        detectedColors.push({ name, hex: hx });
+      }
+
+      const matchedItems = [];
+      const seenItemIds = new Set();
+      for (const entry of Array.isArray(data.matched_items) ? data.matched_items : []) {
+        if (!entry || typeof entry !== "object") continue;
+        const itemId = String(entry.item_id || "").trim();
+        if (!itemId || !validIds.has(itemId) || seenItemIds.has(itemId)) continue;
+        seenItemIds.add(itemId);
+        const rawConf =
+          entry.confidence === "" ||
+          entry.confidence == null ||
+          (typeof entry.confidence === "string" && !entry.confidence.trim())
+            ? 0.7
+            : Number(entry.confidence);
+        const conf = Number.isFinite(rawConf)
+          ? Math.round(Math.max(0, Math.min(1, rawConf)) * 100) / 100
+          : 0.7;
+        matchedItems.push({
+          item_id: itemId,
+          role: String(entry.role || validIds.get(itemId)?.category || "piece").trim().slice(0, 30),
+          confidence: conf,
+          reason: String(entry.reason || "Visual match from photo.").trim().slice(0, 160),
+        });
+      }
+
+      const unmatchedItems = [];
+      for (const entry of (Array.isArray(data.unmatched_items) ? data.unmatched_items : []).slice(0, 8)) {
+        if (!entry || typeof entry !== "object") continue;
+        const rawCat = String(entry.category || "").trim().toLowerCase();
+        const cat = CATEGORIES.includes(rawCat) ? rawCat : "tops";
+        unmatchedItems.push({
+          role: String(entry.role || cat).trim().slice(0, 30),
+          description: String(entry.description || "Unmatched piece").trim().slice(0, 120),
+          color: String(entry.color || "").trim().slice(0, 40),
+          category: cat,
+        });
+      }
+
+      return {
+        source: provider,
+        outfit_name: String(data.outfit_name || "Matched Outfit Look").trim().slice(0, 80),
+        formality_estimate: clampFormalityLabel(data.formality_estimate),
+        detected_colors: detectedColors,
+        matched_items: matchedItems,
+        unmatched_items: unmatchedItems,
+      };
+    }
+    if (aiRes.error) aiWarning = aiRes.error;
+  }
+
+  // Fallback: local RGB Euclidean color match against provided colorBands
+  const bands = colorBands && typeof colorBands === "object" && !Array.isArray(colorBands) ? colorBands : {};
+  const slots = [
+    ["top_hex", "top", ["tops", "dresses"], "tops"],
+    ["outerwear_hex", "outerwear", ["outerwear"], "outerwear"],
+    ["bottom_hex", "bottom", ["bottoms"], "bottoms"],
+    ["shoes_hex", "shoes", ["shoes"], "shoes"],
+  ];
+
+  const detectedColorsFb = [];
+  const seenFbHex = new Set();
+  const matchedFb = [];
+  const unmatchedFb = [];
+  const usedIds = new Set();
+
+  for (const [bandKey, role, slotCats, defaultCat] of slots) {
+    const bandHex = normalizeHexStr(bands[bandKey]);
+    if (!bandHex) continue;
+    const colorMeta = nearestFashionColor(bandHex);
+    const colorName = String(colorMeta.name);
+    if (!seenFbHex.has(bandHex)) {
+      seenFbHex.add(bandHex);
+      detectedColorsFb.push({ name: colorName, hex: bandHex });
+    }
+
+    let bestItem = null;
+    let bestDist = Infinity;
+    for (const it of items) {
+      const itemId = String(it.id);
+      if (usedIds.has(itemId) || !slotCats.includes(String(it.category || ""))) continue;
+      const itemColors = extractItemColors(it);
+      let minDist = Infinity;
+      for (const c of itemColors) {
+        const d = rgbDistance(bandHex, c.hex);
+        if (d < minDist) minDist = d;
+      }
+      if (minDist < bestDist) {
+        bestDist = minDist;
+        bestItem = it;
+      }
+    }
+
+    if (bestItem && bestDist <= 110) {
+      const bestId = String(bestItem.id);
+      usedIds.add(bestId);
+      const confidence = Math.round(Math.max(0.1, Math.min(1, 1 - bestDist / 160)) * 100) / 100;
+      matchedFb.push({
+        item_id: bestId,
+        role,
+        confidence,
+        reason: `Color match to ${colorName} (${bandHex}) — RGB distance ${Math.round(bestDist)}.`,
+      });
+    } else {
+      unmatchedFb.push({
+        role,
+        description: `${colorName} ${role}`,
+        color: colorName,
+        category: defaultCat,
+      });
+    }
+  }
+
+  let formalityEst = "casual";
+  if (matchedFb.length) {
+    const sum = matchedFb.reduce((acc, m) => {
+      const parsedForm = Number.parseInt(String(validIds.get(m.item_id)?.formality ?? 2), 10);
+      return acc + (Number.isFinite(parsedForm) ? parsedForm : 2);
+    }, 0);
+    const avg = sum / matchedFb.length;
+    formalityEst = avg >= 3.5 ? "formal" : avg >= 2.5 ? "semi_formal" : "casual";
+  }
+
+  const outfitName = detectedColorsFb.length
+    ? `${detectedColorsFb[0].name} Inspo Look`
+    : "Photo Color-Match Look";
+
+  return {
+    source: "local-color-match",
+    outfit_name: outfitName,
+    formality_estimate: formalityEst,
+    detected_colors: detectedColorsFb,
+    matched_items: matchedFb,
+    unmatched_items: unmatchedFb,
+    ...(aiWarning ? { ai_warning: aiWarning } : {}),
+  };
+}
+
+const SHOP_CANDIDATE_ID = "__shop_candidate__";
+
+function roundHalfUp(val) {
+  return Math.floor(val + 0.5);
+}
+
+function resolveColorHexFromName(colorName) {
+  const low = String(colorName || "").trim().toLowerCase();
+  if (!low) return "";
+  for (const [name, hx] of FASHION_COLORS) {
+    if (name.toLowerCase() === low) return hx.toUpperCase();
+  }
+  for (const [name, hx] of FASHION_COLORS) {
+    const nl = name.toLowerCase();
+    if (nl.includes(low) || low.includes(nl)) return hx.toUpperCase();
+  }
+  return "";
+}
+
+function getItemPrimaryHex(item) {
+  const rawColors = item?.colors;
+  if (Array.isArray(rawColors) && rawColors.length) {
+    const first = rawColors[0];
+    const hx = normalizeHexStr(first && typeof first === "object" ? first.hex : first);
+    if (hx) return hx;
+  }
+  return normalizeHexStr(item?.primary_hex) || normalizeHexStr(item?.color_hex) || "#3F3F46";
+}
+
+function formatShopCandidate(normalized) {
+  const primaryHex = normalizeHexStr(normalized.primary_hex || normalized.color_hex) || "#3F3F46";
+  return {
+    id: SHOP_CANDIDATE_ID,
+    is_shop_candidate: true,
+    name: String(normalized.name || "Shop Piece"),
+    brand: String(normalized.brand || ""),
+    category: String(normalized.category || "tops"),
+    subcategory: String(normalized.subcategory || ""),
+    primary_color: String(normalized.primary_color || nearestFashionColor(primaryHex).name),
+    primary_hex: primaryHex,
+    color_hex: primaryHex,
+    colors: Array.isArray(normalized.colors) && normalized.colors.length
+      ? normalized.colors
+      : normalizeColorList(null, primaryHex),
+    fabric: String(normalized.fabric || "Cotton"),
+    pattern: String(normalized.pattern || "Solid"),
+    fit: String(normalized.fit || ""),
+    formality: Number.isFinite(Number(normalized.formality)) ? Number(normalized.formality) : 2,
+    seasons: Array.isArray(normalized.seasons) && normalized.seasons.length
+      ? [...normalized.seasons]
+      : ["spring", "fall"],
+    temp_min_f: normalized.temp_min_f !== undefined && normalized.temp_min_f !== null ? Number(normalized.temp_min_f) : 50,
+    temp_max_f: normalized.temp_max_f !== undefined && normalized.temp_max_f !== null ? Number(normalized.temp_max_f) : 78,
+    weather_tags: Array.isArray(normalized.weather_tags) ? [...normalized.weather_tags] : [],
+    style_tags: Array.isArray(normalized.style_tags) ? [...normalized.style_tags] : [],
+    notes: String(normalized.notes || ""),
+  };
+}
+
+function buildShopCandidateFromOverride({
+  override,
+  fallbackHex = "#3F3F46",
+  userCategory = "",
+  hint = "",
+  filename = "",
+  secondaryHex = "",
+  extractedHexes = null,
+}) {
+  const rawColors = Array.isArray(override.colors) ? override.colors : [];
+  let firstListHex = "";
+  if (rawColors.length) {
+    const firstEntry = rawColors[0];
+    firstListHex = normalizeHexStr(firstEntry && typeof firstEntry === "object" ? firstEntry.hex : firstEntry);
+  }
+
+  const cHex = normalizeHexStr(override.color_hex);
+  const pHex = normalizeHexStr(override.primary_hex);
+  let explicitHex = "";
+  if (cHex && pHex && cHex !== pHex) {
+    explicitHex = firstListHex && cHex === firstListHex ? pHex : cHex;
+  } else {
+    explicitHex = cHex || pHex;
+  }
+
+  const fbHex = normalizeHexStr(fallbackHex) || "#3F3F46";
+  let mergedColors = null;
+  let primaryHexIn = fbHex;
+  if (explicitHex) {
+    mergedColors = [explicitHex];
+    for (const entry of rawColors.slice(1)) {
+      const hx = normalizeHexStr(entry && typeof entry === "object" ? entry.hex : entry);
+      if (hx && hx !== explicitHex) mergedColors.push(hx);
+    }
+    primaryHexIn = explicitHex;
+  } else if (firstListHex) {
+    mergedColors = rawColors;
+    primaryHexIn = firstListHex;
+  } else {
+    const namedHex = resolveColorHexFromName(String(override.primary_color || ""));
+    primaryHexIn = namedHex || fbHex;
+    mergedColors = null;
+  }
+
+  const rawName = String(override.name || "").trim();
+  const rawSubcat = String(override.subcategory || "").trim();
+  const rawCat = String(override.category || userCategory || "").trim().toLowerCase();
+
+  const localDefaults = localSmartScan({
+    filename,
+    hint: [rawName, rawSubcat, hint].filter(Boolean).join(" "),
+    dominantHex: primaryHexIn,
+    secondaryHex,
+    extractedHexes,
+  });
+
+  const targetCat = rawCat
+    ? normalizeGarmentFields({ category: rawCat }, primaryHexIn).category
+    : localDefaults.category;
+  const useLocal = localDefaults.category === targetCat;
+
+  const hasVal = (v) => v !== undefined && v !== null && v !== "";
+  const merged = {
+    name: rawName,
+    brand: String(override.brand || "").trim(),
+    category: targetCat,
+    subcategory: rawSubcat || (useLocal ? localDefaults.subcategory : ""),
+    primary_hex: primaryHexIn,
+    colors: mergedColors,
+    fabric: String(override.fabric || "").trim() || (useLocal ? localDefaults.fabric : ""),
+    pattern: String(override.pattern || "").trim() || (useLocal ? localDefaults.pattern : "Solid"),
+    fit: hasVal(override.fit) ? override.fit : (useLocal ? localDefaults.fit : "Regular"),
+    formality: hasVal(override.formality) ? override.formality : (useLocal ? localDefaults.formality : 2),
+    seasons:
+      (Array.isArray(override.seasons) && override.seasons.length) || (typeof override.seasons === "string" && override.seasons.trim())
+        ? override.seasons
+        : (useLocal ? localDefaults.seasons : ["spring", "summer", "fall"]),
+    temp_min_f: hasVal(override.temp_min_f) ? override.temp_min_f : (useLocal ? localDefaults.temp_min_f : 50),
+    temp_max_f: hasVal(override.temp_max_f) ? override.temp_max_f : (useLocal ? localDefaults.temp_max_f : 78),
+    weather_tags:
+      override.weather_tags !== undefined && override.weather_tags !== null
+        ? override.weather_tags
+        : (useLocal ? localDefaults.weather_tags : []),
+    style_tags:
+      override.style_tags !== undefined && override.style_tags !== null
+        ? override.style_tags
+        : (useLocal ? localDefaults.style_tags : []),
+    notes: String(override.notes || "").trim(),
+  };
+
+  const normalized = normalizeGarmentFields(merged, primaryHexIn);
+  return formatShopCandidate(normalized);
+}
+
+function findSimilarOwnedItems(candidate, cleanWardrobe) {
+  const candCat = String(candidate.category || "").trim().toLowerCase();
+  const candSubcat = String(candidate.subcategory || "").trim().toLowerCase();
+  const candColor = String(candidate.primary_color || "").trim().toLowerCase();
+  const candHex = getItemPrimaryHex(candidate);
+
+  const matches = [];
+  for (const item of cleanWardrobe) {
+    const itemCat = String(item.category || "").trim().toLowerCase();
+    if (itemCat !== candCat) continue;
+    const itemHex = getItemPrimaryHex(item);
+    const itemColor = String(item.primary_color || nearestFashionColor(itemHex).name).trim();
+    const dist = rgbDistance(candHex, itemHex);
+    const sameColorName = Boolean(candColor && itemColor.toLowerCase() === candColor);
+    const closeColor = dist <= 75;
+    if (!closeColor && !sameColorName) continue;
+
+    const itemSubcat = String(item.subcategory || "").trim();
+    const sameSubcat = Boolean(candSubcat && itemSubcat && itemSubcat.toLowerCase() === candSubcat);
+    const isExactDup = Boolean(sameSubcat && (sameColorName || dist <= 45));
+
+    let reason;
+    if (sameSubcat) {
+      reason = sameColorName || dist <= 35 ? "Same subcategory & color" : "Same subcategory & very close color";
+    } else {
+      reason = sameColorName || dist <= 35 ? "Same category & matching color" : "Same category & very close color";
+    }
+
+    const itemName = String(item.name || "Owned Piece");
+    matches.push({
+      sortSubcat: sameSubcat ? 0 : 1,
+      sortColor: sameColorName ? 0 : 1,
+      dist,
+      sortName: itemName.toLowerCase(),
+      isExactDup,
+      entry: {
+        id: String(item.id),
+        name: itemName,
+        brand: String(item.brand || ""),
+        category: String(item.category || ""),
+        subcategory: itemSubcat,
+        primary_color: itemColor,
+        color_hex: itemHex,
+        similarity_reason: reason,
+      },
+    });
+  }
+
+  matches.sort(
+    (a, b) =>
+      a.sortSubcat - b.sortSubcat ||
+      a.sortColor - b.sortColor ||
+      a.dist - b.dist ||
+      (a.sortName < b.sortName ? -1 : a.sortName > b.sortName ? 1 : 0)
+  );
+  const top = matches.slice(0, 3);
+  const hasExactDup = top.some((m) => m.isExactDup);
+  return {
+    similarOwnedItems: top.map((m) => m.entry),
+    hasExactDup,
+  };
+}
+
+export async function shopFitCheck({
+  imageData = "",
+  wardrobe = [],
+  userCategory = "",
+  hint = "",
+  filename = "",
+  dominantHex = "#3F3F46",
+  secondaryHex = "",
+  extractedHexes = null,
+  occasion = "",
+  tempF = 68,
+  condition = "mild",
+  trend = "balanced",
+  candidateOverride = null,
+  geminiApiKey = "",
+  aiProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
+  env = {},
+} = {}) {
+  const cleanWardrobe = (Array.isArray(wardrobe) ? wardrobe : []).filter(
+    (it) =>
+      it &&
+      typeof it === "object" &&
+      String(it.id || "").trim() &&
+      String(it.id || "").trim() !== SHOP_CANDIDATE_ID
+  );
+
+  // Step 1: Candidate garment resolution
+  const hasOverride =
+    candidateOverride &&
+    typeof candidateOverride === "object" &&
+    !Array.isArray(candidateOverride) &&
+    Boolean(String(candidateOverride.category || "").trim() || String(candidateOverride.name || "").trim());
+
+  let candidate;
+  let aiSource;
+  let aiWarning = null;
+
+  if (hasOverride) {
+    candidate = buildShopCandidateFromOverride({
+      override: candidateOverride,
+      fallbackHex: dominantHex,
+      userCategory,
+      hint,
+      filename,
+      secondaryHex,
+      extractedHexes,
+    });
+    aiSource = "override";
+    aiWarning = null;
+  } else {
+    const parsedImg = parseDataUrl(imageData);
+    const analysis = await analyzeGarment({
+      imageB64: parsedImg?.data || null,
+      mimeType: normalizeImageMime(parsedImg?.mimeType || "image/jpeg"),
+      userCategory,
+      filename,
+      hint,
+      dominantHex,
+      secondaryHex,
+      extractedHexes,
+      geminiApiKey,
+      aiProvider,
+      openaiApiKey,
+      claudeApiKey,
+      env,
+    });
+    aiSource = String(analysis.ai_source || "local-smart-scan");
+    aiWarning = analysis.ai_warning || null;
+    if (analysis.quality_ok === false) {
+      aiWarning = String(
+        analysis.quality_reason || "Photo is not clear enough for AI scan. Using Local Smart Scan fallback."
+      );
+      const fallbackScan = localSmartScan({
+        filename,
+        hint: userCategory ? `${hint} ${userCategory}`.trim() : hint,
+        dominantHex,
+        secondaryHex,
+        extractedHexes,
+      });
+      const trimmedUc = String(userCategory || "").trim().toLowerCase();
+      const cleanUc = CATEGORIES.includes(trimmedUc) ? trimmedUc : "";
+      if (cleanUc && fallbackScan.category !== cleanUc) {
+        fallbackScan.category = cleanUc;
+        fallbackScan.subcategory = DEFAULT_SUBCATEGORIES[cleanUc]?.[0] || "Item";
+        fallbackScan.name = `${fallbackScan.primary_color} ${fallbackScan.subcategory}`;
+      }
+      candidate = formatShopCandidate(fallbackScan);
+    } else {
+      candidate = formatShopCandidate(analysis);
+    }
+  }
+
+  // Step 2: Duplicate / similar owned piece check
+  const { similarOwnedItems, hasExactDup } = findSimilarOwnedItems(candidate, cleanWardrobe);
+
+  // Step 3: Wardrobe outfit pairing (zero extra AI tokens)
+  const outfits = [];
+  if (cleanWardrobe.length) {
+    const rec = await recommendOutfits({
+      wardrobe: [candidate, ...cleanWardrobe],
+      occasion,
+      tempF,
+      condition,
+      trend,
+      anchorItemId: SHOP_CANDIDATE_ID,
+      limit: 4,
+      geminiApiKey: "",
+      openaiApiKey: "",
+      claudeApiKey: "",
+      env,
+    });
+    for (const o of rec.outfits || []) {
+      if (!o || typeof o !== "object") continue;
+      const oIds =
+        Array.isArray(o.item_ids) && o.item_ids.length
+          ? o.item_ids.map((x) => String(x || "").trim()).filter(Boolean)
+          : (Array.isArray(o.items) ? o.items : [])
+              .map((it) => String(it?.id || "").trim())
+              .filter(Boolean);
+      if (oIds.includes(SHOP_CANDIDATE_ID) && oIds.some((iid) => iid !== SHOP_CANDIDATE_ID)) {
+        o.rank = outfits.length + 1;
+        outfits.push(o);
+      }
+    }
+  }
+
+  const outfitCount = outfits.length;
+  const compatiblePieceIds = [];
+  const seenCompat = new Set();
+  for (const o of outfits) {
+    const rawIds =
+      Array.isArray(o.item_ids) && o.item_ids.length
+        ? o.item_ids
+        : (Array.isArray(o.items) ? o.items : []).map((it) => it?.id);
+    for (const iid of rawIds) {
+      const sid = String(iid || "").trim();
+      if (sid && sid !== SHOP_CANDIDATE_ID && !seenCompat.has(sid)) {
+        seenCompat.add(sid);
+        compatiblePieceIds.push(sid);
+      }
+    }
+  }
+  const compatiblePieceCount = compatiblePieceIds.length;
+
+  let overlapWarning = null;
+  if (similarOwnedItems.length) {
+    const nSim = similarOwnedItems.length;
+    const simNames = similarOwnedItems.map((it) => it.name).join(", ");
+    const simPieceWord = nSim === 1 ? "piece" : "pieces";
+    overlapWarning = `Possible duplicate: you already own ${nSim} similar ${candidate.category} ${simPieceWord} (${simNames}).`;
+  }
+
+  let level;
+  let compatScore;
+  let title;
+  let summary;
+
+  if (!cleanWardrobe.length) {
+    level = "empty";
+    compatScore = 0;
+    title = "Add Pieces First";
+    summary = "Your closet is empty — add a few pieces or load the starter set to check store pairings.";
+  } else {
+    const avgScore =
+      outfitCount > 0
+        ? outfits.reduce((acc, o) => acc + Number(o.score || 0), 0) / outfitCount
+        : 0;
+    if (outfitCount === 0) {
+      compatScore = 0;
+    } else {
+      const rawScore =
+        avgScore * 0.85 +
+        Math.min(4, outfitCount) * 2.5 +
+        Math.min(8, compatiblePieceCount) * 0.75 -
+        (hasExactDup ? 6 : 0);
+      compatScore = Math.max(0, Math.min(100, roundHalfUp(rawScore)));
+    }
+
+    const outfitWord = outfitCount === 1 ? "outfit" : "outfits";
+    const pieceWord = compatiblePieceCount === 1 ? "piece" : "pieces";
+    const candName = candidate.name;
+
+    if (compatScore >= 78 && outfitCount >= 2) {
+      level = "strong";
+      title = "Strong Closet Match";
+      summary = `${candName} builds ${outfitCount} strong ${outfitWord} using ${compatiblePieceCount} ${pieceWord} you already own.`;
+    } else if (compatScore >= 60 && outfitCount >= 1) {
+      level = "good";
+      title = "Good Match";
+      summary = `${candName} pairs into ${outfitCount} wearable ${outfitWord} across ${compatiblePieceCount} existing closet ${pieceWord}.`;
+    } else if (compatScore >= 42 && outfitCount >= 1) {
+      level = "mixed";
+      title = "Selective Match";
+      summary = `${candName} works selectively in ${outfitCount} ${outfitWord} with ${compatiblePieceCount} closet ${pieceWord}, though styling versatility is limited.`;
+    } else {
+      level = "low";
+      title = "Hard to Pair";
+      if (outfitCount === 0) {
+        summary = `${candName} produced 0 complete outfits with 0 compatible pieces from your current closet for these settings.`;
+      } else {
+        summary = `${candName} only forms ${outfitCount} low-scoring ${outfitWord} with ${compatiblePieceCount} closet ${pieceWord} and may be hard to style regularly.`;
+      }
+    }
+  }
+
+  return {
+    candidate,
+    ai_source: aiSource,
+    ai_warning: aiWarning,
+    verdict: {
+      level,
+      score: compatScore,
+      title,
+      summary,
+      outfit_count: outfitCount,
+      compatible_piece_count: compatiblePieceCount,
+      overlap_warning: overlapWarning,
+    },
+    similar_owned_items: similarOwnedItems,
+    outfits,
+  };
+}
+
+const INVALID_PRODUCT_URL_MSG = "Please enter a valid public https:// product URL.";
+const BLOCKED_BY_STORE_MSG =
+  "This store blocks automated link previews. Take a quick screenshot or save the product image " +
+  "and upload it in the Photo tab instead.";
+const UNREADABLE_PRODUCT_MSG =
+  "Could not read product details from that link. Try pasting a direct product page URL " +
+  "or upload a quick screenshot instead.";
+const IMAGE_FETCH_FALLBACK_WARNING =
+  "Couldn't download the store's photo directly, so Tanuki matched using the listing title " +
+  "and details — upload a screenshot for visual color matching.";
+
+const PRODUCT_FETCH_TIMEOUT_MS = 8000;
+const PRODUCT_HTML_MAX_BYTES = 1_572_864; // 1.5 MB
+const PRODUCT_IMAGE_MAX_BYTES = 4_194_304; // 4 MB
+const PRODUCT_MAX_REDIRECTS = 3;
+const PRODUCT_FETCH_USER_AGENT = "TanukiWardrobe/1.0 (+link-preview)";
+
+const BOT_GATE_RE =
+  /cf-challenge|challenge-platform|captcha|px-captcha|access denied|verify you are human/i;
+
+const RETAIL_COLOR_SYNONYMS = [
+  ["off-white", "#F5F0E6"],
+  ["ecru", "#F5F0E6"],
+  ["cream", "#F5F0E6"],
+  ["black", "#18181B"],
+  ["white", "#FAFAFA"],
+  ["navy", "#1E3A5F"],
+  ["grey", "#9CA3AF"],
+  ["gray", "#9CA3AF"],
+  ["brown", "#5C3A21"],
+  ["beige", "#D6C5B3"],
+  ["tan", "#D6C5B3"],
+  ["green", "#1B4332"],
+  ["blue", "#4A6FA5"],
+  ["indigo", "#4A6FA5"],
+  ["maroon", "#6B1D2F"],
+  ["wine", "#6B1D2F"],
+  ["red", "#B91C1C"],
+  ["pink", "#F4C2C2"],
+  ["purple", "#581C87"],
+  ["yellow", "#D97706"],
+  ["gold", "#D97706"],
+  ["orange", "#B45309"],
+  ["silver", "#D1D5DB"],
+];
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function inferColorHexFromProductText(colorStr = "", titleStr = "") {
+  const cClean = String(colorStr || "").trim();
+  if (cClean) {
+    const exact = resolveColorHexFromName(cClean);
+    if (exact) return exact;
+    const cLow = cClean.toLowerCase();
+    for (const [kw, hx] of RETAIL_COLOR_SYNONYMS) {
+      if (new RegExp(`\\b${escapeRegExp(kw)}\\b`, "i").test(cLow)) return hx;
+    }
+  }
+  const tLow = String(titleStr || "").trim().toLowerCase();
+  if (!tLow) return "";
+  const sortedColors = [...FASHION_COLORS].sort((a, b) => b[0].length - a[0].length);
+  for (const [name, hx] of sortedColors) {
+    if (new RegExp(`\\b${escapeRegExp(name.toLowerCase())}\\b`, "i").test(tLow)) {
+      return hx.toUpperCase();
+    }
+  }
+  for (const [kw, hx] of RETAIL_COLOR_SYNONYMS) {
+    if (new RegExp(`\\b${escapeRegExp(kw)}\\b`, "i").test(tLow)) return hx;
+  }
+  return "";
+}
+
+function parseStrictIpv4(host) {
+  const parts = String(host || "").split(".");
+  if (parts.length !== 4) return null;
+  const octets = [];
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    if (p.length > 1 && p.startsWith("0")) return null;
+    const n = Number(p);
+    if (n < 0 || n > 255) return null;
+    octets.push(n);
+  }
+  return octets;
+}
+
+function isPublicIpv4Octets(octets) {
+  const [a, b, c] = octets;
+  if (a === 0) return false; // 0.0.0.0/8 unspecified
+  if (a === 10) return false; // 10.0.0.0/8 private
+  if (a === 100 && b >= 64 && b <= 127) return false; // 100.64.0.0/10 CGNAT
+  if (a === 127) return false; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return false; // 169.254.0.0/16 link-local / metadata
+  if (a === 172 && b >= 16 && b <= 31) return false; // 172.16.0.0/12 private
+  if (a === 192 && b === 0 && c === 0) return false; // 192.0.0.0/24 IETF protocol
+  if (a === 192 && b === 0 && c === 2) return false; // TEST-NET-1
+  if (a === 192 && b === 168) return false; // 192.168.0.0/16 private
+  if (a === 198 && (b === 18 || b === 19)) return false; // benchmark
+  if (a === 198 && b === 51 && c === 100) return false; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return false; // TEST-NET-3
+  if (a >= 224) return false; // multicast (224-239) + reserved/broadcast (240-255)
+  return true;
+}
+
+function parseIpv6Hextets(rawHost) {
+  let host = String(rawHost || "").trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  if (!host.includes(":")) return null;
+  if (host.includes("%")) return [0xfe80, 0, 0, 0, 0, 0, 0, 1];
+
+  let ipv4Tail = null;
+  const lastColon = host.lastIndexOf(":");
+  const tail = host.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const octets = parseStrictIpv4(tail);
+    if (!octets) return null;
+    ipv4Tail = [(octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]];
+    host = host.slice(0, lastColon);
+    if (host.endsWith(":")) host += ":";
+  }
+
+  const doubleParts = host.split("::");
+  if (doubleParts.length > 2) return null;
+  const left = doubleParts[0] ? doubleParts[0].split(":") : [];
+  const right = doubleParts.length === 2 && doubleParts[1] ? doubleParts[1].split(":") : [];
+
+  const parsePart = (p) => (/^[0-9a-f]{1,4}$/.test(p) ? parseInt(p, 16) : null);
+  const leftNums = left.map(parsePart);
+  const rightNums = right.map(parsePart);
+  if (leftNums.some((n) => n === null) || rightNums.some((n) => n === null)) return null;
+
+  const tailNums = ipv4Tail || [];
+  const totalProvided = leftNums.length + rightNums.length + tailNums.length;
+  if (doubleParts.length === 1) {
+    if (totalProvided !== 8) return null;
+    return [...leftNums, ...tailNums];
+  }
+  if (totalProvided >= 8) return null;
+  const zeros = new Array(8 - totalProvided).fill(0);
+  return [...leftNums, ...zeros, ...rightNums, ...tailNums];
+}
+
+function isPublicIpv6Hextets(g) {
+  const allZero = g.every((x) => x === 0);
+  if (allZero) return false; // ::
+  const first7Zero = g.slice(0, 7).every((x) => x === 0);
+  if (first7Zero && g[7] === 1) return false; // ::1 loopback
+  const first5Zero = g.slice(0, 5).every((x) => x === 0);
+  if (first5Zero && g[5] === 0xffff) {
+    // ::ffff:a.b.c.d IPv4-mapped
+    const octets = [(g[6] >> 8) & 0xff, g[6] & 0xff, (g[7] >> 8) & 0xff, g[7] & 0xff];
+    return isPublicIpv4Octets(octets);
+  }
+  if (first5Zero && g[5] === 0) return false; // ::a.b.c.d IPv4-compatible / reserved
+  if ((g[0] & 0xfe00) === 0xfc00) return false; // fc00::/7 unique local
+  if ((g[0] & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
+  if ((g[0] & 0xffc0) === 0xfec0) return false; // fec0::/10 site-local
+  if ((g[0] & 0xff00) === 0xff00) return false; // ff00::/8 multicast
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return false; // 2001:db8::/32 documentation
+  if (g[0] === 0x0064 && g[1] === 0xff9b) return false; // 64:ff9b:: NAT64
+  return true;
+}
+
+function validatePublicUrl(rawUrl) {
+  const urlStr = String(rawUrl || "").trim();
+  if (!urlStr || urlStr.length > 2048 || /[\s\x00-\x1f]/.test(urlStr)) {
+    return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+  }
+  let parsed;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+  }
+
+  const scheme = String(parsed.protocol || "").toLowerCase();
+  if (scheme !== "http:" && scheme !== "https:") {
+    return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+  }
+
+  // Reject embedded credentials (user:pass@ or user@)
+  const afterScheme = urlStr.slice(urlStr.indexOf("://") + 3);
+  const authority = afterScheme.split(/[/?#]/)[0] || "";
+  if (parsed.username || parsed.password || authority.includes("@")) {
+    return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+  }
+
+  let host = String(parsed.hostname || "").trim().toLowerCase();
+  if (!host) return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+
+  if (host.startsWith("[") && host.endsWith("]")) {
+    const hextets = parseIpv6Hextets(host);
+    if (!hextets || !isPublicIpv6Hextets(hextets)) {
+      return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+    }
+    return { ok: true, url: parsed.href };
+  }
+
+  const hostNoDot = host.replace(/\.+$/, "");
+  if (!hostNoDot) return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+
+  if (
+    hostNoDot === "localhost" ||
+    hostNoDot.endsWith(".localhost") ||
+    hostNoDot.endsWith(".local") ||
+    hostNoDot.endsWith(".internal")
+  ) {
+    return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+  }
+
+  const ipv4Octets = parseStrictIpv4(hostNoDot);
+  if (ipv4Octets) {
+    if (!isPublicIpv4Octets(ipv4Octets)) {
+      return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+    }
+    return { ok: true, url: parsed.href };
+  }
+
+  if (hostNoDot.includes(":")) {
+    const hextets = parseIpv6Hextets(hostNoDot);
+    if (!hextets || !isPublicIpv6Hextets(hextets)) {
+      return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+    }
+    return { ok: true, url: parsed.href };
+  }
+
+  if (!hostNoDot.includes(".")) {
+    return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+  }
+  const labels = hostNoDot.split(".");
+  if (labels.some((lbl) => !lbl)) {
+    return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+  }
+  if (labels.every((lbl) => /^(?:0x[0-9a-f]+|\d+)$/i.test(lbl))) {
+    return { ok: false, error: INVALID_PRODUCT_URL_MSG };
+  }
+
+  return { ok: true, url: parsed.href };
+}
+
+function uint8ArrayToBase64(bytes) {
+  let binary = "";
+  const chunkSize = 0x2000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+async function readResponseBytesLimited(resp, maxBytes, rejectOversized = false) {
+  if (resp.body && typeof resp.body.getReader === "function") {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.byteLength) continue;
+        const arr = value instanceof Uint8Array ? value : new Uint8Array(value);
+        if (total + arr.byteLength > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore cancel error
+          }
+          if (rejectOversized) return null;
+          const remaining = maxBytes - total;
+          if (remaining > 0) {
+            chunks.push(arr.subarray(0, remaining));
+            total += remaining;
+          }
+          break;
+        }
+        chunks.push(arr);
+        total += arr.byteLength;
+      }
+    } catch {
+      return null;
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    return merged;
+  }
+
+  const buf = new Uint8Array(await resp.arrayBuffer());
+  if (buf.byteLength > maxBytes) {
+    return rejectOversized ? null : buf.subarray(0, maxBytes);
+  }
+  return buf;
+}
+
+async function fetchPublicUrlBytes(
+  url,
+  { accept, maxBytes, rejectOversized = false, timeoutMs = PRODUCT_FETCH_TIMEOUT_MS }
+) {
+  const initial = validatePublicUrl(url);
+  if (!initial.ok) {
+    return { ok: false, invalid_url: true, error: INVALID_PRODUCT_URL_MSG };
+  }
+
+  let currentUrl = initial.url;
+  for (let hop = 0; hop <= PRODUCT_MAX_REDIRECTS; hop++) {
+    let resp;
+    try {
+      resp = await fetch(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          Accept: accept,
+          "User-Agent": PRODUCT_FETCH_USER_AGENT,
+        },
+        signal: timeoutSignal(timeoutMs),
+      });
+    } catch {
+      return { ok: false, status: 0, blocked: false, final_url: currentUrl };
+    }
+
+    const status = Number(resp.status || 0);
+    if ([301, 302, 303, 307, 308].includes(status)) {
+      const location = String(resp.headers?.get?.("location") || "").trim();
+      if (!location || hop >= PRODUCT_MAX_REDIRECTS) {
+        return { ok: false, status, blocked: true, final_url: currentUrl };
+      }
+      let nextHref = "";
+      try {
+        nextHref = new URL(location, currentUrl).href;
+      } catch {
+        return { ok: false, invalid_url: true, error: INVALID_PRODUCT_URL_MSG };
+      }
+      const nextCheck = validatePublicUrl(nextHref);
+      if (!nextCheck.ok) {
+        return { ok: false, invalid_url: true, error: INVALID_PRODUCT_URL_MSG };
+      }
+      currentUrl = nextCheck.url;
+      continue;
+    }
+
+    if ([401, 403, 429, 503].includes(status)) {
+      return { ok: false, status, blocked: true, final_url: currentUrl };
+    }
+    if (status < 200 || status >= 300) {
+      return { ok: false, status, blocked: false, final_url: currentUrl };
+    }
+
+    const contentType = String(resp.headers?.get?.("content-type") || "").trim().toLowerCase();
+    const clRaw = String(resp.headers?.get?.("content-length") || "").trim();
+    if (rejectOversized && /^\d+$/.test(clRaw) && Number(clRaw) > maxBytes) {
+      return { ok: false, status, oversized: true, final_url: currentUrl };
+    }
+
+    const data = await readResponseBytesLimited(resp, maxBytes, rejectOversized);
+    if (data === null) {
+      return { ok: false, status, oversized: rejectOversized, final_url: currentUrl };
+    }
+    return {
+      ok: true,
+      status,
+      content_type: contentType,
+      data,
+      final_url: currentUrl,
+    };
+  }
+
+  return { ok: false, status: 0, blocked: true, final_url: currentUrl };
+}
+
+function decodeHtmlEntities(str) {
+  const named = {
+    amp: "&",
+    lt: "<",
+    gt: ">",
+    quot: '"',
+    apos: "'",
+    nbsp: " ",
+    ndash: "\u2013",
+    mdash: "\u2014",
+    rsquo: "\u2019",
+    lsquo: "\u2018",
+    rdquo: "\u201d",
+    ldquo: "\u201c",
+  };
+  return String(str || "").replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g, (m, hex, dec, name) => {
+    try {
+      if (hex) return String.fromCodePoint(parseInt(hex, 16));
+      if (dec) return String.fromCodePoint(parseInt(dec, 10));
+      const low = String(name || "").toLowerCase();
+      if (low in named) return named[low];
+    } catch {
+      // ignore invalid code point
+    }
+    return m;
+  });
+}
+
+function cleanHtmlText(raw, maxLen = 240) {
+  const s = String(raw || "");
+  if (!s) return "";
+  return decodeHtmlEntities(s.replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function formatProductPrice(rawPrice, rawCurrency = "") {
+  if (rawPrice === undefined || rawPrice === null) return "";
+  const priceStr = String(rawPrice).trim();
+  if (!priceStr) return "";
+  const curr = String(rawCurrency || "").trim().toUpperCase();
+  const symbols = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", CAD: "CA$", AUD: "A$" };
+  if (curr && !/[$€£¥]/.test(priceStr)) {
+    const sym = symbols[curr];
+    return sym ? `${sym}${priceStr}` : `${curr} ${priceStr}`;
+  }
+  return priceStr;
+}
+
+function extractJsonLdImage(val) {
+  if (typeof val === "string") return val.trim();
+  if (Array.isArray(val)) {
+    for (const entry of val) {
+      const found = extractJsonLdImage(entry);
+      if (found) return found;
+    }
+    return "";
+  }
+  if (val && typeof val === "object") {
+    for (const key of ["url", "contentUrl", "@id"]) {
+      if (typeof val[key] === "string" && val[key].trim()) return val[key].trim();
+    }
+  }
+  return "";
+}
+
+function extractJsonLdBrand(val) {
+  if (typeof val === "string") return cleanHtmlText(val, 80);
+  if (Array.isArray(val)) {
+    for (const entry of val) {
+      const b = extractJsonLdBrand(entry);
+      if (b) return b;
+    }
+    return "";
+  }
+  if (val && typeof val === "object") return cleanHtmlText(val.name || "", 80);
+  return "";
+}
+
+function extractJsonLdPrice(offers) {
+  if (Array.isArray(offers)) {
+    for (const entry of offers) {
+      const p = extractJsonLdPrice(entry);
+      if (p) return p;
+    }
+    return "";
+  }
+  if (offers && typeof offers === "object") {
+    const curr = offers.priceCurrency || "";
+    for (const key of ["price", "lowPrice"]) {
+      const val = offers[key];
+      if (val !== undefined && val !== null && val !== "") {
+        return formatProductPrice(val, curr);
+      }
+    }
+    if (offers.priceSpecification && typeof offers.priceSpecification === "object") {
+      return extractJsonLdPrice(offers.priceSpecification);
+    }
+  }
+  return "";
+}
+
+function nodeIsProductType(node) {
+  const rawType = node?.["@type"];
+  const types = Array.isArray(rawType) ? rawType : rawType !== undefined && rawType !== null ? [rawType] : [];
+  let best = 0;
+  for (const t of types) {
+    const s = String(t || "").trim().toLowerCase();
+    if (!s) continue;
+    const short = s.split("/").pop().split(":").pop();
+    if (short === "product") return 2;
+    if (short.includes("product")) best = Math.max(best, 1);
+  }
+  return best;
+}
+
+function findProductJsonLd(data) {
+  let bestNode = null;
+  let bestRank = 0;
+
+  const walk = (node) => {
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const rank = nodeIsProductType(node);
+    if (rank > bestRank) {
+      bestRank = rank;
+      bestNode = node;
+      if (bestRank === 2) return;
+    }
+    if ("@graph" in node) walk(node["@graph"]);
+    for (const key of ["mainEntity", "item", "about"]) {
+      if (key in node && bestRank < 2) walk(node[key]);
+    }
+  };
+
+  walk(data);
+  return bestNode;
+}
+
+function extractProductMetadataFromHtml(htmlText) {
+  let title = "";
+  let brand = "";
+  let imageUrl = "";
+  let color = "";
+  let description = "";
+  let price = "";
+  let hasProductJsonLd = false;
+
+  const scriptRe =
+    /<script\b[^>]*type\s*=\s*(?:["']application\/ld\+json["']|application\/ld\+json)[^>]*>([\s\S]*?)<\/script>/gi;
+  let match;
+  while ((match = scriptRe.exec(htmlText)) !== null) {
+    const rawBlock = String(match[1] || "")
+      .trim()
+      .replace(/^\s*<!--|-->\s*$/g, "")
+      .trim();
+    if (!rawBlock) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(rawBlock);
+    } catch {
+      continue;
+    }
+    const prod = findProductJsonLd(parsed);
+    if (prod) {
+      hasProductJsonLd = true;
+      if (!title) title = cleanHtmlText(prod.name, 160);
+      if (!brand) brand = extractJsonLdBrand(prod.brand);
+      if (!imageUrl) imageUrl = extractJsonLdImage(prod.image);
+      if (!color) {
+        const rawColor = Array.isArray(prod.color) ? prod.color[0] : prod.color;
+        color = cleanHtmlText(rawColor, 60);
+      }
+      if (!description) description = cleanHtmlText(prod.description, 300);
+      if (!price) price = extractJsonLdPrice(prod.offers);
+    }
+  }
+
+  const metaMap = new Map();
+  const metaTagRe = /<meta\b[^>]*>/gi;
+  const attrRe = /([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let metaMatch;
+  while ((metaMatch = metaTagRe.exec(htmlText)) !== null) {
+    const attrs = {};
+    let am;
+    attrRe.lastIndex = 0;
+    while ((am = attrRe.exec(metaMatch[0])) !== null) {
+      const k = am[1].toLowerCase();
+      const v = am[2] !== undefined ? am[2] : am[3] !== undefined ? am[3] : am[4] || "";
+      attrs[k] = v;
+    }
+    const key = String(attrs.property || attrs.name || "").trim().toLowerCase();
+    const content = attrs.content;
+    if (key && content !== undefined && !metaMap.has(key)) {
+      const cleaned = cleanHtmlText(content, 400);
+      if (cleaned) metaMap.set(key, cleaned);
+    }
+  }
+
+  const hasOgImage = Boolean(metaMap.get("og:image") || metaMap.get("og:image:secure_url"));
+
+  if (!title) {
+    title = metaMap.get("og:title") || metaMap.get("twitter:title") || "";
+    if (!title) {
+      const titleM = htmlText.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+      if (titleM) title = cleanHtmlText(titleM[1], 160);
+    }
+  }
+  if (!imageUrl) {
+    imageUrl =
+      metaMap.get("og:image") ||
+      metaMap.get("og:image:secure_url") ||
+      metaMap.get("twitter:image") ||
+      metaMap.get("twitter:image:src") ||
+      "";
+  }
+  if (!brand) {
+    brand = metaMap.get("product:brand") || metaMap.get("og:site_name") || "";
+  }
+  if (!description) {
+    description = (
+      metaMap.get("og:description") ||
+      metaMap.get("twitter:description") ||
+      metaMap.get("description") ||
+      ""
+    ).slice(0, 300);
+  }
+  if (!color) {
+    color = metaMap.get("product:color") || "";
+  }
+  if (!price) {
+    const metaPrice = metaMap.get("product:price:amount") || metaMap.get("og:price:amount") || "";
+    const metaCurr = metaMap.get("product:price:currency") || metaMap.get("og:price:currency") || "";
+    if (metaPrice) price = formatProductPrice(metaPrice, metaCurr);
+  }
+
+  return {
+    title,
+    brand,
+    image_url: imageUrl,
+    color,
+    description,
+    price,
+    has_product_jsonld: hasProductJsonLd,
+    has_og_image: hasOgImage,
+  };
+}
+
+export async function fetchProductFromUrl(productUrl) {
+  const sourceUrl = String(productUrl || "").trim();
+  const initialCheck = validatePublicUrl(sourceUrl);
+  if (!initialCheck.ok) {
+    return {
+      ok: false,
+      invalid_url: true,
+      blocked_by_store: false,
+      source_url: sourceUrl,
+      error: INVALID_PRODUCT_URL_MSG,
+    };
+  }
+
+  const page = await fetchPublicUrlBytes(sourceUrl, {
+    accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    maxBytes: PRODUCT_HTML_MAX_BYTES,
+    rejectOversized: false,
+    timeoutMs: PRODUCT_FETCH_TIMEOUT_MS,
+  });
+  if (page.invalid_url) {
+    return {
+      ok: false,
+      invalid_url: true,
+      blocked_by_store: false,
+      source_url: sourceUrl,
+      error: INVALID_PRODUCT_URL_MSG,
+    };
+  }
+  if (!page.ok) {
+    return {
+      ok: false,
+      invalid_url: false,
+      blocked_by_store: true,
+      source_url: sourceUrl,
+      error: page.blocked ? BLOCKED_BY_STORE_MSG : UNREADABLE_PRODUCT_MSG,
+    };
+  }
+
+  const finalUrl = String(page.final_url || sourceUrl);
+  const contentType = String(page.content_type || "");
+  const rawBytes = page.data || new Uint8Array(0);
+
+  if (contentType.startsWith("image/")) {
+    const imgMime = contentType.split(";")[0].trim() || "image/jpeg";
+    if (rawBytes.byteLength > 0) {
+      return {
+        ok: true,
+        invalid_url: false,
+        blocked_by_store: false,
+        source_url: sourceUrl,
+        final_url: finalUrl,
+        title: "",
+        brand: "",
+        price: "",
+        color: "",
+        description: "",
+        image_url: finalUrl,
+        image_data: `data:${imgMime};base64,${uint8ArrayToBase64(rawBytes)}`,
+        url_warning: null,
+      };
+    }
+    return {
+      ok: false,
+      invalid_url: false,
+      blocked_by_store: true,
+      source_url: sourceUrl,
+      error: UNREADABLE_PRODUCT_MSG,
+    };
+  }
+
+  const htmlText = new TextDecoder("utf-8", { fatal: false }).decode(rawBytes);
+  const meta = extractProductMetadataFromHtml(htmlText);
+
+  if (BOT_GATE_RE.test(htmlText) && !meta.has_product_jsonld && !meta.has_og_image) {
+    return {
+      ok: false,
+      invalid_url: false,
+      blocked_by_store: true,
+      source_url: sourceUrl,
+      error: BLOCKED_BY_STORE_MSG,
+    };
+  }
+
+  let resolvedImageUrl = "";
+  let fetchedImageData = "";
+  let urlWarning = null;
+  const rawImgUrl = String(meta.image_url || "").trim();
+
+  if (rawImgUrl) {
+    let candidateImgUrl = "";
+    try {
+      candidateImgUrl = new URL(rawImgUrl, finalUrl).href;
+    } catch {
+      candidateImgUrl = "";
+    }
+    const imgCheck = candidateImgUrl ? validatePublicUrl(candidateImgUrl) : { ok: false };
+    if (imgCheck.ok) {
+      resolvedImageUrl = imgCheck.url;
+      const imgRes = await fetchPublicUrlBytes(imgCheck.url, {
+        accept: "image/*,*/*;q=0.8",
+        maxBytes: PRODUCT_IMAGE_MAX_BYTES,
+        rejectOversized: true,
+        timeoutMs: PRODUCT_FETCH_TIMEOUT_MS,
+      });
+      const imgCt = String(imgRes.content_type || "");
+      const imgBytes = imgRes.data || new Uint8Array(0);
+      if (imgRes.ok && imgCt.startsWith("image/") && imgBytes.byteLength > 0) {
+        const imgMime = imgCt.split(";")[0].trim() || "image/jpeg";
+        fetchedImageData = `data:${imgMime};base64,${uint8ArrayToBase64(imgBytes)}`;
+      } else if (meta.title) {
+        urlWarning = IMAGE_FETCH_FALLBACK_WARNING;
+      }
+    } else if (meta.title) {
+      urlWarning = IMAGE_FETCH_FALLBACK_WARNING;
+    }
+  }
+
+  if (!meta.title && !fetchedImageData) {
+    return {
+      ok: false,
+      invalid_url: false,
+      blocked_by_store: true,
+      source_url: sourceUrl,
+      error: UNREADABLE_PRODUCT_MSG,
+    };
+  }
+
+  return {
+    ok: true,
+    invalid_url: false,
+    blocked_by_store: false,
+    source_url: sourceUrl,
+    final_url: finalUrl,
+    title: meta.title,
+    brand: meta.brand,
+    price: meta.price,
+    color: meta.color,
+    description: meta.description,
+    image_url: resolvedImageUrl,
+    image_data: fetchedImageData,
+    url_warning: urlWarning,
   };
 }

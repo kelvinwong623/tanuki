@@ -5,12 +5,16 @@ import {
   analyzeGarment,
   checkAiFeatures,
   DEFAULT_SUBCATEGORIES,
+  fetchProductFromUrl,
   generateExploreLook,
   generateStudioGarmentPhoto,
   generateTrendTryOn,
   generateWeeklyExploreLooks,
+  inferColorHexFromProductText,
+  matchOutfitPhoto,
   planTripPacking,
   recommendOutfits,
+  shopFitCheck,
   suggestWardrobeAdditions,
   TREND_PROFILES,
   validatePersonPhoto,
@@ -18,6 +22,7 @@ import {
 } from "../_lib/ai_stylist.js";
 import { FASHION_COLORS } from "../_lib/color_utils.js";
 import {
+  estimatePaidImageCostCents,
   getQuotaLimits,
   getUserUsage,
   listAllWeeklyUsage,
@@ -68,6 +73,12 @@ function studioQuotaWarning(usage) {
 
 function tryonQuotaWarning(usage) {
   return `Weekly Paid Tier Virtual Try-On limit reached (${usage.images_used}/${usage.image_limit} this week). Resets Monday 00:00 UTC — or add your own API key in Settings.`;
+}
+
+function spendCapWarning(usage) {
+  const limitUsd = String(usage?.paid_spend_limit_usd || "10.00");
+  const spentUsd = String(usage?.paid_spend_usd || "0.00");
+  return `Paid Tier $${limitUsd} studio image budget reached ($${spentUsd} / $${limitUsd} lifetime owner key spend). Browsing, local cutouts, and $0 vision scans continue — or add your own API key in Settings.`;
 }
 
 function extractBearerToken(headers) {
@@ -208,8 +219,10 @@ async function resolveEffectiveAiKeys(body, access, request, env = {}, purpose =
   let usedOwnerFreeVision = false;
   let usedOwnerPaidImage = false;
   let quotaExceeded = false;
+  let spendCapExceeded = false;
   let quotaWarning = null;
   let imageQuotaExceeded = false;
+  let imageSpendCapExceeded = false;
   let imageQuotaWarning = null;
   let usage = null;
 
@@ -230,7 +243,11 @@ async function resolveEffectiveAiKeys(body, access, request, env = {}, purpose =
     }
   } else if (purpose === "image") {
     if (!hasPersonalImage && ownerKeyAllowed && (serverKeys.gemini_paid || serverKeys.openai)) {
-      if (!unlimitedAi && usage.images_used >= usage.image_limit) {
+      if (!unlimitedAi && usage.paid_spend_cap_reached) {
+        quotaExceeded = true;
+        spendCapExceeded = true;
+        quotaWarning = spendCapWarning(usage);
+      } else if (!unlimitedAi && usage.images_used >= usage.image_limit) {
         quotaExceeded = true;
         quotaWarning = studioQuotaWarning(usage);
       } else {
@@ -253,7 +270,12 @@ async function resolveEffectiveAiKeys(body, access, request, env = {}, purpose =
       }
     }
     if (!hasPersonalImage && ownerKeyAllowed && (serverKeys.gemini_paid || serverKeys.openai)) {
-      if (!unlimitedAi && usage.images_used >= usage.image_limit) {
+      if (!unlimitedAi && usage.paid_spend_cap_reached) {
+        imageQuotaExceeded = true;
+        imageSpendCapExceeded = true;
+        imageQuotaWarning = spendCapWarning(usage);
+        geminiImageKey = "";
+      } else if (!unlimitedAi && usage.images_used >= usage.image_limit) {
         imageQuotaExceeded = true;
         imageQuotaWarning = studioQuotaWarning(usage);
         geminiImageKey = "";
@@ -275,8 +297,10 @@ async function resolveEffectiveAiKeys(body, access, request, env = {}, purpose =
     used_owner_free_vision: usedOwnerFreeVision,
     used_owner_paid_image: usedOwnerPaidImage,
     quota_exceeded: quotaExceeded,
+    spend_cap_exceeded: spendCapExceeded,
     quota_warning: quotaWarning,
     image_quota_exceeded: imageQuotaExceeded,
+    image_spend_cap_exceeded: imageSpendCapExceeded,
     image_quota_warning: imageQuotaWarning,
     quota: usage,
   };
@@ -355,6 +379,8 @@ export async function onRequest(context) {
           has_server_claude_key: Boolean(serverKeys.claude),
           owner_weekly_scan_limit: limits.scan_limit,
           owner_weekly_image_limit: limits.image_limit,
+          owner_paid_spend_limit_cents: limits.paid_spend_limit_cents,
+          owner_paid_spend_limit_usd: (limits.paid_spend_limit_cents / 100).toFixed(2),
           kv_quota_enabled: Boolean(env.USAGE_QUOTA_KV),
           storage_policy: "zero-server-storage",
           default_subcategories: DEFAULT_SUBCATEGORIES,
@@ -481,12 +507,14 @@ export async function onRequest(context) {
           return jsonResponse(403, { error: "Admin access required." });
         }
         const targetEmail = String(body.email || access.email || "");
-        const resetRes = await resetUserUsage(targetEmail, env);
+        const resetRes = await resetUserUsage(targetEmail, env, {
+          resetSpend: Boolean(body.reset_spend),
+        });
         return jsonResponse(200, { ...resetRes, usage: await listAllWeeklyUsage(env) });
       }
 
       let access = null;
-      if (path === "/api/ai/verify-key" || path === "/api/ai/check-features" || path === "/api/analyze" || path === "/api/studio-photo" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon") {
+      if (path === "/api/ai/verify-key" || path === "/api/ai/check-features" || path === "/api/analyze" || path === "/api/match-outfit-photo" || path === "/api/shop-fit-check" || path === "/api/studio-photo" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon") {
         const userEmail = String(
           request.headers.get("X-Atelier-User-Email") || body.user_email || ""
         );
@@ -651,6 +679,7 @@ export async function onRequest(context) {
             imageUrl: null,
             provider: null,
             quota_exceeded: true,
+            spend_cap_exceeded: Boolean(effKeys.spend_cap_exceeded),
             warning: effKeys.quota_warning,
             quota: effKeys.quota,
           });
@@ -670,10 +699,20 @@ export async function onRequest(context) {
           claudeApiKey: effKeys.claude_api_key,
         });
         if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
-        result.quota =
-          effKeys.used_owner_paid_image && Boolean(result.imageUrl)
-            ? await recordUserUsage(access.email, access, { imagesDelta: 1 }, env)
-            : await getUserUsage(access.email, access, env);
+        let studioQuota;
+        if (effKeys.used_owner_paid_image && Boolean(result.imageUrl)) {
+          const providerUsed = String(result.provider || result.imageProvider || "gemini").trim().toLowerCase();
+          const spendCentsDelta = estimatePaidImageCostCents(providerUsed);
+          studioQuota = await recordUserUsage(
+            access.email,
+            access,
+            { imagesDelta: 1, spendCentsDelta },
+            env
+          );
+        } else {
+          studioQuota = await getUserUsage(access.email, access, env);
+        }
+        result.quota = studioQuota;
         return jsonResponse(200, result);
       }
 
@@ -720,6 +759,174 @@ export async function onRequest(context) {
           chargeWhenNoWarning: true,
         });
         return jsonResponse(200, { analysis: result, quota });
+      }
+
+      if (path === "/api/match-outfit-photo") {
+        const imageData = String(body.image_data || "").trim();
+        if (!imageData) {
+          return jsonResponse(400, { error: "Outfit photo (image_data) is required." });
+        }
+        const wardrobe = body.wardrobe || [];
+        if (!Array.isArray(wardrobe)) {
+          return jsonResponse(400, { error: "Wardrobe must be a list of items." });
+        }
+        const colorBands =
+          body.color_bands && typeof body.color_bands === "object" && !Array.isArray(body.color_bands)
+            ? body.color_bands
+            : null;
+        const effKeys = await resolveEffectiveAiKeys(body, access, request, env, "vision");
+        let result = await matchOutfitPhoto({
+          imageData,
+          wardrobe,
+          colorBands,
+          geminiApiKey: effKeys.gemini_api_key,
+          aiProvider: String(body.ai_provider || ""),
+          openaiApiKey: effKeys.openai_api_key,
+          claudeApiKey: effKeys.claude_api_key,
+        });
+        if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
+        const quota = await applyVisionUsageTracking(result, effKeys, access, env, {
+          sourceKey: "source",
+          chargeWhenNoWarning: false,
+        });
+        return jsonResponse(200, { ...result, quota });
+      }
+
+      if (path === "/api/shop-fit-check") {
+        const imageData = String(body.image_data || "").trim();
+        const productUrl = String(body.product_url || "").trim();
+        const rawOverride = body.candidate_override;
+        const hasValidOverride =
+          rawOverride &&
+          typeof rawOverride === "object" &&
+          !Array.isArray(rawOverride) &&
+          Boolean(String(rawOverride.category || "").trim() || String(rawOverride.name || "").trim());
+        if (!imageData && !hasValidOverride && !productUrl) {
+          return jsonResponse(400, {
+            error: "Garment photo (image_data), product_url, or candidate_override (with category or name) is required.",
+          });
+        }
+        const rawWardrobe = body.wardrobe;
+        let wardrobe = [];
+        if (rawWardrobe !== undefined && rawWardrobe !== null) {
+          if (!Array.isArray(rawWardrobe)) {
+            return jsonResponse(400, { error: "Wardrobe must be a list of items." });
+          }
+          wardrobe = rawWardrobe;
+        }
+        const extractedHexes = Array.isArray(body.extracted_hexes) ? body.extracted_hexes.map(String) : null;
+        const rawTemp = body.temp_f;
+        const parsedTemp = rawTemp === undefined || rawTemp === null || rawTemp === "" ? 68 : Number(rawTemp);
+        const tempF = Number.isFinite(parsedTemp) ? Math.round(parsedTemp) : 68;
+
+        if (hasValidOverride) {
+          const result = await shopFitCheck({
+            imageData,
+            wardrobe,
+            userCategory: String(body.user_category || ""),
+            hint: String(body.hint || ""),
+            filename: String(body.filename || ""),
+            dominantHex: String(body.dominant_hex || "#3F3F46"),
+            secondaryHex: String(body.secondary_hex || ""),
+            extractedHexes,
+            occasion: String(body.occasion || ""),
+            tempF,
+            condition: String(body.condition || "mild"),
+            trend: String(body.trend || "balanced"),
+            candidateOverride: rawOverride,
+            env,
+          });
+          const quota = await getUserUsage(access.email, access, env);
+          return jsonResponse(200, { ...result, quota });
+        }
+
+        let productMeta = null;
+        let urlWarning = null;
+        let effectiveImageData = imageData;
+        let effectiveHint = String(body.hint || "").trim();
+        const rawDomHex = String(body.dominant_hex || "").trim();
+        let effectiveDomHex = rawDomHex || "#3F3F46";
+
+        if (productUrl) {
+          const fetched = await fetchProductFromUrl(productUrl);
+          if (fetched.invalid_url) {
+            return jsonResponse(400, {
+              error: fetched.error || "Please enter a valid public https:// product URL.",
+            });
+          }
+          if (fetched.blocked_by_store) {
+            return jsonResponse(200, {
+              blocked_by_store: true,
+              source_url: productUrl,
+              error: fetched.error,
+            });
+          }
+
+          const fetchedImg = String(fetched.image_data || "");
+          if (!effectiveImageData && fetchedImg) {
+            effectiveImageData = fetchedImg;
+          }
+          const metaHint = [
+            String(fetched.brand || "").trim(),
+            String(fetched.title || "").trim(),
+            String(fetched.color || "").trim(),
+            String(fetched.description || "").trim().slice(0, 180),
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .trim();
+          effectiveHint = [metaHint, effectiveHint].filter(Boolean).join(" ").trim();
+          if (!rawDomHex) {
+            const inferredHex = inferColorHexFromProductText(
+              String(fetched.color || ""),
+              String(fetched.title || "")
+            );
+            if (inferredHex) effectiveDomHex = inferredHex;
+          }
+          productMeta = {
+            url: productUrl,
+            title: String(fetched.title || ""),
+            brand: String(fetched.brand || ""),
+            price: String(fetched.price || ""),
+            image_url: String(fetched.image_url || ""),
+            image_data: fetchedImg,
+          };
+          urlWarning = fetched.url_warning || null;
+        }
+
+        const effKeys = await resolveEffectiveAiKeys(body, access, request, env, "vision");
+        let result = await shopFitCheck({
+          imageData: effectiveImageData,
+          wardrobe,
+          userCategory: String(body.user_category || ""),
+          hint: effectiveHint,
+          filename: String(body.filename || ""),
+          dominantHex: effectiveDomHex,
+          secondaryHex: String(body.secondary_hex || ""),
+          extractedHexes,
+          occasion: String(body.occasion || ""),
+          tempF,
+          condition: String(body.condition || "mild"),
+          trend: String(body.trend || "balanced"),
+          candidateOverride: null,
+          geminiApiKey: effKeys.gemini_api_key,
+          aiProvider: String(body.ai_provider || ""),
+          openaiApiKey: effKeys.openai_api_key,
+          claudeApiKey: effKeys.claude_api_key,
+          env,
+        });
+        if (productMeta?.brand && result?.candidate && !result.candidate.brand) {
+          result.candidate.brand = String(productMeta.brand).slice(0, 50);
+        }
+        if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
+        const quota = await applyVisionUsageTracking(result, effKeys, access, env, {
+          sourceKey: "ai_source",
+          chargeWhenNoWarning: false,
+        });
+        const payload = { ...result, quota };
+        if (productMeta !== null) payload.product_meta = productMeta;
+        if (urlWarning) payload.url_warning = urlWarning;
+        return jsonResponse(200, payload);
       }
 
       if (path === "/api/recommend") {
@@ -831,14 +1038,25 @@ export async function onRequest(context) {
           if (effKeys.using_owner_key) look = redactSecrets(look, serverKeyList);
           if (effKeys.image_quota_exceeded) {
             look.image_quota_exceeded = true;
+            look.image_spend_cap_exceeded = Boolean(effKeys.image_spend_cap_exceeded);
             look.image_warning = effKeys.image_quota_warning;
           }
           const scansDelta = effKeys.used_owner_free_vision ? 1 : 0;
           const imagesDelta =
             effKeys.used_owner_paid_image && Boolean(look.imageGeneratedByUserKey) ? 1 : 0;
+          let spendCentsDelta = 0;
+          if (imagesDelta) {
+            const providerUsed = String(look.provider || look.imageProvider || "gemini").trim().toLowerCase();
+            spendCentsDelta = estimatePaidImageCostCents(providerUsed);
+          }
           const quota =
-            scansDelta || imagesDelta
-              ? await recordUserUsage(access.email, access, { scansDelta, imagesDelta }, env)
+            scansDelta || imagesDelta || spendCentsDelta
+              ? await recordUserUsage(
+                  access.email,
+                  access,
+                  { scansDelta, imagesDelta, spendCentsDelta },
+                  env
+                )
               : await getUserUsage(access.email, access, env);
           return jsonResponse(200, { look, quota });
         } catch (err) {
@@ -899,9 +1117,11 @@ export async function onRequest(context) {
         const effKeys = await resolveEffectiveAiKeys(body, access, request, env, "image");
         if (effKeys.quota_exceeded) {
           const usage = effKeys.quota || (await getUserUsage(access.email, access, env));
+          const spendCap = Boolean(effKeys.spend_cap_exceeded);
           return jsonResponse(429, {
-            error: tryonQuotaWarning(usage),
+            error: spendCap ? effKeys.quota_warning : tryonQuotaWarning(usage),
             quota_exceeded: true,
+            spend_cap_exceeded: spendCap,
             quota: usage,
           });
         }
@@ -917,10 +1137,20 @@ export async function onRequest(context) {
             claudeApiKey: effKeys.claude_api_key,
           });
           if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
-          result.quota =
-            effKeys.used_owner_paid_image && Boolean(result.imageUrl)
-              ? await recordUserUsage(access.email, access, { imagesDelta: 1 }, env)
-              : await getUserUsage(access.email, access, env);
+          let tryonQuota;
+          if (effKeys.used_owner_paid_image && Boolean(result.imageUrl)) {
+            const providerUsed = String(result.provider || result.imageProvider || "gemini").trim().toLowerCase();
+            const spendCentsDelta = estimatePaidImageCostCents(providerUsed);
+            tryonQuota = await recordUserUsage(
+              access.email,
+              access,
+              { imagesDelta: 1, spendCentsDelta },
+              env
+            );
+          } else {
+            tryonQuota = await getUserUsage(access.email, access, env);
+          }
+          result.quota = tryonQuota;
           return jsonResponse(200, result);
         } catch (err) {
           return jsonResponse(400, { error: redactSecrets(err.message || "Try-on generation failed.", serverKeyList) });

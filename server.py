@@ -42,15 +42,19 @@ from app.ai_stylist import (
     DEFAULT_SUBCATEGORIES,
     TEXT_VISION_FEATURES,
     TREND_PROFILES,
+    _infer_color_hex_from_product_text,
     analyze_garment,
     check_ai_features,
     check_gemini_features,
+    fetch_product_from_url,
     generate_explore_look,
     generate_studio_garment_photo,
     generate_trend_tryon,
     generate_weekly_explore_looks,
+    match_outfit_photo,
     plan_trip_packing,
     recommend_outfits,
+    shop_fit_check,
     suggest_wardrobe_additions,
     validate_person_photo,
     verify_ai_api_key,
@@ -58,6 +62,7 @@ from app.ai_stylist import (
 )
 from app.color_utils import FASHION_COLORS
 from app.quota import (
+    estimate_paid_image_cost_cents,
     get_quota_limits,
     get_user_usage,
     list_all_weekly_usage,
@@ -183,6 +188,15 @@ def _tryon_quota_warning(usage: Dict[str, Any]) -> str:
     )
 
 
+def _spend_cap_warning(usage: Dict[str, Any]) -> str:
+    limit_usd = str(usage.get("paid_spend_limit_usd") or "10.00")
+    spent_usd = str(usage.get("paid_spend_usd") or "0.00")
+    return (
+        f"Paid Tier ${limit_usd} studio image budget reached (${spent_usd} / ${limit_usd} lifetime owner key spend). "
+        "Browsing, local cutouts, and $0 vision scans continue — or add your own API key in Settings."
+    )
+
+
 def _resolve_effective_ai_keys(
     body: Dict[str, Any],
     access: Dict[str, Any],
@@ -232,8 +246,10 @@ def _resolve_effective_ai_keys(
     used_owner_free_vision = False
     used_owner_paid_image = False
     quota_exceeded = False
+    spend_cap_exceeded = False
     quota_warning: Optional[str] = None
     image_quota_exceeded = False
+    image_spend_cap_exceeded = False
     image_quota_warning: Optional[str] = None
     usage: Optional[Dict[str, Any]] = None
 
@@ -270,7 +286,11 @@ def _resolve_effective_ai_keys(
     elif purpose == "image":
         if (not has_personal_image) and owner_key_allowed and (server_keys["gemini_paid"] or server_keys["openai"]):
             assert usage is not None
-            if (not unlimited_ai) and usage["images_used"] >= usage["image_limit"]:
+            if (not unlimited_ai) and usage.get("paid_spend_cap_reached"):
+                quota_exceeded = True
+                spend_cap_exceeded = True
+                quota_warning = _spend_cap_warning(usage)
+            elif (not unlimited_ai) and usage["images_used"] >= usage["image_limit"]:
                 quota_exceeded = True
                 quota_warning = _studio_quota_warning(usage)
             else:
@@ -293,7 +313,12 @@ def _resolve_effective_ai_keys(
                 used_owner_free_vision = True
         if (not has_personal_image) and owner_key_allowed and (server_keys["gemini_paid"] or server_keys["openai"]):
             assert usage is not None
-            if (not unlimited_ai) and usage["images_used"] >= usage["image_limit"]:
+            if (not unlimited_ai) and usage.get("paid_spend_cap_reached"):
+                image_quota_exceeded = True
+                image_spend_cap_exceeded = True
+                image_quota_warning = _spend_cap_warning(usage)
+                gemini_image_key = ""
+            elif (not unlimited_ai) and usage["images_used"] >= usage["image_limit"]:
                 image_quota_exceeded = True
                 image_quota_warning = _studio_quota_warning(usage)
                 gemini_image_key = ""
@@ -313,8 +338,10 @@ def _resolve_effective_ai_keys(
         "used_owner_free_vision": used_owner_free_vision,
         "used_owner_paid_image": used_owner_paid_image,
         "quota_exceeded": quota_exceeded,
+        "spend_cap_exceeded": spend_cap_exceeded,
         "quota_warning": quota_warning,
         "image_quota_exceeded": image_quota_exceeded,
+        "image_spend_cap_exceeded": image_spend_cap_exceeded,
         "image_quota_warning": image_quota_warning,
         "quota": usage,
     }
@@ -432,6 +459,8 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         "has_server_claude_key": bool(server_keys["claude"]),
                         "owner_weekly_scan_limit": limits["scan_limit"],
                         "owner_weekly_image_limit": limits["image_limit"],
+                        "owner_paid_spend_limit_cents": limits["paid_spend_limit_cents"],
+                        "owner_paid_spend_limit_usd": f"{limits['paid_spend_limit_cents'] / 100.0:.2f}",
                         "kv_quota_enabled": False,
                         "storage_policy": "zero-server-storage",
                         "default_subcategories": DEFAULT_SUBCATEGORIES,
@@ -592,7 +621,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     self._send_json(403, {"error": "Admin access required."})
                     return
                 target_email = str(body.get("email") or access.get("email") or "")
-                reset_res = reset_user_usage(target_email)
+                reset_res = reset_user_usage(target_email, reset_spend=bool(body.get("reset_spend")))
                 self._send_json(200, {**reset_res, "usage": list_all_weekly_usage()})
                 return
 
@@ -600,6 +629,8 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 "/api/ai/verify-key",
                 "/api/ai/check-features",
                 "/api/analyze",
+                "/api/match-outfit-photo",
+                "/api/shop-fit-check",
                 "/api/studio-photo",
                 "/api/recommend",
                 "/api/trip-plan",
@@ -780,6 +811,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                             "imageUrl": None,
                             "provider": None,
                             "quota_exceeded": True,
+                            "spend_cap_exceeded": bool(eff_keys.get("spend_cap_exceeded")),
                             "warning": eff_keys.get("quota_warning"),
                             "quota": eff_keys.get("quota"),
                         },
@@ -802,7 +834,11 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 if eff_keys["using_owner_key"]:
                     result = _redact_secrets(result, server_secret_list)
                 if eff_keys["used_owner_paid_image"] and bool(result.get("imageUrl")):
-                    quota = record_user_usage(access["email"], access, images_delta=1)
+                    provider_used = str(result.get("provider") or result.get("imageProvider") or "gemini").strip().lower()
+                    spend_delta = estimate_paid_image_cost_cents(provider_used)
+                    quota = record_user_usage(
+                        access["email"], access, images_delta=1, spend_cents_delta=spend_delta
+                    )
                 else:
                     quota = get_user_usage(access["email"], access)
                 result["quota"] = quota
@@ -909,6 +945,175 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"analysis": result, "quota": quota})
                 return
 
+            if path == "/api/match-outfit-photo":
+                image_data = str(body.get("image_data") or "").strip()
+                if not image_data:
+                    self._send_json(400, {"error": "Outfit photo (image_data) is required."})
+                    return
+                wardrobe = body.get("wardrobe") or []
+                if not isinstance(wardrobe, list):
+                    self._send_json(400, {"error": "Wardrobe must be a list of items."})
+                    return
+                raw_bands = body.get("color_bands")
+                color_bands = raw_bands if isinstance(raw_bands, dict) else None
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="vision")
+                result = match_outfit_photo(
+                    image_data=image_data,
+                    wardrobe=wardrobe,
+                    color_bands=color_bands,
+                    gemini_api_key=eff_keys["gemini_api_key"],
+                    ai_provider=str(body.get("ai_provider", "")),
+                    openai_api_key=eff_keys["openai_api_key"],
+                    claude_api_key=eff_keys["claude_api_key"],
+                )
+                if eff_keys["using_owner_key"]:
+                    result = _redact_secrets(result, server_secret_list)
+                quota = _apply_vision_usage_tracking(
+                    result, eff_keys, access, source_key="source", charge_when_no_warning=False
+                )
+                self._send_json(200, {**result, "quota": quota})
+                return
+
+            if path == "/api/shop-fit-check":
+                image_data = str(body.get("image_data") or "").strip()
+                product_url = str(body.get("product_url") or "").strip()
+                raw_override = body.get("candidate_override")
+                has_valid_override = isinstance(raw_override, dict) and bool(
+                    str(raw_override.get("category") or "").strip()
+                    or str(raw_override.get("name") or "").strip()
+                )
+                if not image_data and not has_valid_override and not product_url:
+                    self._send_json(
+                        400,
+                        {"error": "Garment photo (image_data), product_url, or candidate_override (with category or name) is required."},
+                    )
+                    return
+                raw_wardrobe = body.get("wardrobe")
+                if raw_wardrobe is None:
+                    wardrobe = []
+                elif not isinstance(raw_wardrobe, list):
+                    self._send_json(400, {"error": "Wardrobe must be a list of items."})
+                    return
+                else:
+                    wardrobe = raw_wardrobe
+
+                raw_hexes = body.get("extracted_hexes")
+                hex_list = [str(x) for x in raw_hexes] if isinstance(raw_hexes, list) else None
+                try:
+                    raw_temp = body.get("temp_f")
+                    temp_f = int(raw_temp) if raw_temp not in (None, "") else 68
+                except (TypeError, ValueError):
+                    temp_f = 68
+
+                if has_valid_override:
+                    result = shop_fit_check(
+                        image_data=image_data,
+                        wardrobe=wardrobe,
+                        user_category=str(body.get("user_category") or ""),
+                        hint=str(body.get("hint") or ""),
+                        filename=str(body.get("filename") or ""),
+                        dominant_hex=str(body.get("dominant_hex") or "#3F3F46"),
+                        secondary_hex=str(body.get("secondary_hex") or ""),
+                        extracted_hexes=hex_list,
+                        occasion=str(body.get("occasion") or ""),
+                        temp_f=temp_f,
+                        condition=str(body.get("condition") or "mild"),
+                        trend=str(body.get("trend") or "balanced"),
+                        candidate_override=raw_override,
+                    )
+                    quota = get_user_usage(access["email"], access)
+                    self._send_json(200, {**result, "quota": quota})
+                    return
+
+                product_meta: Optional[Dict[str, Any]] = None
+                url_warning: Optional[str] = None
+                effective_image_data = image_data
+                effective_hint = str(body.get("hint") or "").strip()
+                raw_dom_hex = str(body.get("dominant_hex") or "").strip()
+                effective_dom_hex = raw_dom_hex or "#3F3F46"
+
+                if product_url:
+                    fetched = fetch_product_from_url(product_url)
+                    if fetched.get("invalid_url"):
+                        self._send_json(400, {"error": fetched.get("error") or "Please enter a valid public https:// product URL."})
+                        return
+                    if fetched.get("blocked_by_store"):
+                        self._send_json(
+                            200,
+                            {
+                                "blocked_by_store": True,
+                                "source_url": product_url,
+                                "error": fetched.get("error"),
+                            },
+                        )
+                        return
+
+                    fetched_img = str(fetched.get("image_data") or "")
+                    if not effective_image_data and fetched_img:
+                        effective_image_data = fetched_img
+                    meta_hint = " ".join(
+                        part
+                        for part in (
+                            str(fetched.get("brand") or "").strip(),
+                            str(fetched.get("title") or "").strip(),
+                            str(fetched.get("color") or "").strip(),
+                            str(fetched.get("description") or "").strip()[:180],
+                        )
+                        if part
+                    ).strip()
+                    effective_hint = " ".join(p for p in (meta_hint, effective_hint) if p).strip()
+                    if not raw_dom_hex:
+                        inferred_hex = _infer_color_hex_from_product_text(
+                            str(fetched.get("color") or ""),
+                            str(fetched.get("title") or ""),
+                        )
+                        if inferred_hex:
+                            effective_dom_hex = inferred_hex
+                    product_meta = {
+                        "url": product_url,
+                        "title": str(fetched.get("title") or ""),
+                        "brand": str(fetched.get("brand") or ""),
+                        "price": str(fetched.get("price") or ""),
+                        "image_url": str(fetched.get("image_url") or ""),
+                        "image_data": fetched_img,
+                    }
+                    url_warning = fetched.get("url_warning") or None
+
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="vision")
+                result = shop_fit_check(
+                    image_data=effective_image_data,
+                    wardrobe=wardrobe,
+                    user_category=str(body.get("user_category") or ""),
+                    hint=effective_hint,
+                    filename=str(body.get("filename") or ""),
+                    dominant_hex=effective_dom_hex,
+                    secondary_hex=str(body.get("secondary_hex") or ""),
+                    extracted_hexes=hex_list,
+                    occasion=str(body.get("occasion") or ""),
+                    temp_f=temp_f,
+                    condition=str(body.get("condition") or "mild"),
+                    trend=str(body.get("trend") or "balanced"),
+                    candidate_override=None,
+                    gemini_api_key=eff_keys["gemini_api_key"],
+                    ai_provider=str(body.get("ai_provider") or ""),
+                    openai_api_key=eff_keys["openai_api_key"],
+                    claude_api_key=eff_keys["claude_api_key"],
+                )
+                if product_meta and product_meta.get("brand") and not result.get("candidate", {}).get("brand"):
+                    result["candidate"]["brand"] = str(product_meta["brand"])[:50]
+                if eff_keys["using_owner_key"]:
+                    result = _redact_secrets(result, server_secret_list)
+                quota = _apply_vision_usage_tracking(
+                    result, eff_keys, access, source_key="ai_source", charge_when_no_warning=False
+                )
+                payload: Dict[str, Any] = {**result, "quota": quota}
+                if product_meta is not None:
+                    payload["product_meta"] = product_meta
+                if url_warning:
+                    payload["url_warning"] = url_warning
+                self._send_json(200, payload)
+                return
+
             if path == "/api/recommend":
                 wardrobe = body.get("wardrobe") or []
                 if not isinstance(wardrobe, list):
@@ -966,15 +1171,21 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         look = _redact_secrets(look, server_secret_list)
                     if eff_keys.get("image_quota_exceeded"):
                         look["image_quota_exceeded"] = True
+                        look["image_spend_cap_exceeded"] = bool(eff_keys.get("image_spend_cap_exceeded"))
                         look["image_warning"] = eff_keys.get("image_quota_warning")
                     scans_delta = 1 if eff_keys["used_owner_free_vision"] else 0
                     images_delta = 1 if (eff_keys["used_owner_paid_image"] and bool(look.get("imageGeneratedByUserKey"))) else 0
-                    if scans_delta or images_delta:
+                    spend_cents_delta = 0
+                    if images_delta:
+                        provider_used = str(look.get("provider") or look.get("imageProvider") or "gemini").strip().lower()
+                        spend_cents_delta = estimate_paid_image_cost_cents(provider_used)
+                    if scans_delta or images_delta or spend_cents_delta:
                         quota = record_user_usage(
                             access["email"],
                             access,
                             scans_delta=scans_delta,
                             images_delta=images_delta,
+                            spend_cents_delta=spend_cents_delta,
                         )
                     else:
                         quota = get_user_usage(access["email"], access)
@@ -1045,11 +1256,13 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="image")
                 if eff_keys.get("quota_exceeded"):
                     usage = eff_keys.get("quota") or get_user_usage(access["email"], access)
+                    spend_cap = bool(eff_keys.get("spend_cap_exceeded"))
                     self._send_json(
                         429,
                         {
-                            "error": _tryon_quota_warning(usage),
+                            "error": eff_keys.get("quota_warning") if spend_cap else _tryon_quota_warning(usage),
                             "quota_exceeded": True,
+                            "spend_cap_exceeded": spend_cap,
                             "quota": usage,
                         },
                     )
@@ -1068,7 +1281,11 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     if eff_keys["using_owner_key"]:
                         res = _redact_secrets(res, server_secret_list)
                     if eff_keys["used_owner_paid_image"] and bool(res.get("imageUrl")):
-                        quota = record_user_usage(access["email"], access, images_delta=1)
+                        provider_used = str(res.get("provider") or res.get("imageProvider") or "gemini").strip().lower()
+                        spend_delta = estimate_paid_image_cost_cents(provider_used)
+                        quota = record_user_usage(
+                            access["email"], access, images_delta=1, spend_cents_delta=spend_delta
+                        )
                     else:
                         quota = get_user_usage(access["email"], access)
                     res["quota"] = quota
