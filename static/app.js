@@ -202,6 +202,7 @@ const state = {
   editColors: [],
   editPhotoSide: "front",
   editPhotoPreviewOriginal: false,
+  editingItemId: null,
   pendingSaveOutfitIndex: null,
   pendingSwap: null,
   exploreCategory: "all",
@@ -841,10 +842,16 @@ function processImageFile(file) {
         }
         const fingerprint = computeCanvasFingerprint(mini);
         imageFingerprintCache.set(dataUrl, fingerprint);
+        const photoQuality = evaluateCanvasPhotoQuality(
+          canvas,
+          img.naturalWidth || w,
+          img.naturalHeight || h
+        );
         resolve({
           dataUrl,
           scanDataUrl,
           fingerprint,
+          photoQuality,
           dominantHex: extractedHexes[0],
           secondaryHex: extractedHexes[1] || "",
           extractedHexes,
@@ -905,6 +912,333 @@ function shrinkDataUrlForScan(dataUrl, maxDim = 384, quality = 0.78) {
 }
 
 const imageFingerprintCache = new Map();
+const photoQualityCache = new Map();
+
+const PHOTO_QUALITY_TIPS = {
+  sharpness: "Tip: hold steady or tap to focus for a sharper shot.",
+  lighting: "Tip: brighter, even daylight improves color and detail accuracy.",
+  contrast: "Tip: shoot against a plain wall or floor that contrasts with the piece.",
+  framing: "Tip: step back slightly so the whole item fits with margin.",
+};
+
+function photoQualityTierLabel(tier) {
+  if (tier === "great") return "Great";
+  if (tier === "good") return "Good";
+  return "Low";
+}
+
+function formatPhotoQualityMeta(q) {
+  if (!q) return "";
+  const hasLocal = typeof q.local_score === "number" && Number.isFinite(q.local_score);
+  const hasAi = typeof q.ai_score === "number" && Number.isFinite(q.ai_score);
+  if (hasLocal && hasAi) return `Local ${q.local_score}% · AI ${q.ai_score}%`;
+  if (hasLocal) return `Local ${q.local_score}%`;
+  if (hasAi) return `AI ${q.ai_score}%`;
+  return "";
+}
+
+function isApparelCategory(category) {
+  return !["shoes", "accessories"].includes(String(category || "").toLowerCase());
+}
+
+function syncPhotoQualityFlags(quality, { category, hasBack } = {}) {
+  if (!quality || typeof quality !== "object") return null;
+  const score =
+    typeof quality.score === "number" && Number.isFinite(quality.score)
+      ? Math.max(0, Math.min(100, Math.round(quality.score)))
+      : null;
+  const recommendRetake = score !== null && score < 70;
+  const isApparel = isApparelCategory(category);
+  const recommendBack =
+    !hasBack && isApparel && (recommendRetake || Boolean(quality.recommend_back_photo));
+  return {
+    ...quality,
+    score,
+    tier: score === null ? null : score >= 85 ? "great" : score >= 70 ? "good" : "low",
+    recommend_retake: recommendRetake,
+    recommend_back_photo: recommendBack,
+  };
+}
+
+function evaluateCanvasPhotoQuality(canvas, naturalW, naturalH) {
+  const S = 128;
+  const off = document.createElement("canvas");
+  off.width = S;
+  off.height = S;
+  const ctx = off.getContext("2d");
+  if (!ctx) return null;
+  ctx.fillStyle = "#f4f4f4";
+  ctx.fillRect(0, 0, S, S);
+  ctx.drawImage(canvas, 0, 0, S, S);
+  const data = ctx.getImageData(0, 0, S, S).data;
+
+  const total = S * S;
+  const lum = new Float32Array(total);
+  const hist = new Uint32Array(256);
+  let lumSum = 0;
+
+  const cx0 = Math.floor(S * 0.2);
+  const cx1 = Math.floor(S * 0.8);
+  const cy0 = Math.floor(S * 0.2);
+  const cy1 = Math.floor(S * 0.8);
+  let centerClipCount = 0;
+  let centerDarkCount = 0;
+  let centerBrightCount = 0;
+
+  const f0 = Math.floor(S * 0.25);
+  const f1 = Math.floor(S * 0.75);
+  let fR = 0;
+  let fG = 0;
+  let fB = 0;
+  let fL = 0;
+  let fCount = 0;
+
+  const ringMargin = Math.floor(S * 0.1);
+  let bR = 0;
+  let bG = 0;
+  let bB = 0;
+  let bL = 0;
+  let bCount = 0;
+
+  const rimR = [];
+  const rimG = [];
+  const rimB = [];
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const i = y * S + x;
+      const p = i * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      lum[i] = l;
+      lumSum += l;
+      hist[Math.min(255, Math.max(0, Math.round(l)))] += 1;
+
+      if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
+        centerClipCount += 1;
+        if (l < 18) centerDarkCount += 1;
+        else if (l > 244) centerBrightCount += 1;
+      }
+
+      if (x >= f0 && x < f1 && y >= f0 && y < f1) {
+        fR += r;
+        fG += g;
+        fB += b;
+        fL += l;
+        fCount += 1;
+      }
+
+      if (x < ringMargin || x >= S - ringMargin || y < ringMargin || y >= S - ringMargin) {
+        bR += r;
+        bG += g;
+        bB += b;
+        bL += l;
+        bCount += 1;
+      }
+
+      if (x < 2 || x >= S - 2 || y < 2 || y >= S - 2) {
+        rimR.push(r);
+        rimG.push(g);
+        rimB.push(b);
+      }
+    }
+  }
+
+  // 1. Sharpness (0-25): mean Laplacian + gradient edge strength in center 20%-80%
+  let edgeSum = 0;
+  let sharpCount = 0;
+  for (let y = cy0; y < cy1; y++) {
+    for (let x = cx0; x < cx1; x++) {
+      const i = y * S + x;
+      const c = lum[i];
+      const left = lum[i - 1];
+      const right = lum[i + 1];
+      const up = lum[i - S];
+      const down = lum[i + S];
+      const lap = Math.abs(4 * c - left - right - up - down);
+      const grad = Math.abs(right - left) + Math.abs(down - up);
+      edgeSum += lap * 0.6 + grad * 0.4;
+      sharpCount += 1;
+    }
+  }
+  const meanEdge = sharpCount ? edgeSum / sharpCount : 0;
+  const sharpness = Math.max(0, Math.min(25, Math.round(Math.min(1, meanEdge / 12) * 25)));
+
+  // 2. Lighting (0-25): sweet spot mean luminance (55-215) + dynamic range - clipping penalties
+  const meanLum = lumSum / total;
+  const p05Target = total * 0.05;
+  const p95Target = total * 0.95;
+  let cum = 0;
+  let p05 = 0;
+  let p95 = 255;
+  let gotP05 = false;
+  for (let v = 0; v < 256; v++) {
+    cum += hist[v];
+    if (!gotP05 && cum >= p05Target) {
+      p05 = v;
+      gotP05 = true;
+    }
+    if (cum >= p95Target) {
+      p95 = v;
+      break;
+    }
+  }
+  const dynRange = Math.max(0, p95 - p05);
+  let sweetScore = 15;
+  if (meanLum < 55) {
+    sweetScore = 15 * Math.max(0, (meanLum - 10) / 45);
+  } else if (meanLum > 215) {
+    sweetScore = 15 * Math.max(0, (250 - meanLum) / 35);
+  }
+  const dynScore = Math.min(10, (dynRange / 110) * 10);
+  const darkRatio = centerClipCount ? centerDarkCount / centerClipCount : 0;
+  const brightRatio = centerClipCount ? centerBrightCount / centerClipCount : 0;
+  const darkPenalty = darkRatio > 0.2 ? Math.min(10, (darkRatio - 0.2) * 25) : 0;
+  const brightPenalty = brightRatio > 0.18 ? Math.min(12, (brightRatio - 0.18) * 30) : 0;
+  const lighting = Math.max(
+    0,
+    Math.min(25, Math.round(sweetScore + dynScore - darkPenalty - brightPenalty))
+  );
+
+  // 3. Contrast (0-25): Euclidean RGB + luminance delta between outer 10% ring & center 25%-75%
+  const meanBR = bCount ? bR / bCount : 0;
+  const meanBG = bCount ? bG / bCount : 0;
+  const meanBB = bCount ? bB / bCount : 0;
+  const meanBL = bCount ? bL / bCount : 0;
+  const meanFR = fCount ? fR / fCount : 0;
+  const meanFG = fCount ? fG / fCount : 0;
+  const meanFB = fCount ? fB / fCount : 0;
+  const meanFL = fCount ? fL / fCount : 0;
+  const rgbDelta = Math.hypot(meanFR - meanBR, meanFG - meanBG, meanFB - meanBB);
+  const lumDelta = Math.abs(meanFL - meanBL);
+  const combinedDelta = rgbDelta * 0.65 + lumDelta * 0.35;
+  const contrast = Math.max(0, Math.min(25, Math.round(Math.min(1, combinedDelta / 80) * 25)));
+
+  // 4. Framing (0-25): resolution credit (>=600px full, scaled down below 400px) + edge margin
+  const maxDim = Math.max(Number(naturalW) || 0, Number(naturalH) || 0);
+  let resScore = 12;
+  if (maxDim < 400) {
+    resScore = Math.max(0, (maxDim / 400) * 9);
+  } else if (maxDim < 600) {
+    resScore = 9 + ((maxDim - 400) / 200) * 3;
+  }
+  const sortNum = (a, b) => a - b;
+  rimR.sort(sortNum);
+  rimG.sort(sortNum);
+  rimB.sort(sortNum);
+  const midIdx = Math.floor(rimR.length / 2);
+  const medR = rimR[midIdx] ?? 128;
+  const medG = rimG[midIdx] ?? 128;
+  const medB = rimB[midIdx] ?? 128;
+  let perimCount = 0;
+  let busyCount = 0;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      if (x !== 0 && x !== S - 1 && y !== 0 && y !== S - 1) continue;
+      const p = (y * S + x) * 4;
+      perimCount += 1;
+      if (Math.hypot(data[p] - medR, data[p + 1] - medG, data[p + 2] - medB) > 42) {
+        busyCount += 1;
+      }
+    }
+  }
+  const edgeBusyRatio = perimCount ? busyCount / perimCount : 0;
+  let marginScore = 13;
+  if (edgeBusyRatio > 0.65) {
+    marginScore = Math.max(0, 8 - ((edgeBusyRatio - 0.65) / 0.35) * 8);
+  } else if (edgeBusyRatio > 0.25) {
+    marginScore = 13 - ((edgeBusyRatio - 0.25) / 0.4) * 5;
+  }
+  const framing = Math.max(0, Math.min(25, Math.round(resScore + marginScore)));
+
+  const breakdown = { sharpness, lighting, contrast, framing };
+  const score = Math.max(0, Math.min(100, sharpness + lighting + contrast + framing));
+  const tier = score >= 85 ? "great" : score >= 70 ? "good" : "low";
+  const weakestFactor = Object.keys(breakdown).reduce(
+    (best, key) => (breakdown[key] < breakdown[best] ? key : best),
+    "sharpness"
+  );
+  const tip = tier === "great" ? "" : PHOTO_QUALITY_TIPS[weakestFactor] || "";
+  return { score, tier, weakestFactor, tip, breakdown };
+}
+
+function evaluateDataUrlPhotoQuality(dataUrl) {
+  if (
+    !dataUrl ||
+    typeof dataUrl !== "string" ||
+    !dataUrl.startsWith("data:image/") ||
+    dataUrl.startsWith("data:image/svg")
+  ) {
+    return Promise.resolve(null);
+  }
+  const cacheKey = `${dataUrl.length}:${dataUrl.slice(0, 64)}:${dataUrl.slice(-32)}`;
+  if (photoQualityCache.has(cacheKey)) {
+    return Promise.resolve(photoQualityCache.get(cacheKey));
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const result = evaluateCanvasPhotoQuality(
+          img,
+          img.naturalWidth || img.width || 0,
+          img.naturalHeight || img.height || 0
+        );
+        if (result) photoQualityCache.set(cacheKey, result);
+        resolve(result);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+function buildCombinedPhotoQuality({
+  localQuality,
+  aiScore,
+  aiTip,
+  aiRecommendBack,
+  category,
+  hasBack,
+} = {}) {
+  const localRaw = localQuality?.score;
+  const localScore =
+    typeof localRaw === "number" && Number.isFinite(localRaw)
+      ? Math.max(0, Math.min(100, Math.round(localRaw)))
+      : null;
+  const aiNorm =
+    typeof aiScore === "number" && Number.isFinite(aiScore)
+      ? Math.max(0, Math.min(100, Math.round(aiScore)))
+      : null;
+  let score = null;
+  if (localScore !== null && aiNorm !== null) {
+    score = Math.round(localScore * 0.45 + aiNorm * 0.55);
+  } else if (aiNorm !== null) {
+    score = aiNorm;
+  } else if (localScore !== null) {
+    score = localScore;
+  }
+  const tier = score === null ? null : score >= 85 ? "great" : score >= 70 ? "good" : "low";
+  const trimmedAiTip = typeof aiTip === "string" ? aiTip.trim() : "";
+  const tip = trimmedAiTip || (tier === "great" ? "" : localQuality?.tip || "");
+  const isApparel = isApparelCategory(category);
+  const recommendRetake = score !== null && score < 70;
+  const recommendBack = !hasBack && isApparel && (recommendRetake || Boolean(aiRecommendBack));
+  return {
+    score,
+    local_score: localScore,
+    ai_score: aiNorm,
+    tier,
+    tip,
+    recommend_retake: recommendRetake,
+    recommend_back_photo: recommendBack,
+    breakdown: localQuality?.breakdown || null,
+  };
+}
 
 function computeCanvasFingerprint(sourceEl) {
   const size = 16;
@@ -3371,6 +3705,86 @@ function renderPdpSummary(item) {
       )
       .join("");
   }
+
+  const activeId = item.id;
+  if (item.front_photo_quality && item.front_photo_quality.score !== null) {
+    const syncedQ = syncPhotoQualityFlags(item.front_photo_quality, {
+      category: item.category,
+      hasBack,
+    });
+    renderPdpPhotoQualityBox(item, syncedQ);
+  } else {
+    renderPdpPhotoQualityBox(item, null);
+    const srcUrl = item.original_image_data || item.image_data;
+    if (
+      srcUrl &&
+      typeof srcUrl === "string" &&
+      srcUrl.startsWith("data:image/") &&
+      !srcUrl.startsWith("data:image/svg")
+    ) {
+      evaluateDataUrlPhotoQuality(srcUrl).then((localQ) => {
+        if (!localQ) return;
+        const modal = $("#item-modal");
+        if (!modal || modal.classList.contains("hidden")) return;
+        if (state.editingItemId !== activeId) return;
+        const liveItem = state.wardrobe.find((i) => i.id === activeId) || item;
+        if (liveItem.front_photo_quality && liveItem.front_photo_quality.score !== null) return;
+        const combined = buildCombinedPhotoQuality({
+          localQuality: localQ,
+          aiScore: null,
+          aiTip: "",
+          aiRecommendBack: false,
+          category: liveItem.category,
+          hasBack: Boolean(liveItem.back_image_data),
+        });
+        renderPdpPhotoQualityBox(liveItem, combined);
+      });
+    }
+  }
+}
+
+function renderPdpPhotoQualityBox(item, qualityObj) {
+  const box = $("#pdp-photo-quality-box");
+  if (!box) return;
+  if (!qualityObj || qualityObj.score === null || !qualityObj.tier) {
+    box.className = "pdp-photo-quality-box hidden";
+    box.innerHTML = "";
+    return;
+  }
+  const { score, tier } = qualityObj;
+  const tierLabel = photoQualityTierLabel(tier);
+  const meta = formatPhotoQualityMeta(qualityObj);
+  const hasBack = Boolean(item?.back_image_data);
+  const isApparel = isApparelCategory(item?.category);
+  const canSuggestBack = !hasBack && isApparel;
+  const recommendBack = canSuggestBack && (score < 70 || Boolean(qualityObj.recommend_back_photo));
+  const tip = String(qualityObj.tip || "").trim();
+
+  box.className = `pdp-photo-quality-box is-${tier}`;
+  const parts = [
+    `<div class="pdp-photo-quality-head">
+      <span class="pdp-photo-quality-label">Photo Quality</span>
+      <span class="photo-quality-pill is-${tier}">${score}% · ${tierLabel}</span>
+      ${meta ? `<span class="pdp-photo-quality-meta">${esc(meta)}</span>` : ""}
+    </div>`,
+  ];
+  if (score >= 70 && score < 85 && tip && !recommendBack) {
+    parts.push(`<p class="photo-quality-tip">${esc(tip)}</p>`);
+  }
+  if (score < 70 || recommendBack) {
+    const promptMsg =
+      score < 70
+        ? `Low photo clarity (${score}%) — taking a brighter, clearer front photo${canSuggestBack ? " or adding a Back Photo" : ""} can improve outfit matching.${tip ? ` ${tip}` : ""}`
+        : `Adding a Back Photo can help capture back details for outfit matching.${tip ? ` ${tip}` : ""}`;
+    parts.push(`<p class="photo-quality-tip">${esc(promptMsg)}</p>`);
+    parts.push(
+      `<div class="pdp-photo-quality-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-pdp-trigger="replace-front">↻ Replace Front Photo</button>
+        ${canSuggestBack ? `<button type="button" class="btn btn-secondary btn-sm" data-pdp-trigger="add-back">+ Add Back Photo</button>` : ""}
+      </div>`
+    );
+  }
+  box.innerHTML = parts.join("");
 }
 
 function getDraftEditItemFromForm(baseItem) {
@@ -3515,6 +3929,7 @@ function openItemModal(itemId) {
   const item = state.wardrobe.find((i) => i.id === itemId);
   if (!item) return;
 
+  state.editingItemId = item.id;
   $("#edit-id").value = item.id;
   $("#delete-confirm-box")?.classList.add("hidden");
   $("#delete-item-btn")?.classList.remove("hidden");
@@ -3564,6 +3979,7 @@ function openItemModal(itemId) {
 
 function closeModal(id) {
   if (id === "gemini-key-modal" && state.verifyingGeminiKey) return;
+  if (id === "item-modal") state.editingItemId = null;
   $(`#${id}`).classList.add("hidden");
 }
 
@@ -3702,6 +4118,19 @@ function renderStagedItems() {
     .map((item) => {
       const isSelected = state.selectedStagedIds.includes(item.stagedId);
       const canPair = !item.back && !["shoes", "accessories"].includes(item.userCategory);
+      const q = item.front?.photoQuality;
+      const qualityHtml =
+        q && typeof q.score === "number"
+          ? `<div class="photo-quality-row">
+              <span class="photo-quality-pill is-${q.tier}">Front ${q.score}% · ${photoQualityTierLabel(q.tier)}</span>
+              ${q.score >= 70 && q.score < 85 && q.tip ? `<span class="photo-quality-tip">${esc(q.tip)}</span>` : ""}
+              ${
+                q.score < 70
+                  ? `<div class="photo-quality-alert">Low front photo clarity (${q.score}%). ${canPair ? "Retake a clearer shot or pair a Back Photo to improve matching." : "Consider retaking in brighter, even light."}${q.tip ? ` ${esc(q.tip)}` : ""}</div>`
+                  : ""
+              }
+            </div>`
+          : "";
       return `
       <article class="staged-card ${isSelected ? "is-selected" : ""}" data-staged-id="${esc(item.stagedId)}">
         <div class="staged-photos-row ${item.back ? "has-pair" : ""}">
@@ -3719,6 +4148,7 @@ function renderStagedItems() {
               : ""
           }
         </div>
+        ${qualityHtml}
         <label class="field">
           <span>Type / Category (Optional)</span>
           <select data-staged-cat="${esc(item.stagedId)}">
@@ -3833,6 +4263,14 @@ async function runStagedBatchScan() {
           applyQuotaUpdate(res.quota);
         }
         const analysis = res.analysis || {};
+        const frontPhotoQuality = buildCombinedPhotoQuality({
+          localQuality: staged.front.photoQuality || null,
+          aiScore: analysis.front_photo_quality_pct ?? res.front_photo_quality_pct ?? null,
+          aiTip: analysis.photo_quality_tip ?? res.photo_quality_tip ?? "",
+          aiRecommendBack: Boolean(analysis.recommend_back_photo ?? res.recommend_back_photo),
+          category: analysis.category || staged.userCategory || "tops",
+          hasBack: Boolean(staged.back?.dataUrl),
+        });
         if (analysis.quota_exceeded) {
           ownerWeeklyQuotaHit = true;
           quotaHit = true;
@@ -3864,6 +4302,7 @@ async function runStagedBatchScan() {
             studio_generated_back: false,
             photo_mode_front: "original",
             photo_mode_back: "original",
+            front_photo_quality: frontPhotoQuality,
             fingerprint: staged.front.fingerprint,
             qualityRejected: true,
             qualityReason:
@@ -3988,6 +4427,7 @@ async function runStagedBatchScan() {
             studio_generated_back: studioBackDone,
             photo_mode_front: photoModeFront,
             photo_mode_back: photoModeBack,
+            front_photo_quality: frontPhotoQuality,
             fingerprint: staged.front.fingerprint,
             ...analysis,
             usedQuotaFallback: fellBackFromAi,
@@ -4003,6 +4443,14 @@ async function runStagedBatchScan() {
           tempId: uid(),
           image_data: staged.front.dataUrl,
           back_image_data: staged.back?.dataUrl || "",
+          front_photo_quality: buildCombinedPhotoQuality({
+            localQuality: staged.front.photoQuality || null,
+            aiScore: null,
+            aiTip: "",
+            aiRecommendBack: false,
+            category: staged.userCategory || "tops",
+            hasBack: Boolean(staged.back?.dataUrl),
+          }),
           fingerprint: staged.front.fingerprint,
           qualityRejected: true,
           qualityReason: `${hadUserKey ? "AI scan" : "Local scan"} failed (${err.message}). You can enter the item details manually below.`,
@@ -4143,6 +4591,29 @@ function renderScanQueue() {
     const dup = q.duplicateMatch;
     const showDupWarning = dup && !q.duplicateConfirmed;
     const showQuestion = q.clarificationQuestion && !q.clarificationAnswered && !q.qualityRejected;
+    const pq = q.front_photo_quality
+      ? syncPhotoQualityFlags(q.front_photo_quality, {
+          category: q.category,
+          hasBack: Boolean(q.back_image_data),
+        })
+      : null;
+    const pqCanSuggestBack = !q.back_image_data && isApparelCategory(q.category);
+    const pqMeta = formatPhotoQualityMeta(pq);
+    const pqHtml =
+      pq && pq.score !== null
+        ? `<div class="photo-quality-row">
+            <span class="photo-quality-pill is-${pq.tier}">${pq.score}% · ${photoQualityTierLabel(pq.tier)}</span>
+            ${pqMeta ? `<span class="photo-quality-meta">${esc(pqMeta)}</span>` : ""}
+            ${pq.score >= 70 && pq.score < 85 && pq.tip && !(pq.recommend_back_photo && pqCanSuggestBack) ? `<span class="photo-quality-tip">${esc(pq.tip)}</span>` : ""}
+            ${
+              pq.score < 70
+                ? `<div class="photo-quality-alert">Low front photo clarity (${pq.score}%). ${pqCanSuggestBack ? "Retake a clearer shot or add a Back Photo." : "Consider retaking in brighter, even light."}${pq.tip ? ` ${esc(pq.tip)}` : ""}</div>`
+                : pq.recommend_back_photo && pqCanSuggestBack
+                ? `<div class="photo-quality-alert is-suggest">Adding a Back Photo can help capture back details for outfit matching.${pq.tip ? ` ${esc(pq.tip)}` : ""}</div>`
+                : ""
+            }
+          </div>`
+        : "";
     return `
       <div class="queue-card ${showDupWarning ? "is-duplicate" : ""}" data-q-idx="${idx}">
         <div class="queue-media-col">
@@ -4164,6 +4635,7 @@ function renderScanQueue() {
                 </div>`
               : ""
           }
+          ${pqHtml}
           <div class="queue-photo-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-q-cutout="${idx}:front" title="Create a $0 blank-background cutout in your browser">✂ Cutout Front</button>
             ${
@@ -4530,6 +5002,12 @@ async function saveQueueItem(idx) {
     studio_generated_back: Boolean(edited.studio_generated_back),
     photo_mode_front: edited.photo_mode_front || (edited.studio_generated_front ? "ai-studio" : "original"),
     photo_mode_back: edited.photo_mode_back || (edited.studio_generated_back ? "ai-studio" : "original"),
+    front_photo_quality: edited.front_photo_quality
+      ? syncPhotoQualityFlags(edited.front_photo_quality, {
+          category: edited.category,
+          hasBack: Boolean(edited.back_image_data),
+        })
+      : null,
     ai_source: edited.ai_source || "local-smart-scan",
     ai_confidence: edited.ai_confidence || 0.8,
     manually_edited: true,
@@ -8641,6 +9119,12 @@ function bindEvents() {
       weather_tags: $$("#edit-weather-tags input:checked").map((c) => c.value),
       style_tags: $("#edit-style-tags").value.split(",").map((s) => s.trim()).filter(Boolean),
       notes: $("#edit-notes").value.trim(),
+      front_photo_quality: existing.front_photo_quality
+        ? syncPhotoQualityFlags(existing.front_photo_quality, {
+            category: cat,
+            hasBack: Boolean(existing.back_image_data),
+          })
+        : null,
       manually_edited: true,
       schema_version: CURRENT_SCHEMA_VERSION,
       updated_at: new Date().toISOString(),
@@ -8665,9 +9149,10 @@ function bindEvents() {
     try {
       const isRasterFront = (item.image_data || "").startsWith("data:image/") && !item.image_data.startsWith("data:image/svg");
       const isRasterBack = (item.back_image_data || "").startsWith("data:image/") && !item.back_image_data.startsWith("data:image/svg");
-      const [scanFront, scanBack] = await Promise.all([
+      const [scanFront, scanBack, localQuality] = await Promise.all([
         isRasterFront ? shrinkDataUrlForScan(item.image_data) : Promise.resolve(""),
         isRasterBack ? shrinkDataUrlForScan(item.back_image_data) : Promise.resolve(""),
+        evaluateDataUrlPhotoQuality(item.original_image_data || item.image_data),
       ]);
       const res = await api("/api/analyze", {
         method: "POST",
@@ -8716,7 +9201,23 @@ function bindEvents() {
       }
       $("#edit-style-tags").value = (a.style_tags || []).join(", ");
       $("#edit-notes").value = a.notes || "";
-      renderPdpSummary(getDraftEditItemFromForm(item));
+      const nextQuality = buildCombinedPhotoQuality({
+        localQuality,
+        aiScore: a.front_photo_quality_pct ?? res.front_photo_quality_pct ?? null,
+        aiTip: a.photo_quality_tip ?? res.photo_quality_tip ?? "",
+        aiRecommendBack: Boolean(a.recommend_back_photo ?? res.recommend_back_photo),
+        category: nextCat,
+        hasBack: Boolean(item.back_image_data),
+      });
+      const updatedQualityItem = {
+        ...item,
+        front_photo_quality: nextQuality,
+        updated_at: new Date().toISOString(),
+      };
+      await persistItem(updatedQualityItem);
+      if (state.editingItemId === id) {
+        renderPdpSummary(getDraftEditItemFromForm(updatedQualityItem));
+      }
       if (a.ai_warning) {
         toast(`${a.ai_warning} Used Basic Scan instead. Review and click Save Changes.`, true);
       } else {
@@ -8816,6 +9317,55 @@ function bindEvents() {
     syncEditModalPhotoUI(item);
   });
 
+  $("#pdp-photo-quality-box")?.addEventListener("click", (e) => {
+    const trigger = e.target.closest("[data-pdp-trigger]");
+    if (!trigger) return;
+    if (trigger.dataset.pdpTrigger === "replace-front") {
+      $("#edit-front-photo-input")?.click();
+    } else if (trigger.dataset.pdpTrigger === "add-back") {
+      $("#edit-back-photo-btn")?.click();
+    }
+  });
+
+  $("#edit-replace-front-photo-btn")?.addEventListener("click", () => $("#edit-front-photo-input")?.click());
+  $("#edit-front-photo-input")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
+    if (!item) return;
+    try {
+      const res = await processImageFile(file);
+      const nextQuality = buildCombinedPhotoQuality({
+        localQuality: res.photoQuality,
+        aiScore: null,
+        aiTip: "",
+        aiRecommendBack: false,
+        category: item.category,
+        hasBack: Boolean(item.back_image_data),
+      });
+      const updated = {
+        ...item,
+        image_data: res.dataUrl,
+        original_image_data: res.dataUrl,
+        studio_generated_front: false,
+        cutout_applied_front: false,
+        photo_mode_front: "original",
+        front_photo_quality: nextQuality,
+        updated_at: new Date().toISOString(),
+      };
+      await persistItem(updated);
+      state.editPhotoSide = "front";
+      state.editPhotoPreviewOriginal = false;
+      syncEditModalPhotoUI(updated);
+      renderPdpSummary(updated);
+      renderWardrobe();
+      toast(`Front photo updated — quality score: ${nextQuality.score}%.`);
+    } catch (err) {
+      toast(err.message || "Could not load front photo.", true);
+    }
+  });
+
   $("#edit-back-photo-btn")?.addEventListener("click", () => $("#edit-back-photo-input")?.click());
   $("#edit-back-photo-input")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
@@ -8825,11 +9375,23 @@ function bindEvents() {
     if (!item) return;
     try {
       const processed = await processImageFile(file);
-      const updated = { ...item, back_image_data: processed.dataUrl, updated_at: new Date().toISOString() };
+      const nextQuality = item.front_photo_quality
+        ? syncPhotoQualityFlags(item.front_photo_quality, {
+            category: item.category,
+            hasBack: true,
+          })
+        : null;
+      const updated = {
+        ...item,
+        back_image_data: processed.dataUrl,
+        ...(nextQuality ? { front_photo_quality: nextQuality } : {}),
+        updated_at: new Date().toISOString(),
+      };
       await persistItem(updated);
       state.editPhotoSide = "back";
       state.editPhotoPreviewOriginal = false;
       syncEditModalPhotoUI(updated);
+      renderPdpSummary(updated);
       renderWardrobe();
       toast("Back photo added to piece!");
     } catch (err) {
@@ -8840,11 +9402,25 @@ function bindEvents() {
   $("#edit-remove-back-btn")?.addEventListener("click", async () => {
     const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
     if (!item || !item.back_image_data) return;
-    const updated = { ...item, back_image_data: "", original_back_image_data: "", studio_generated_back: false, updated_at: new Date().toISOString() };
+    const nextQuality = item.front_photo_quality
+      ? syncPhotoQualityFlags(item.front_photo_quality, {
+          category: item.category,
+          hasBack: false,
+        })
+      : null;
+    const updated = {
+      ...item,
+      back_image_data: "",
+      original_back_image_data: "",
+      studio_generated_back: false,
+      ...(nextQuality ? { front_photo_quality: nextQuality } : {}),
+      updated_at: new Date().toISOString(),
+    };
     await persistItem(updated);
     state.editPhotoSide = "front";
     state.editPhotoPreviewOriginal = false;
     syncEditModalPhotoUI(updated);
+    renderPdpSummary(updated);
     renderWardrobe();
     toast("Removed back photo.");
   });
@@ -9134,6 +9710,12 @@ function bindEvents() {
         if (!q.fit) q.fit = "Regular";
         if ((q.fabric || "").trim() === "Leather") q.fabric = "Cotton";
       }
+      if (q.front_photo_quality) {
+        q.front_photo_quality = syncPhotoQualityFlags(q.front_photo_quality, {
+          category: cat,
+          hasBack: Boolean(q.back_image_data),
+        });
+      }
       renderScanQueue();
     } else if (e.target.dataset.qField === "subcategory") {
       const wrap = card.querySelector(`[data-q-new-subcat-wrap="${idx}"]`);
@@ -9393,6 +9975,12 @@ function bindEvents() {
           } else if (!q.fit) {
             q.fit = "Regular";
           }
+          if (q.front_photo_quality) {
+            q.front_photo_quality = syncPhotoQualityFlags(q.front_photo_quality, {
+              category: q.category,
+              hasBack: Boolean(q.back_image_data),
+            });
+          }
         } else {
           q[field] = answer;
         }
@@ -9408,7 +9996,18 @@ function bindEvents() {
       const q = state.scanQueue[idx];
       const existing = q?.duplicateMatch?.item;
       if (q && existing) {
-        const updated = { ...existing, back_image_data: q.image_data, updated_at: new Date().toISOString() };
+        const nextQuality = existing.front_photo_quality
+          ? syncPhotoQualityFlags(existing.front_photo_quality, {
+              category: existing.category,
+              hasBack: true,
+            })
+          : null;
+        const updated = {
+          ...existing,
+          back_image_data: q.image_data,
+          ...(nextQuality ? { front_photo_quality: nextQuality } : {}),
+          updated_at: new Date().toISOString(),
+        };
         await persistItem(updated);
         state.scanQueue.splice(idx, 1);
         renderScanQueue();

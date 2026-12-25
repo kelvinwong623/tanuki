@@ -2982,6 +2982,128 @@ try {{
   globalThis.fetch = origZeroFetch;
 }}
 
+// --- ai_stylist.js photo quality score fields parity ---
+const origQualFetch = globalThis.fetch;
+try {{
+  let capturedScanPrompt = "";
+  let nextScanPayload = {{}};
+  globalThis.fetch = async (_url, init = {{}}) => {{
+    const bodyObj = JSON.parse(String(init.body || "{{}}"));
+    const parts = bodyObj?.contents?.[0]?.parts || [];
+    const textPart = parts.find((p) => typeof p.text === "string");
+    if (textPart) capturedScanPrompt = textPart.text;
+    return new Response(JSON.stringify({{
+      candidates: [{{ content: {{ parts: [{{ text: JSON.stringify(nextScanPayload) }}] }} }}],
+    }}), {{ status: 200 }});
+  }};
+
+  // 1) Valid pass-through + prompt schema check (no local heuristic anchoring)
+  nextScanPayload = {{
+    quality_ok: true,
+    name: "Navy Overshirt",
+    category: "tops",
+    subcategory: "Button-Down Shirt",
+    front_photo_quality_pct: 62,
+    photo_quality_tip: "  Lay flat in brighter daylight.  ",
+    recommend_back_photo: true,
+  }};
+  const qValid = await ai.analyzeGarment({{
+    imageB64: "{TINY_PNG_B64}",
+    geminiApiKey: "test-key",
+    dominantHex: "#1E3A5F",
+    extractedHexes: ["#1E3A5F", "#F5F0E6"],
+  }});
+  assert.ok(capturedScanPrompt.includes('"front_photo_quality_pct":'));
+  assert.ok(capturedScanPrompt.includes('"photo_quality_tip":'));
+  assert.ok(capturedScanPrompt.includes('"recommend_back_photo":'));
+  assert.ok(!capturedScanPrompt.includes("#1E3A5F"));
+  assert.ok(!capturedScanPrompt.includes("#F5F0E6"));
+  assert.ok(!capturedScanPrompt.includes("local_score"));
+  assert.ok(!capturedScanPrompt.includes("heuristic"));
+  assert.equal(qValid.front_photo_quality_pct, 62);
+  assert.equal(qValid.photo_quality_tip, "Lay flat in brighter daylight.");
+  assert.equal(qValid.recommend_back_photo, true);
+
+  // 2) Clamping, 140-char tip cap, and non-numeric/bool/non-finite handling
+  nextScanPayload = {{
+    quality_ok: true,
+    category: "tops",
+    front_photo_quality_pct: 145,
+    photo_quality_tip: "x".repeat(180),
+    recommend_back_photo: true,
+  }};
+  const qHigh = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "test-key" }});
+  assert.equal(qHigh.front_photo_quality_pct, 100);
+  assert.equal(qHigh.photo_quality_tip.length, 140);
+  assert.equal(qHigh.recommend_back_photo, true);
+
+  nextScanPayload = {{
+    quality_ok: true,
+    category: "tops",
+    front_photo_quality_pct: -12,
+    photo_quality_tip: null,
+    recommend_back_photo: false,
+  }};
+  const qLow = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "test-key" }});
+  assert.equal(qLow.front_photo_quality_pct, 0);
+  assert.equal(qLow.photo_quality_tip, "");
+  assert.equal(qLow.recommend_back_photo, false);
+
+  for (const badPct of ["85", true, false, null]) {{
+    nextScanPayload = {{
+      quality_ok: true,
+      category: "tops",
+      front_photo_quality_pct: badPct,
+    }};
+    const qBad = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "test-key" }});
+    assert.equal(qBad.front_photo_quality_pct, null);
+    assert.equal(qBad.photo_quality_tip, "");
+    assert.equal(qBad.recommend_back_photo, false);
+  }}
+
+  // 3) recommend_back_photo forced false for shoes, accessories, and when back photo supplied
+  for (const cat of ["shoes", "accessories"]) {{
+    nextScanPayload = {{
+      quality_ok: true,
+      category: cat,
+      front_photo_quality_pct: 50,
+      photo_quality_tip: "Move closer.",
+      recommend_back_photo: true,
+    }};
+    const qCat = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "test-key" }});
+    assert.equal(qCat.category, cat);
+    assert.equal(qCat.recommend_back_photo, false);
+  }}
+
+  nextScanPayload = {{
+    quality_ok: true,
+    category: "tops",
+    front_photo_quality_pct: 55,
+    photo_quality_tip: "Good angle.",
+    recommend_back_photo: true,
+  }};
+  const qWithBack = await ai.analyzeGarment({{
+    imageB64: "{TINY_PNG_B64}",
+    backImageB64: "{TINY_PNG_B64}",
+    geminiApiKey: "test-key",
+  }});
+  assert.equal(qWithBack.recommend_back_photo, false);
+
+  // 4) Local fallback returns null / "" / false
+  globalThis.fetch = async () => {{ throw new Error("fetch must NOT be called for local scan"); }};
+  const qLocal = await ai.analyzeGarment({{
+    imageB64: "{TINY_PNG_B64}",
+    filename: "navy_tee.png",
+    dominantHex: "#1E3A5F",
+  }});
+  assert.equal(qLocal.ai_source, "local-smart-scan");
+  assert.equal(qLocal.front_photo_quality_pct, null);
+  assert.equal(qLocal.photo_quality_tip, "");
+  assert.equal(qLocal.recommend_back_photo, false);
+}} finally {{
+  globalThis.fetch = origQualFetch;
+}}
+
 console.log("JS_PARITY_OK");
 """
         proc = subprocess.run(
@@ -2993,6 +3115,133 @@ console.log("JS_PARITY_OK");
         )
         self.assertEqual(proc.returncode, 0, msg=f"Node parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("JS_PARITY_OK", proc.stdout)
+
+    def test_photo_quality_score_fields(self) -> None:
+        from app.ai_stylist import _build_garment_scan_prompt, analyze_garment
+
+        # 1) Prompt includes all 3 fields and zero local heuristic / color anchoring strings
+        prompt = _build_garment_scan_prompt(has_back=False, clean_user_cat="", hint="")
+        self.assertIn('"front_photo_quality_pct":', prompt)
+        self.assertIn('"photo_quality_tip":', prompt)
+        self.assertIn('"recommend_back_photo":', prompt)
+        for forbidden in ("#3F3F46", "#1E3A5F", "dominant_hex", "local_score", "heuristic", "estimated_color"):
+            self.assertNotIn(forbidden, prompt)
+
+        # 2) Valid AI scan passes through cleanly (and tip is trimmed)
+        with mock.patch(
+            "app.ai_stylist._call_ai_with_error",
+            return_value=(
+                {
+                    "quality_ok": True,
+                    "name": "Navy Overshirt",
+                    "category": "tops",
+                    "subcategory": "Button-Down Shirt",
+                    "front_photo_quality_pct": 62,
+                    "photo_quality_tip": "  Lay flat in brighter daylight.  ",
+                    "recommend_back_photo": True,
+                },
+                None,
+            ),
+        ):
+            res = analyze_garment(image_b64=TINY_PNG_B64, gemini_api_key="test-key", dominant_hex="#1E3A5F")
+        self.assertEqual(res["ai_source"], "gemini")
+        self.assertEqual(res["front_photo_quality_pct"], 62)
+        self.assertEqual(res["photo_quality_tip"], "Lay flat in brighter daylight.")
+        self.assertTrue(res["recommend_back_photo"])
+
+        # 3) Clamping (145 -> 100, -12 -> 0) and tip 140-char cap
+        with mock.patch(
+            "app.ai_stylist._call_ai_with_error",
+            return_value=(
+                {
+                    "quality_ok": True,
+                    "category": "tops",
+                    "front_photo_quality_pct": 145,
+                    "photo_quality_tip": "x" * 180,
+                    "recommend_back_photo": True,
+                },
+                None,
+            ),
+        ):
+            high = analyze_garment(image_b64=TINY_PNG_B64, gemini_api_key="test-key")
+        self.assertEqual(high["front_photo_quality_pct"], 100)
+        self.assertEqual(len(high["photo_quality_tip"]), 140)
+        self.assertTrue(high["recommend_back_photo"])
+
+        with mock.patch(
+            "app.ai_stylist._call_ai_with_error",
+            return_value=(
+                {
+                    "quality_ok": True,
+                    "category": "tops",
+                    "front_photo_quality_pct": -12,
+                    "photo_quality_tip": None,
+                    "recommend_back_photo": False,
+                },
+                None,
+            ),
+        ):
+            low = analyze_garment(image_b64=TINY_PNG_B64, gemini_api_key="test-key")
+        self.assertEqual(low["front_photo_quality_pct"], 0)
+        self.assertEqual(low["photo_quality_tip"], "")
+        self.assertFalse(low["recommend_back_photo"])
+
+        # 4) Non-numeric, bool, and non-finite values -> None
+        for bad_pct in ("85", True, False, None, float("nan"), float("inf")):
+            with mock.patch(
+                "app.ai_stylist._call_ai_with_error",
+                return_value=({"quality_ok": True, "category": "tops", "front_photo_quality_pct": bad_pct}, None),
+            ):
+                bad = analyze_garment(image_b64=TINY_PNG_B64, gemini_api_key="test-key")
+            self.assertIsNone(bad["front_photo_quality_pct"])
+            self.assertEqual(bad["photo_quality_tip"], "")
+            self.assertFalse(bad["recommend_back_photo"])
+
+        # 5) recommend_back_photo forced False for shoes, accessories, and when back_image_b64 is supplied
+        for cat in ("shoes", "accessories"):
+            with mock.patch(
+                "app.ai_stylist._call_ai_with_error",
+                return_value=(
+                    {
+                        "quality_ok": True,
+                        "category": cat,
+                        "front_photo_quality_pct": 50,
+                        "photo_quality_tip": "Move closer.",
+                        "recommend_back_photo": True,
+                    },
+                    None,
+                ),
+            ):
+                cat_res = analyze_garment(image_b64=TINY_PNG_B64, gemini_api_key="test-key")
+            self.assertEqual(cat_res["category"], cat)
+            self.assertFalse(cat_res["recommend_back_photo"])
+
+        with mock.patch(
+            "app.ai_stylist._call_ai_with_error",
+            return_value=(
+                {
+                    "quality_ok": True,
+                    "category": "tops",
+                    "front_photo_quality_pct": 55,
+                    "photo_quality_tip": "Even lighting.",
+                    "recommend_back_photo": True,
+                },
+                None,
+            ),
+        ):
+            with_back = analyze_garment(
+                image_b64=TINY_PNG_B64,
+                back_image_b64=TINY_PNG_B64,
+                gemini_api_key="test-key",
+            )
+        self.assertFalse(with_back["recommend_back_photo"])
+
+        # 6) Local fallback returns None / "" / False
+        local_res = analyze_garment(image_b64=TINY_PNG_B64, filename="navy_tee.png", dominant_hex="#1E3A5F")
+        self.assertEqual(local_res["ai_source"], "local-smart-scan")
+        self.assertIsNone(local_res["front_photo_quality_pct"])
+        self.assertEqual(local_res["photo_quality_tip"], "")
+        self.assertFalse(local_res["recommend_back_photo"])
 
     def test_calendar_utils_js(self) -> None:
         node_bin = shutil.which("node")

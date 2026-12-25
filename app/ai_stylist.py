@@ -1333,7 +1333,10 @@ def _build_garment_scan_prompt(
         '"notes":"1 short styling tip",'
         '"clarification_question":"optional short question if uncertain else \\"\\"",'
         '"clarification_field":"category|fabric|fit|pattern|\\"\\"",'
-        '"clarification_options":["2-4 options if question else []"]'
+        '"clarification_options":["2-4 options if question else []"],'
+        '"front_photo_quality_pct":0-100 int (clarity, lighting, unbunched flat/hung silhouette & detail visibility),'
+        '"photo_quality_tip":"short 1-line tip if front_photo_quality_pct<85 else \\"\\"",'
+        '"recommend_back_photo":bool (true if front clarity<70 or back view helps capture fit/back details; always false for shoes/accessories)'
         "}\n"
         f"Subcategories:{subcats_line}\n"
         + (f"User category:{clean_user_cat}\n" if clean_user_cat else "")
@@ -1435,6 +1438,21 @@ def analyze_garment(
             normalized["clarification_field"] = str(ai_raw.get("clarification_field") or "").strip()
             opts = ai_raw.get("clarification_options")
             normalized["clarification_options"] = [str(o) for o in opts[:4]] if isinstance(opts, list) else []
+            raw_pct = ai_raw.get("front_photo_quality_pct")
+            if isinstance(raw_pct, (int, float)) and not isinstance(raw_pct, bool) and math.isfinite(raw_pct):
+                front_quality_pct: Optional[int] = max(0, min(100, int(round(raw_pct))))
+            else:
+                front_quality_pct = None
+            raw_tip = ai_raw.get("photo_quality_tip")
+            photo_quality_tip = "" if raw_tip is None else str(raw_tip).strip()[:140]
+            recommend_back = (
+                bool(ai_raw.get("recommend_back_photo"))
+                and not bool(back_image_b64)
+                and normalized.get("category") not in ("shoes", "accessories")
+            )
+            normalized["front_photo_quality_pct"] = front_quality_pct
+            normalized["photo_quality_tip"] = photo_quality_tip
+            normalized["recommend_back_photo"] = recommend_back
             return normalized
         if ai_err:
             ai_warning = ai_err
@@ -1464,6 +1482,9 @@ def analyze_garment(
             local_res["clarification_field"] = "category"
             local_res["clarification_options"] = ["tops", "bottoms", "outerwear", "dresses", "shoes", "accessories"]
     local_res["quality_ok"] = True
+    local_res["front_photo_quality_pct"] = None
+    local_res["photo_quality_tip"] = ""
+    local_res["recommend_back_photo"] = False
     return local_res
 
 

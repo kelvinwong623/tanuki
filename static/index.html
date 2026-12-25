@@ -2056,9 +2056,11 @@
               <button type="button" id="pdp-fb-corner-btn" class="pdp-fb-corner-btn hidden" aria-label="Toggle front or back photo">F/B</button>
             </div>
           </div>
+          <input type="file" id="edit-front-photo-input" accept="image/*" class="hidden" aria-label="Replace front photo" />
           <input type="file" id="edit-back-photo-input" accept="image/*" class="hidden" aria-label="Upload back photo" />
           <div class="pdp-gallery-actions">
             <button type="button" id="edit-cutout-photo-btn" class="btn btn-secondary btn-sm">✂ Free Cutout Front ($0)</button>
+            <button type="button" id="edit-replace-front-photo-btn" class="btn btn-secondary btn-sm">↻ Replace Front Photo</button>
             <button type="button" id="edit-back-photo-btn" class="btn btn-secondary btn-sm">+ Add Back Photo</button>
             <button type="button" id="edit-remove-back-btn" class="btn btn-secondary btn-sm hidden">Remove Back Photo</button>
           </div>
@@ -2093,6 +2095,8 @@
             <button type="button" id="pdp-style-with-btn" class="btn btn-primary btn-full">STYLE WITH THIS</button>
             <button type="button" id="pdp-log-calendar-btn" class="btn btn-secondary btn-full">LOG TO CALENDAR</button>
           </div>
+
+          <div id="pdp-photo-quality-box" class="pdp-photo-quality-box hidden" aria-live="polite"></div>
 
           <table id="pdp-specs-table" class="pdp-specs-table" aria-label="Piece specifications">
             <tbody></tbody>

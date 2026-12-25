@@ -1208,7 +1208,10 @@ function buildGarmentScanPrompt({
     '"notes":"1 short styling tip",' +
     '"clarification_question":"optional short question if uncertain else \\"\\"",' +
     '"clarification_field":"category|fabric|fit|pattern|\\"\\"",' +
-    '"clarification_options":["2-4 options if question else []"]' +
+    '"clarification_options":["2-4 options if question else []"],' +
+    '"front_photo_quality_pct":0-100 int (clarity, lighting, unbunched flat/hung silhouette & detail visibility),' +
+    '"photo_quality_tip":"short 1-line tip if front_photo_quality_pct<85 else \\"\\"",' +
+    '"recommend_back_photo":bool (true if front clarity<70 or back view helps capture fit/back details; always false for shoes/accessories)' +
     "}\n" +
     `Subcategories:${subcatsLine}\n` +
     (cleanUserCat ? `User category:${cleanUserCat}\n` : "") +
@@ -1306,6 +1309,20 @@ export async function analyzeGarment({
       normalized.clarification_options = Array.isArray(aiRaw.clarification_options)
         ? aiRaw.clarification_options.map(String).slice(0, 4)
         : [];
+      const rawPct = aiRaw.front_photo_quality_pct;
+      const frontQualityPct =
+        typeof rawPct === "number" && Number.isFinite(rawPct)
+          ? Math.max(0, Math.min(100, Math.round(rawPct)))
+          : null;
+      const rawTip = aiRaw.photo_quality_tip;
+      const photoQualityTip = rawTip == null ? "" : String(rawTip).trim().slice(0, 140);
+      const recommendBack =
+        Boolean(aiRaw.recommend_back_photo) &&
+        !Boolean(backImageB64) &&
+        !["shoes", "accessories"].includes(normalized.category);
+      normalized.front_photo_quality_pct = frontQualityPct;
+      normalized.photo_quality_tip = photoQualityTip;
+      normalized.recommend_back_photo = recommendBack;
       return normalized;
     }
     if (aiRes.error) {
@@ -1341,6 +1358,9 @@ export async function analyzeGarment({
     }
   }
   localRes.quality_ok = true;
+  localRes.front_photo_quality_pct = null;
+  localRes.photo_quality_tip = "";
+  localRes.recommend_back_photo = false;
   return localRes;
 }
 
