@@ -743,7 +743,7 @@ console.log("STALE_METADATA_UTILS_OK");
         mod_uri = (ROOT / "static" / "wardrobe_utils.js").as_uri()
         script = f"""
 import assert from "node:assert/strict";
-import {{ scorePhotoQualityMetrics, findPreScanExactDuplicate }} from {json.dumps(mod_uri)};
+import {{ scorePhotoQualityMetrics, isExactFingerprintMatch, findPreScanExactDuplicate }} from {json.dumps(mod_uri)};
 
 // 1) Crisp pure-white studio tee on uniform #F3F3F4 background -> great (>=85)
 const whiteStudio = scorePhotoQualityMetrics({{
@@ -880,6 +880,27 @@ const noHit = findPreScanExactDuplicate(
 );
 assert.equal(noHit, null);
 
+// Regression: same-color shirts where 16 of 1024 pixels differ sharply (buttons vs. black cat logo).
+// Old meanDiff-only formula rounded ~99.6% and falsely flagged as duplicate!
+const fpButtonsShirt = new Uint8Array(1024).fill(215);
+const fpBlackCatShirt = new Uint8Array(1024).fill(215);
+for (let i = 300; i < 316; i += 1) {{
+  fpBlackCatShirt[i] = 155;
+}}
+assert.equal(isExactFingerprintMatch(fpButtonsShirt, fpBlackCatShirt), false);
+assert.equal(
+  findPreScanExactDuplicate(
+    {{ originalHash: "cat-logo-hash", dataUrl: "data:image/jpeg;base64,CAT", fingerprint: fpBlackCatShirt }},
+    [{{ id: "w-btn", name: "Button Shirt", original_hash: "btn-hash", image_data: "data:image/jpeg;base64,BTN", fingerprint: fpButtonsShirt }}],
+    []
+  ),
+  null
+);
+const fpButtonsReencoded = new Uint8Array(fpButtonsShirt);
+fpButtonsReencoded[10] = 216;
+fpButtonsReencoded[50] = 214;
+assert.equal(isExactFingerprintMatch(fpButtonsShirt, fpButtonsReencoded), true);
+
 console.log("WHITE_QUALITY_AND_PRE_DUP_OK");
 """
         proc = subprocess.run(
@@ -904,8 +925,9 @@ console.log("WHITE_QUALITY_AND_PRE_DUP_OK");
             self.assertIn(attr, html)
 
         app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
-        for token in ('data-q-rescan-hint="', 'data-q-rescan="', "[data-q-rescan]"):
+        for token in ('data-q-rescan-hint="', 'data-q-rescan="', "[data-q-rescan]", "isExactFingerprintMatch(candFp, exFp)"):
             self.assertIn(token, app_js)
+        self.assertNotIn("if (sim >= 99 &&", app_js)
 
         stripped_html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
         stripped_html = re.sub(r"<script\b[^>]*>.*?</script>", "", stripped_html, flags=re.S | re.I)
@@ -913,6 +935,45 @@ console.log("WHITE_QUALITY_AND_PRE_DUP_OK");
         html_ids = re.findall(r'\bid="([^"]+)"', stripped_html)
         dupes = [k for k, v in Counter(html_ids).items() if v > 1]
         self.assertEqual(dupes, [], msg=f"Duplicate HTML IDs: {dupes}")
+
+    def test_back_photo_rescan_prompt_and_batch_scan_lock_hooks(self) -> None:
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+
+        for attr in (
+            'id="pdp-photo-rescan-banner"',
+            'id="pdp-photo-rescan-text"',
+            'id="pdp-photo-rescan-hint"',
+            'id="pdp-photo-rescan-btn"',
+            'id="pdp-photo-rescan-dismiss-btn"',
+        ):
+            self.assertIn(attr, html)
+
+        for token in (
+            "function showPdpPhotoRescanBanner(",
+            "function hidePdpPhotoRescanBanner(",
+            "async function rescanOpenEditItem(",
+            'showPdpPhotoRescanBanner("back")',
+            'showPdpPhotoRescanBanner("front")',
+            "isScanningBatch:",
+            'title: hadUserKey ? "Running AI scan now…" : "Running Basic Scan now…"',
+        ):
+            self.assertIn(token, app_js)
+
+        fn_start = app_js.index("async function rescanOpenEditItem(")
+        fn_end = app_js.index('$("#rescan-item-btn")?.addEventListener', fn_start)
+        fn_body = app_js[fn_start:fn_end]
+        self.assertIn("back_image_data: scanBack", fn_body)
+        self.assertIn("hidePdpPhotoRescanBanner()", fn_body)
+
+        scan_start = app_js.index("async function runStagedBatchScan(")
+        scan_end = app_js.index("function syncQueueHeaderButtons(", scan_start)
+        scan_body = app_js[scan_start:scan_end]
+        self.assertIn("showBlockingSaveOverlay(", scan_body)
+        self.assertIn("updateBlockingSaveOverlay(", scan_body)
+        self.assertIn("hideBlockingSaveOverlay()", scan_body)
+        self.assertIn("state.isScanningBatch = true;", scan_body)
+        self.assertIn("state.isScanningBatch = false;", scan_body)
 
 
 if __name__ == "__main__":

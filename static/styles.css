@@ -11872,3 +11872,50 @@ button.stats-brand-legend-item:focus-visible {
 [data-theme="dark"][data-light-wells="true"] .filter-color-dot {
   border-color: rgba(255, 255, 255, 0.35);
 }
+
+/* ---------- Item Modal Photo Rescan Banner ---------- */
+
+.pdp-photo-rescan-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #D4D4D8);
+  border-radius: 0;
+  background: var(--surface-alt, #F4F4F5);
+  color: var(--ink, #111111);
+  box-shadow: none;
+}
+
+.pdp-photo-rescan-banner.hidden {
+  display: none;
+}
+
+.pdp-photo-rescan-text {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink, #111111);
+}
+
+.pdp-photo-rescan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+[data-theme="dark"] .pdp-photo-rescan-banner,
+[data-theme="dark"][data-light-wells="true"] .pdp-photo-rescan-banner {
+  background: #27272A;
+  border-color: #52525B;
+  color: #F4F4F5;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .pdp-photo-rescan-text,
+[data-theme="dark"][data-light-wells="true"] .pdp-photo-rescan-text {
+  color: #F4F4F5;
+}

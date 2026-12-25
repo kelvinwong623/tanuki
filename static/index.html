@@ -2275,6 +2275,14 @@
             <button type="button" id="edit-back-photo-btn" class="btn btn-secondary btn-sm">+ Add Back Photo</button>
             <button type="button" id="edit-remove-back-btn" class="btn btn-secondary btn-sm hidden">Remove Back Photo</button>
           </div>
+          <div id="pdp-photo-rescan-banner" class="pdp-photo-rescan-banner hidden" aria-live="polite">
+            <p id="pdp-photo-rescan-text" class="pdp-photo-rescan-text">Back photo added — rescan with Front + Back to refresh details?</p>
+            <input type="text" id="pdp-photo-rescan-hint" class="queue-rescan-hint" placeholder="Optional note for AI (e.g. back graphic, lining, cut)..." aria-label="Optional context for rescan" />
+            <div class="pdp-photo-rescan-actions">
+              <button type="button" id="pdp-photo-rescan-btn" class="btn btn-primary btn-sm">↻ Rescan with AI</button>
+              <button type="button" id="pdp-photo-rescan-dismiss-btn" class="btn btn-secondary btn-sm">Later</button>
+            </div>
+          </div>
         </div>
 
         <div class="edit-fields-col pdp-info-col">

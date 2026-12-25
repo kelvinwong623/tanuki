@@ -37,6 +37,7 @@ import {
   assessItemMetadataFreshness,
   summarizeStaleWardrobe,
   scorePhotoQualityMetrics,
+  isExactFingerprintMatch,
   findPreScanExactDuplicate,
 } from "./wardrobe_utils.js";
 
@@ -261,6 +262,7 @@ const state = {
   stagedItems: [],
   selectedStagedIds: [],
   scanQueue: [],
+  isScanningBatch: false,
   isSavingQueue: false,
   blockingSaveActive: false,
   editColors: [],
@@ -1320,7 +1322,7 @@ function processImageFile(file) {
           sctx.drawImage(canvas, 0, 0, sw, sh);
           scanDataUrl = scanCanvas.toDataURL("image/jpeg", 0.78);
         }
-        const fingerprint = computeCanvasFingerprint(mini);
+        const fingerprint = computeCanvasFingerprint(canvas);
         imageFingerprintCache.set(dataUrl, fingerprint);
         const photoQuality = evaluateCanvasPhotoQuality(
           canvas,
@@ -1721,7 +1723,7 @@ function buildCombinedPhotoQuality({
 }
 
 function computeCanvasFingerprint(sourceEl) {
-  const size = 16;
+  const size = 32;
   const c = document.createElement("canvas");
   c.width = size;
   c.height = size;
@@ -1782,7 +1784,8 @@ async function findDuplicateMatch(candidate, existingPool) {
     if (!existing) continue;
     if (
       (candidate.original_hash && existing.original_hash && candidate.original_hash === existing.original_hash) ||
-      (existing.image_data && candidate.image_data && existing.image_data === candidate.image_data)
+      (existing.image_data && candidate.image_data && existing.image_data === candidate.image_data) ||
+      (existing.original_image_data && candidate.original_image_data && existing.original_image_data === candidate.original_image_data)
     ) {
       return {
         item: existing,
@@ -1794,15 +1797,18 @@ async function findDuplicateMatch(candidate, existingPool) {
 
     if (candFp && existing.image_data) {
       const exFp = await getImageFingerprint(existing.image_data);
-      const sim = fingerprintSimilarityPct(candFp, exFp);
-      // Require near-identical photo (>=99%) so owning multiple similar pieces isn't falsely flagged.
-      if (sim >= 99 && (!bestVisual || sim > bestVisual.similarity)) {
-        bestVisual = {
-          item: existing,
-          type: "visual",
-          similarity: sim,
-          reason: `Photo is ${sim}% identical to an existing wardrobe piece.`,
-        };
+      // Guard against localized differences (buttons, chest logos, collars, prints) on same-color garments:
+      // meanDiff alone rounds ~99% even when distinct details differ sharply.
+      if (isExactFingerprintMatch(candFp, exFp)) {
+        const sim = fingerprintSimilarityPct(candFp, exFp);
+        if (!bestVisual || sim > bestVisual.similarity) {
+          bestVisual = {
+            item: existing,
+            type: "visual",
+            similarity: sim,
+            reason: `Photo is ${sim}% identical to an existing wardrobe piece.`,
+          };
+        }
       }
     }
   }
@@ -3637,6 +3643,14 @@ function syncUserUI() {
   if ($("#rescan-item-btn")) {
     $("#rescan-item-btn").textContent = hasGemini ? "↻ Re-scan with AI" : "↻ Re-scan (Basic Scan)";
   }
+  const pdpPhotoRescanBtn = $("#pdp-photo-rescan-btn");
+  const pdpPhotoRescanBanner = $("#pdp-photo-rescan-banner");
+  if (pdpPhotoRescanBtn && pdpPhotoRescanBanner && !pdpPhotoRescanBanner.classList.contains("hidden") && !pdpPhotoRescanBtn.disabled) {
+    const bannerSide = pdpPhotoRescanBanner.dataset.rescanSide || "back";
+    pdpPhotoRescanBtn.textContent = hasGemini
+      ? (bannerSide === "back" ? "↻ Rescan Front + Back with AI" : "↻ Rescan with AI")
+      : (bannerSide === "back" ? "↻ Rescan Front + Back (Basic Scan)" : "↻ Rescan (Basic Scan)");
+  }
   const bulkRescanBtn = $("#wardrobe-bulk-rescan-btn");
   if (bulkRescanBtn) {
     const selCount = state.selectedWardrobeIds ? state.selectedWardrobeIds.size : 0;
@@ -4580,6 +4594,39 @@ function syncEditCategoryMetadataFields(category) {
   if (fabricLabel) fabricLabel.textContent = getMaterialLabel(category);
 }
 
+function showPdpPhotoRescanBanner(side = "back") {
+  const banner = $("#pdp-photo-rescan-banner");
+  const textEl = $("#pdp-photo-rescan-text");
+  const btn = $("#pdp-photo-rescan-btn");
+  const hintEl = $("#pdp-photo-rescan-hint");
+  if (!banner) return;
+  if (textEl) {
+    textEl.textContent =
+      side === "back"
+        ? "Back photo added — rescan with Front + Back to refresh details?"
+        : "Front photo updated — rescan to refresh details?";
+  }
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = isGeminiAiActive()
+      ? (side === "back" ? "↻ Rescan Front + Back with AI" : "↻ Rescan with AI")
+      : (side === "back" ? "↻ Rescan Front + Back (Basic Scan)" : "↻ Rescan (Basic Scan)");
+  }
+  if (hintEl) hintEl.value = "";
+  banner.dataset.rescanSide = side;
+  banner.classList.remove("hidden");
+}
+
+function hidePdpPhotoRescanBanner() {
+  const banner = $("#pdp-photo-rescan-banner");
+  const hintEl = $("#pdp-photo-rescan-hint");
+  if (banner) {
+    banner.classList.add("hidden");
+    delete banner.dataset.rescanSide;
+  }
+  if (hintEl) hintEl.value = "";
+}
+
 function openItemModal(itemId) {
   const item = state.wardrobe.find((i) => i.id === itemId);
   if (!item) return;
@@ -4590,6 +4637,7 @@ function openItemModal(itemId) {
   $("#delete-item-btn")?.classList.remove("hidden");
   $("#edit-rebuild-photo-box")?.classList.add("hidden");
   if ($("#edit-rebuild-context")) $("#edit-rebuild-context").value = "";
+  hidePdpPhotoRescanBanner();
   ["pdp-acc-studio", "pdp-acc-edit", "pdp-acc-danger"].forEach((accId) => {
     const el = $(`#${accId}`);
     if (el) el.open = false;
@@ -4856,7 +4904,7 @@ function renderStagedItems() {
   if (scanBtn) {
     const noun = scanCount === 1 ? "Piece" : "Pieces";
     scanBtn.textContent = hasGemini ? `Scan ${scanCount} ${noun} with AI` : `Scan ${scanCount} ${noun} (Basic Scan)`;
-    scanBtn.disabled = scanCount === 0;
+    scanBtn.disabled = Boolean(state.isScanningBatch) || scanCount === 0;
   }
 
   if (!state.stagedItems.length) {
@@ -4948,7 +4996,7 @@ function renderStagedItems() {
 }
 
 async function runStagedBatchScan() {
-  if (!state.stagedItems.length) return;
+  if (state.isScanningBatch || !state.stagedItems.length) return;
   const limit = getWardrobeItemLimit();
   if (limit !== null && state.wardrobe.length >= limit) {
     toast(`Wardrobe limit reached (${state.wardrobe.length}/${limit} items).`, true);
@@ -4960,8 +5008,8 @@ async function runStagedBatchScan() {
   const progText = $("#batch-progress-text");
   const progPct = $("#batch-progress-pct");
   const progFill = $("#batch-progress-fill");
-  progBanner.classList.remove("hidden");
-
+  const scanBtn = $("#start-staged-scan-btn");
+  const pickBtn = $("#pick-photos-btn");
   const skippedDupCount = state.stagedItems.filter((s) => s.preScanDuplicate && !s.duplicateKeepAnyway).length;
   const itemsToScan = state.stagedItems.filter((s) => !s.preScanDuplicate || s.duplicateKeepAnyway);
   if (!itemsToScan.length) {
@@ -4982,15 +5030,33 @@ async function runStagedBatchScan() {
   const wantFreeCutout = photoMode === "free-cutout";
   let completed = 0;
   let cutoutStatusText = "";
-  const updateProgress = () => {
-    const pct = Math.round((completed / total) * 100);
+  const buildStatusText = () => {
     const modeTag = wantAiStudio ? " + AI studio photos" : wantFreeCutout ? " + free cutouts" : "";
     const statusSuffix = cutoutStatusText ? ` (${cutoutStatusText})` : "";
-    progText.textContent = `${hadUserKey ? `${textScanLabel} scanning` : "Local scanning"}${modeTag} ${completed} of ${total} ${total === 1 ? "piece" : "pieces"}...${statusSuffix}`;
+    return `${hadUserKey ? `${textScanLabel} scanning` : "Local scanning"}${modeTag} ${completed} of ${total} ${total === 1 ? "piece" : "pieces"}...${statusSuffix}`;
+  };
+  const updateProgress = () => {
+    const pct = Math.round((completed / total) * 100);
+    const msg = buildStatusText();
+    progText.textContent = msg;
     progPct.textContent = `${pct}%`;
     progFill.style.width = `${pct}%`;
+    updateBlockingSaveOverlay({ status: msg, progress: pct });
   };
+
+  state.isScanningBatch = true;
+  if (scanBtn) scanBtn.disabled = true;
+  if (pickBtn) pickBtn.disabled = true;
+  progBanner.classList.remove("hidden");
+  showBlockingSaveOverlay({
+    title: hadUserKey ? "Running AI scan now…" : "Running Basic Scan now…",
+    status: buildStatusText(),
+    note: "Please wait — don't close this tab or click anything until scanning finishes.",
+    progress: 0,
+  });
   updateProgress();
+
+  try {
 
   const results = new Array(total).fill(null);
   const subcatMap = getAllSubcategoriesMap();
@@ -5310,6 +5376,7 @@ async function runStagedBatchScan() {
     toast(`AI fallback: ${batchAiWarning} Used Local Smart Scan for remaining pieces.`, true);
   }
   if (validResults.length) {
+    updateBlockingSaveOverlay({ status: "Checking for duplicates…", progress: 96 });
     let dupCount = 0;
     let rejectedCount = 0;
     const pool = [...state.wardrobe, ...state.scanQueue];
@@ -5332,6 +5399,7 @@ async function runStagedBatchScan() {
     renderStagedItems();
     state.scanQueue.push(...validResults);
     renderScanQueue();
+    updateBlockingSaveOverlay({ status: "Scan complete!", progress: 100 });
     $("#scan-queue-section").scrollIntoView({ behavior: "smooth", block: "start" });
 
     if (rejectedCount > 0 || dupCount > 0) {
@@ -5343,7 +5411,16 @@ async function runStagedBatchScan() {
       toast(`Scanned ${validResults.length} ${validResults.length === 1 ? "piece" : "pieces"} — review & confirm below to add to wardrobe.`);
     }
   }
-  setTimeout(() => progBanner.classList.add("hidden"), 800);
+  } finally {
+    state.isScanningBatch = false;
+    hideBlockingSaveOverlay();
+    if (pickBtn) pickBtn.disabled = false;
+    if (scanBtn) {
+      const remDup = state.stagedItems.filter((s) => s.preScanDuplicate && !s.duplicateKeepAnyway).length;
+      scanBtn.disabled = state.stagedItems.length - remDup <= 0;
+    }
+    setTimeout(() => progBanner.classList.add("hidden"), 800);
+  }
 }
 
 function syncQueueHeaderButtons() {
@@ -10417,14 +10494,21 @@ function bindEvents() {
     toast("Piece details saved.");
   });
 
-  $("#rescan-item-btn").addEventListener("click", async () => {
+  async function rescanOpenEditItem({ extraHint = "", openEditAccordion = false } = {}) {
     const id = $("#edit-id").value;
     const item = state.wardrobe.find((i) => i.id === id);
     if (!item) return;
     const rescanBtn = $("#rescan-item-btn");
+    const bannerBtn = $("#pdp-photo-rescan-btn");
+    const bannerEl = $("#pdp-photo-rescan-banner");
+    if (rescanBtn?.disabled) return;
     if (rescanBtn) {
       rescanBtn.disabled = true;
       rescanBtn.textContent = "↻ Re-scanning...";
+    }
+    if (bannerBtn) {
+      bannerBtn.disabled = true;
+      bannerBtn.textContent = "↻ Re-scanning...";
     }
     try {
       const isRasterFront = (item.image_data || "").startsWith("data:image/") && !item.image_data.startsWith("data:image/svg");
@@ -10434,13 +10518,16 @@ function bindEvents() {
         isRasterBack ? shrinkDataUrlForScan(item.back_image_data) : Promise.resolve(""),
         evaluateDataUrlPhotoQuality(item.original_image_data || item.image_data),
       ]);
+      const combinedHint = [$("#edit-name").value.trim(), String(extraHint || "").trim()]
+        .filter(Boolean)
+        .join(" — ");
       const res = await api("/api/analyze", {
         method: "POST",
         body: JSON.stringify({
           image_data: scanFront,
           back_image_data: scanBack,
           filename: item.name,
-          hint: $("#edit-name").value,
+          hint: combinedHint,
           dominant_hex: state.editColors[0]?.hex || item.primary_hex,
           extracted_hexes: state.editColors.map((c) => c.hex),
           existing_subcategories: getAllSubcategoriesMap(),
@@ -10497,6 +10584,11 @@ function bindEvents() {
         updated_at: new Date().toISOString(),
       };
       await persistItem(updatedQualityItem);
+      hidePdpPhotoRescanBanner();
+      if (openEditAccordion) {
+        const acc = $("#pdp-acc-edit");
+        if (acc) acc.open = true;
+      }
       if (state.editingItemId === id) {
         renderPdpSummary(getDraftEditItemFromForm(updatedQualityItem));
       }
@@ -10512,7 +10604,29 @@ function bindEvents() {
         rescanBtn.disabled = false;
         rescanBtn.textContent = isGeminiAiActive() ? "↻ Re-scan with AI" : "↻ Re-scan (Basic Scan)";
       }
+      if (bannerBtn) {
+        const bannerSide = bannerEl?.dataset?.rescanSide || "back";
+        bannerBtn.disabled = false;
+        bannerBtn.textContent = isGeminiAiActive()
+          ? (bannerSide === "back" ? "↻ Rescan Front + Back with AI" : "↻ Rescan with AI")
+          : (bannerSide === "back" ? "↻ Rescan Front + Back (Basic Scan)" : "↻ Rescan (Basic Scan)");
+      }
     }
+  }
+
+  $("#rescan-item-btn")?.addEventListener("click", async () => {
+    await rescanOpenEditItem({ openEditAccordion: true });
+  });
+
+  $("#pdp-photo-rescan-btn")?.addEventListener("click", async () => {
+    await rescanOpenEditItem({
+      extraHint: $("#pdp-photo-rescan-hint")?.value || "",
+      openEditAccordion: true,
+    });
+  });
+
+  $("#pdp-photo-rescan-dismiss-btn")?.addEventListener("click", () => {
+    hidePdpPhotoRescanBanner();
   });
 
   async function adjustEditWearCount(delta) {
@@ -10673,6 +10787,7 @@ function bindEvents() {
       syncEditModalPhotoUI(updated);
       renderPdpSummary(updated);
       renderWardrobe();
+      showPdpPhotoRescanBanner("front");
       toast(`Front photo updated — quality score: ${nextQuality.score}%.`);
     } catch (err) {
       toast(err.message || "Could not load front photo.", true);
@@ -10697,6 +10812,9 @@ function bindEvents() {
       const updated = {
         ...item,
         back_image_data: processed.dataUrl,
+        original_back_image_data: processed.dataUrl,
+        studio_generated_back: false,
+        photo_mode_back: "original",
         ...(nextQuality ? { front_photo_quality: nextQuality } : {}),
         updated_at: new Date().toISOString(),
       };
@@ -10706,7 +10824,8 @@ function bindEvents() {
       syncEditModalPhotoUI(updated);
       renderPdpSummary(updated);
       renderWardrobe();
-      toast("Back photo added to piece!");
+      showPdpPhotoRescanBanner("back");
+      toast("Back photo added! Click Rescan below if you want AI to refresh details with Front + Back.");
     } catch (err) {
       toast(err.message || "Could not load back photo.", true);
     }
@@ -10739,6 +10858,7 @@ function bindEvents() {
       syncEditModalPhotoUI(updated);
       renderPdpSummary(updated);
       renderWardrobe();
+      hidePdpPhotoRescanBanner();
       toast("Removed back photo.");
     } catch (err) {
       toast(err?.message || "Could not remove back photo.", true);
@@ -11456,7 +11576,7 @@ function bindEvents() {
         state.scanQueue.splice(idx, 1);
         renderScanQueue();
         renderWardrobe();
-        toast(`Attached photo as Back view of "${existing.name}"!`);
+        toast(`Attached photo as Back view of "${existing.name}" — open the piece anytime to rescan with Front + Back.`);
       }
       return;
     }

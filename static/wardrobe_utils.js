@@ -382,17 +382,20 @@ export function scorePhotoQualityMetrics(metrics = {}) {
   return { score, tier, weakestFactor, breakdown, isHighKeyStudioWhite };
 }
 
-function isExactFingerprintMatch(fpA, fpB) {
+export function isExactFingerprintMatch(fpA, fpB) {
   if (!fpA || !fpB || fpA.length < 64 || fpA.length !== fpB.length) return false;
   let sumDiff = 0;
   let maxDiff = 0;
+  let shiftedCount = 0;
   for (let i = 0; i < fpA.length; i++) {
     const d = Math.abs(Number(fpA[i]) - Number(fpB[i]));
     sumDiff += d;
     if (d > maxDiff) maxDiff = d;
+    if (d > 4) shiftedCount += 1;
   }
   const meanDiff = sumDiff / fpA.length;
-  return meanDiff <= 2.5 && maxDiff <= 12;
+  const maxAllowedShifted = Math.max(2, Math.floor(fpA.length * 0.005));
+  return meanDiff <= 1.2 && maxDiff <= 6 && shiftedCount <= maxAllowedShifted;
 }
 
 /**
