@@ -1667,6 +1667,7 @@
                   </div>
                   <div id="gdrive-connected-box" class="action-stack hidden">
                     <button type="button" id="force-gdrive-sync-btn" class="btn btn-primary">↻ Sync Now with Google Drive</button>
+                    <button type="button" id="rename-gdrive-to-tanuki-btn" class="btn btn-secondary hidden">Rename Drive Folder to Tanuki…</button>
                     <button type="button" id="copy-gdrive-to-local-btn" class="btn btn-secondary">Save Backup Copy to Local Browser</button>
                   </div>
                 </section>
@@ -2487,6 +2488,34 @@
         <div class="modal-footer-actions">
           <button type="button" class="btn btn-secondary" data-close-modal="bulk-delete-modal">Cancel</button>
           <button type="button" id="bulk-delete-confirm-btn" class="btn btn-danger">Delete Selected</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: RENAME GOOGLE DRIVE STORAGE TO TANUKI -->
+  <div id="drive-rename-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="drive-rename-title">
+    <div class="modal-backdrop" data-close-modal="drive-rename-modal"></div>
+    <div class="modal-sheet modal-sm">
+      <div class="modal-header">
+        <h3 id="drive-rename-title">Rename Google Drive Folder to Tanuki?</h3>
+        <button type="button" class="icon-close" data-close-modal="drive-rename-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body stack-form">
+        <p class="drive-rename-copy">Your existing wardrobe is stored under the older name on Google Drive. With your approval, Tanuki can rename it in place — zero photos or data are deleted or re-uploaded.</p>
+        <div class="drive-rename-diff" aria-label="Google Drive rename preview">
+          <div class="drive-rename-row">
+            <span class="drive-rename-label">Current</span>
+            <code id="drive-rename-current-path">Atelier Wardrobe/atelier-wardrobe.json</code>
+          </div>
+          <div class="drive-rename-row">
+            <span class="drive-rename-label">New</span>
+            <code id="drive-rename-target-path">Tanuki/tanuki-wardrobe.json</code>
+          </div>
+        </div>
+        <div class="modal-footer-actions">
+          <button type="button" id="drive-rename-keep-btn" class="btn btn-secondary">Keep Current Name</button>
+          <button type="button" id="drive-rename-confirm-btn" class="btn btn-primary">Approve &amp; Rename to Tanuki</button>
         </div>
       </div>
     </div>

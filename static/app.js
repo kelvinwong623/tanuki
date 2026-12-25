@@ -1,6 +1,12 @@
 /* Atelier Wardrobe & AI Stylist Frontend (Zero-Server-Storage Architecture) */
 
-import { CURRENT_SCHEMA_VERSION, GoogleDriveStore, LocalBrowserStore } from "./storage.js";
+import {
+  CURRENT_SCHEMA_VERSION,
+  DRIVE_FOLDER_NAME,
+  DRIVE_DATA_FILENAME,
+  GoogleDriveStore,
+  LocalBrowserStore,
+} from "./storage.js";
 import {
   todayPlainDateStr,
   parsePlainDate,
@@ -2013,6 +2019,7 @@ async function enterGoogleDriveStorage(clientId) {
         ? `Signed in with Google Drive — updated cloud storage to v${CURRENT_SCHEMA_VERSION} (${state.wardrobe.length} items preserved).`
         : `Signed in with Google Drive (${access.email}).`
     );
+    maybePromptDriveRename();
     return;
   }
 
@@ -2100,16 +2107,34 @@ function updateStorageIndicators() {
 
   $("#gdrive-upgrade-box").classList.toggle("hidden", isDrive || isGuest);
   $("#gdrive-connected-box").classList.toggle("hidden", !isDrive);
+  const renameDriveBtn = $("#rename-gdrive-to-tanuki-btn");
+  if (renameDriveBtn) {
+    renameDriveBtn.classList.toggle("hidden", !(isDrive && state.gdrive?.hasLegacyNames));
+  }
   updateStarterSeedButton();
 
+  const drivePath =
+    state.gdrive?.getStorageDisplayPath?.() || `${DRIVE_FOLDER_NAME}/${DRIVE_DATA_FILENAME}`;
   const syncedNote = state.gdrive?.lastSyncedAt
     ? ` Last synced: ${new Date(state.gdrive.lastSyncedAt).toLocaleTimeString()}.`
     : "";
   $("#storage-detail-box").innerHTML = isDrive
-    ? `<strong>Google Drive Sync Active</strong> (${esc(state.settings.email || state.settings.name)}). Your closet lives in <code>Atelier Wardrobe/atelier-wardrobe.json</code> on your Drive.${esc(syncedNote)} <strong>Zero photos or wardrobe data are stored on our website server.</strong>`
+    ? `<strong>Google Drive Sync Active</strong> (${esc(state.settings.email || state.settings.name)}). Your closet lives in <code>${esc(drivePath)}</code> on your Drive.${esc(syncedNote)} <strong>Zero photos or wardrobe data are stored on our website server.</strong>`
     : isGuest
     ? `<strong>⚠️ Guest Mode (Local Browser Only):</strong> Your ${state.wardrobe.length} pieces and ${state.outfits.length} saved looks are stored <strong>only in this browser</strong>. Clearing browser data or switching devices will lose access — click <strong>Switch Storage / Sign Out</strong> below to sign in with an allowlisted account for Google Drive cloud storage.`
     : `<strong>Local Browser Storage (IndexedDB) Active.</strong> All ${state.wardrobe.length} pieces and ${state.outfits.length} saved looks are stored only on this device. <strong>Zero photos or wardrobe data are stored on our website server.</strong>`;
+}
+
+const DRIVE_RENAME_DEFERRED_KEY = "tanuki_drive_rename_deferred";
+
+function maybePromptDriveRename({ force = false } = {}) {
+  if (state.storageMode !== "gdrive" || !state.gdrive?.hasLegacyNames) return;
+  if (!force && localStorage.getItem(DRIVE_RENAME_DEFERRED_KEY) === "1") return;
+  const currentEl = $("#drive-rename-current-path");
+  const targetEl = $("#drive-rename-target-path");
+  if (currentEl) currentEl.textContent = state.gdrive.getStorageDisplayPath();
+  if (targetEl) targetEl.textContent = `${DRIVE_FOLDER_NAME}/${DRIVE_DATA_FILENAME}`;
+  openModal("drive-rename-modal");
 }
 
 function getStarterWardrobeItems() {
@@ -12674,8 +12699,42 @@ function bindEvents() {
       renderCalendarView();
       renderStats();
       toast(`Synced ${state.wardrobe.length} pieces to Google Drive!`);
+      maybePromptDriveRename();
     } catch (err) {
       toast(err.message, true);
+    }
+  });
+
+  $("#rename-gdrive-to-tanuki-btn")?.addEventListener("click", () => {
+    maybePromptDriveRename({ force: true });
+  });
+
+  $("#drive-rename-keep-btn")?.addEventListener("click", () => {
+    localStorage.setItem(DRIVE_RENAME_DEFERRED_KEY, "1");
+    closeModal("drive-rename-modal");
+    toast("Kept your current Google Drive folder name. You can rename it anytime in Settings.");
+  });
+
+  $("#drive-rename-confirm-btn")?.addEventListener("click", async () => {
+    if (state.storageMode !== "gdrive" || !state.gdrive) {
+      closeModal("drive-rename-modal");
+      return;
+    }
+    const confirmBtn = $("#drive-rename-confirm-btn");
+    const keepBtn = $("#drive-rename-keep-btn");
+    if (confirmBtn) confirmBtn.disabled = true;
+    if (keepBtn) keepBtn.disabled = true;
+    try {
+      await state.gdrive.renameLegacyToTanuki();
+      localStorage.removeItem(DRIVE_RENAME_DEFERRED_KEY);
+      updateStorageIndicators();
+      closeModal("drive-rename-modal");
+      toast(`Renamed Google Drive storage to ${DRIVE_FOLDER_NAME}/${DRIVE_DATA_FILENAME}.`);
+    } catch (err) {
+      toast(err.message || "Could not rename Google Drive folder.", true);
+    } finally {
+      if (confirmBtn) confirmBtn.disabled = false;
+      if (keepBtn) keepBtn.disabled = false;
     }
   });
 

@@ -11218,3 +11218,71 @@ button.stats-brand-legend-item:focus-visible {
   box-shadow: none;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- Google Drive Rename Approval Modal ---------- */
+
+.drive-rename-copy {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--ink-muted, #52525B);
+}
+
+.drive-rename-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border, #E5E5E5);
+  border-radius: 0;
+  background: var(--surface-alt, #F7F7F7);
+  box-shadow: none;
+}
+
+.drive-rename-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.drive-rename-label {
+  min-width: 56px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted, #52525B);
+}
+
+.drive-rename-diff code {
+  padding: 2px 6px;
+  border: 1px solid var(--border, #D4D4D8);
+  border-radius: 0;
+  background: var(--surface, #FFFFFF);
+  color: var(--ink, #111111);
+  font-size: 0.8rem;
+  word-break: break-all;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .drive-rename-copy,
+[data-theme="dark"] .drive-rename-label {
+  color: #D4D4D8;
+}
+
+[data-theme="dark"] .drive-rename-diff,
+[data-theme="dark"][data-light-wells="true"] .drive-rename-diff {
+  border-color: #3F3F46;
+  background: #1F1F23;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .drive-rename-diff code,
+[data-theme="dark"][data-light-wells="true"] .drive-rename-diff code {
+  border-color: #52525B;
+  background: #111114;
+  color: #F4F4F5;
+  box-shadow: none;
+}

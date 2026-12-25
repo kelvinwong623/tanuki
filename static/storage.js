@@ -2,8 +2,10 @@
 
 const DB_NAME = "atelier_wardrobe_v2";
 const DB_VERSION = 2;
-const DRIVE_FOLDER_NAME = "Atelier Wardrobe";
-const DRIVE_DATA_FILENAME = "atelier-wardrobe.json";
+export const DRIVE_FOLDER_NAME = "Tanuki";
+export const DRIVE_DATA_FILENAME = "tanuki-wardrobe.json";
+export const LEGACY_DRIVE_FOLDER_NAME = "Atelier Wardrobe";
+export const LEGACY_DRIVE_DATA_FILENAME = "atelier-wardrobe.json";
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 export const CURRENT_SCHEMA_VERSION = 4;
 
@@ -181,8 +183,15 @@ export class GoogleDriveStore {
     this.accessToken = null;
     this.userProfile = null;
     this.folderId = null;
+    this.folderName = DRIVE_FOLDER_NAME;
     this.fileId = null;
+    this.fileName = DRIVE_DATA_FILENAME;
+    this.hasLegacyNames = false;
     this.lastSyncedAt = null;
+  }
+
+  getStorageDisplayPath() {
+    return `${this.folderName}/${this.fileName}`;
   }
 
   async connect(promptMode = "consent") {
@@ -222,7 +231,10 @@ export class GoogleDriveStore {
     this.accessToken = null;
     this.userProfile = null;
     this.folderId = null;
+    this.folderName = DRIVE_FOLDER_NAME;
     this.fileId = null;
+    this.fileName = DRIVE_DATA_FILENAME;
+    this.hasLegacyNames = false;
   }
 
   async _driveFetch(url, options = {}) {
@@ -259,43 +271,108 @@ export class GoogleDriveStore {
     };
   }
 
-  async _ensureFolderAndFile() {
-    // 1. Locate or create "Atelier Wardrobe" folder
+  async _findDriveFolderByName(name) {
+    const escaped = String(name).replace(/'/g, "\\'");
     const folderQuery = encodeURIComponent(
-      `name='${DRIVE_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
+      `name='${escaped}' and mimeType='application/vnd.google-apps.folder' and trashed=false`
     );
     const fRes = await this._driveFetch(
       `https://www.googleapis.com/drive/v3/files?q=${folderQuery}&fields=files(id,name)`
     );
     const fData = await fRes.json();
-    if (fData.files?.length) {
-      this.folderId = fData.files[0].id;
-    } else {
-      const createRes = await this._driveFetch("https://www.googleapis.com/drive/v3/files", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: DRIVE_FOLDER_NAME,
-          mimeType: "application/vnd.google-apps.folder",
-        }),
-      });
-      const created = await createRes.json();
-      this.folderId = created.id;
-    }
+    return fData.files?.[0] || null;
+  }
 
-    // 2. Locate atelier-wardrobe.json inside folder
+  async _findDriveFileByName(name, folderId) {
+    const escaped = String(name).replace(/'/g, "\\'");
     const fileQuery = encodeURIComponent(
-      `name='${DRIVE_DATA_FILENAME}' and '${this.folderId}' in parents and trashed=false`
+      `name='${escaped}' and '${folderId}' in parents and trashed=false`
     );
     const dataRes = await this._driveFetch(
       `https://www.googleapis.com/drive/v3/files?q=${fileQuery}&fields=files(id,name,modifiedTime,size)`
     );
     const dataFiles = await dataRes.json();
-    if (dataFiles.files?.length) {
-      this.fileId = dataFiles.files[0].id;
+    return dataFiles.files?.[0] || null;
+  }
+
+  async _ensureFolderAndFile() {
+    // 1. Prefer "Tanuki"; detect legacy "Atelier Wardrobe" without silently renaming it.
+    const tanukiFolder = await this._findDriveFolderByName(DRIVE_FOLDER_NAME);
+    if (tanukiFolder) {
+      this.folderId = tanukiFolder.id;
+      this.folderName = DRIVE_FOLDER_NAME;
     } else {
-      this.fileId = null;
+      const legacyFolder = await this._findDriveFolderByName(LEGACY_DRIVE_FOLDER_NAME);
+      if (legacyFolder) {
+        this.folderId = legacyFolder.id;
+        this.folderName = LEGACY_DRIVE_FOLDER_NAME;
+      } else {
+        const createRes = await this._driveFetch("https://www.googleapis.com/drive/v3/files", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: DRIVE_FOLDER_NAME,
+            mimeType: "application/vnd.google-apps.folder",
+          }),
+        });
+        const created = await createRes.json();
+        this.folderId = created.id;
+        this.folderName = DRIVE_FOLDER_NAME;
+      }
     }
+
+    // 2. Prefer tanuki-wardrobe.json; detect legacy atelier-wardrobe.json without silently renaming it.
+    const tanukiFile = await this._findDriveFileByName(DRIVE_DATA_FILENAME, this.folderId);
+    if (tanukiFile) {
+      this.fileId = tanukiFile.id;
+      this.fileName = DRIVE_DATA_FILENAME;
+    } else {
+      const legacyFile = await this._findDriveFileByName(LEGACY_DRIVE_DATA_FILENAME, this.folderId);
+      if (legacyFile) {
+        this.fileId = legacyFile.id;
+        this.fileName = LEGACY_DRIVE_DATA_FILENAME;
+      } else {
+        this.fileId = null;
+        this.fileName = DRIVE_DATA_FILENAME;
+      }
+    }
+
+    this.hasLegacyNames =
+      this.folderName !== DRIVE_FOLDER_NAME ||
+      Boolean(this.fileId && this.fileName !== DRIVE_DATA_FILENAME);
+  }
+
+  async renameLegacyToTanuki() {
+    let renamedFolder = false;
+    let renamedFile = false;
+
+    if (this.folderId && this.folderName !== DRIVE_FOLDER_NAME) {
+      await this._driveFetch(`https://www.googleapis.com/drive/v3/files/${this.folderId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: DRIVE_FOLDER_NAME }),
+      });
+      this.folderName = DRIVE_FOLDER_NAME;
+      renamedFolder = true;
+    }
+
+    if (this.fileId && this.fileName !== DRIVE_DATA_FILENAME) {
+      await this._driveFetch(`https://www.googleapis.com/drive/v3/files/${this.fileId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: DRIVE_DATA_FILENAME }),
+      });
+      this.fileName = DRIVE_DATA_FILENAME;
+      renamedFile = true;
+    }
+
+    this.hasLegacyNames = false;
+    return {
+      folderName: this.folderName,
+      fileName: this.fileName,
+      renamedFolder,
+      renamedFile,
+    };
   }
 
   async loadAll() {
@@ -336,7 +413,7 @@ export class GoogleDriveStore {
 
     const boundary = `atelier_sync_${Math.random().toString(36).slice(2)}`;
     const metadata = this.fileId
-      ? { name: DRIVE_DATA_FILENAME, mimeType: "application/json" }
+      ? { name: this.fileName, mimeType: "application/json" }
       : { name: DRIVE_DATA_FILENAME, mimeType: "application/json", parents: [this.folderId] };
 
     const multipartBody =
@@ -359,6 +436,14 @@ export class GoogleDriveStore {
     });
     const saved = await res.json();
     this.fileId = saved.id;
+    if (!metadata.parents) {
+      this.hasLegacyNames =
+        this.folderName !== DRIVE_FOLDER_NAME ||
+        Boolean(this.fileId && this.fileName !== DRIVE_DATA_FILENAME);
+    } else {
+      this.fileName = DRIVE_DATA_FILENAME;
+      this.hasLegacyNames = this.folderName !== DRIVE_FOLDER_NAME;
+    }
     this.lastSyncedAt = new Date().toISOString();
   }
 }

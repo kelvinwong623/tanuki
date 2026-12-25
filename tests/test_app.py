@@ -4446,6 +4446,181 @@ console.log("STALE_METADATA_UTILS_OK");
         dupes = [k for k, v in Counter(html_ids).items() if v > 1]
         self.assertEqual(dupes, [], msg=f"Duplicate HTML IDs in static/index.html: {dupes}")
 
+    def test_gdrive_tanuki_rename_approval_flow(self) -> None:
+        import re
+        from collections import Counter
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        mod_uri = (ROOT / "static" / "storage.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{
+  DRIVE_FOLDER_NAME,
+  DRIVE_DATA_FILENAME,
+  LEGACY_DRIVE_FOLDER_NAME,
+  LEGACY_DRIVE_DATA_FILENAME,
+  GoogleDriveStore,
+}} from {json.dumps(mod_uri)};
+
+assert.equal(DRIVE_FOLDER_NAME, "Tanuki");
+assert.equal(DRIVE_DATA_FILENAME, "tanuki-wardrobe.json");
+assert.equal(LEGACY_DRIVE_FOLDER_NAME, "Atelier Wardrobe");
+assert.equal(LEGACY_DRIVE_DATA_FILENAME, "atelier-wardrobe.json");
+
+function makeMockFetch(filesState) {{
+  const calls = [];
+  const fn = async (url, init = {{}}) => {{
+    const method = (init.method || "GET").toUpperCase();
+    const u = new URL(url);
+    calls.push({{ method, pathname: u.pathname, search: u.search, body: init.body || "" }});
+
+    if (method === "GET" && u.pathname === "/drive/v3/files") {{
+      const q = decodeURIComponent(u.searchParams.get("q") || "");
+      const nameMatch = q.match(/name='([^']+)'/);
+      const targetName = nameMatch ? nameMatch[1] : "";
+      const isFolder = q.includes("application/vnd.google-apps.folder");
+      const matches = filesState.filter((f) =>
+        f.name === targetName && (isFolder ? f.mimeType === "application/vnd.google-apps.folder" : f.mimeType !== "application/vnd.google-apps.folder")
+      );
+      return new Response(JSON.stringify({{ files: matches }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+    }}
+
+    if (method === "POST" && u.pathname === "/drive/v3/files") {{
+      const meta = JSON.parse(init.body);
+      const created = {{ id: "new-folder-1", name: meta.name, mimeType: meta.mimeType }};
+      filesState.push(created);
+      return new Response(JSON.stringify(created), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+    }}
+
+    if (method === "POST" && u.pathname === "/upload/drive/v3/files") {{
+      const m = String(init.body).match(/"name":"([^"]+)"/);
+      const created = {{ id: "new-file-1", name: m ? m[1] : "", mimeType: "application/json" }};
+      filesState.push(created);
+      return new Response(JSON.stringify(created), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+    }}
+
+    if (method === "PATCH" && u.pathname.startsWith("/upload/drive/v3/files/")) {{
+      const id = u.pathname.split("/").pop();
+      const m = String(init.body).match(/"name":"([^"]+)"/);
+      const hit = filesState.find((f) => f.id === id);
+      assert.ok(hit, `Missing file id ${{id}}`);
+      if (m) hit.name = m[1];
+      return new Response(JSON.stringify(hit), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+    }}
+
+    if (method === "PATCH" && u.pathname.startsWith("/drive/v3/files/")) {{
+      const id = u.pathname.split("/").pop();
+      const meta = JSON.parse(init.body);
+      const hit = filesState.find((f) => f.id === id);
+      assert.ok(hit, `Missing id ${{id}}`);
+      hit.name = meta.name;
+      return new Response(JSON.stringify(hit), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+    }}
+
+    throw new Error(`Unexpected fetch: ${{method}} ${{url}}`);
+  }};
+  return {{ fn, calls }};
+}}
+
+const realFetch = globalThis.fetch;
+try {{
+  // Case 1: Brand-new Drive user gets Tanuki/tanuki-wardrobe.json immediately
+  const newState = [];
+  const mock1 = makeMockFetch(newState);
+  globalThis.fetch = mock1.fn;
+  const sNew = new GoogleDriveStore("client-id");
+  sNew.accessToken = "tok";
+  await sNew._ensureFolderAndFile();
+  assert.equal(sNew.hasLegacyNames, false);
+  assert.equal(sNew.getStorageDisplayPath(), "Tanuki/tanuki-wardrobe.json");
+  assert.equal(newState[0].name, "Tanuki");
+  await sNew.saveAll({{ items: [], outfits: [], calendar_logs: [], settings: null }});
+  assert.equal(newState[1].name, "tanuki-wardrobe.json");
+
+  // Case 2: Existing legacy Drive user -> detected, NOT silently renamed
+  const legacyState = [
+    {{ id: "old-folder", name: "Atelier Wardrobe", mimeType: "application/vnd.google-apps.folder" }},
+    {{ id: "old-file", name: "atelier-wardrobe.json", mimeType: "application/json" }},
+  ];
+  const mock2 = makeMockFetch(legacyState);
+  globalThis.fetch = mock2.fn;
+  const sLegacy = new GoogleDriveStore("client-id");
+  sLegacy.accessToken = "tok";
+  await sLegacy._ensureFolderAndFile();
+  assert.equal(mock2.calls.filter((c) => c.method === "PATCH").length, 0);
+  assert.equal(sLegacy.hasLegacyNames, true);
+  assert.equal(sLegacy.getStorageDisplayPath(), "Atelier Wardrobe/atelier-wardrobe.json");
+
+  // Case 3: saveAll() before approval preserves legacy filename
+  await sLegacy.saveAll({{ items: [], outfits: [], calendar_logs: [], settings: null }});
+  assert.equal(legacyState[0].name, "Atelier Wardrobe");
+  assert.equal(legacyState[1].name, "atelier-wardrobe.json");
+  assert.equal(sLegacy.hasLegacyNames, true);
+
+  // Case 4: User approves renameLegacyToTanuki() -> renames both in place
+  mock2.calls.length = 0;
+  const renamed = await sLegacy.renameLegacyToTanuki();
+  assert.deepEqual(renamed, {{
+    folderName: "Tanuki",
+    fileName: "tanuki-wardrobe.json",
+    renamedFolder: true,
+    renamedFile: true,
+  }});
+  assert.equal(mock2.calls.filter((c) => c.method === "PATCH" && c.pathname.startsWith("/drive/v3/files/")).length, 2);
+  assert.equal(legacyState[0].name, "Tanuki");
+  assert.equal(legacyState[1].name, "tanuki-wardrobe.json");
+  assert.equal(sLegacy.hasLegacyNames, false);
+  assert.equal(sLegacy.getStorageDisplayPath(), "Tanuki/tanuki-wardrobe.json");
+
+  // Case 5: Already-renamed user -> clean detection, no legacy prompt
+  const mock3 = makeMockFetch(legacyState);
+  globalThis.fetch = mock3.fn;
+  const sFresh = new GoogleDriveStore("client-id");
+  sFresh.accessToken = "tok";
+  await sFresh._ensureFolderAndFile();
+  assert.equal(sFresh.hasLegacyNames, false);
+  assert.equal(sFresh.getStorageDisplayPath(), "Tanuki/tanuki-wardrobe.json");
+}} finally {{
+  globalThis.fetch = realFetch;
+}}
+
+console.log("GDRIVE_TANUKI_RENAME_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=f"gdrive rename approval test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}",
+        )
+        self.assertIn("GDRIVE_TANUKI_RENAME_OK", proc.stdout)
+
+        # Static HTML checks for approval modal & Settings trigger
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        for required_attr in (
+            'id="drive-rename-modal"',
+            'id="drive-rename-current-path"',
+            'id="drive-rename-target-path"',
+            'id="drive-rename-confirm-btn"',
+            'id="drive-rename-keep-btn"',
+            'id="rename-gdrive-to-tanuki-btn"',
+        ):
+            self.assertIn(required_attr, html)
+
+        stripped_html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+        stripped_html = re.sub(r"<script\b[^>]*>.*?</script>", "", stripped_html, flags=re.S | re.I)
+        stripped_html = re.sub(r"<style\b[^>]*>.*?</style>", "", stripped_html, flags=re.S | re.I)
+        html_ids = re.findall(r'\bid="([^"]+)"', stripped_html)
+        dupes = [k for k, v in Counter(html_ids).items() if v > 1]
+        self.assertEqual(dupes, [], msg=f"Duplicate HTML IDs in static/index.html: {dupes}")
+
 
 if __name__ == "__main__":
     unittest.main()
