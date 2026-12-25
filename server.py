@@ -52,6 +52,7 @@ from app.ai_stylist import (
     generate_trend_tryon,
     generate_weekly_explore_looks,
     match_outfit_photo,
+    ping_gemini_api_key_zero_cost,
     plan_trip_packing,
     recommend_outfits,
     shop_fit_check,
@@ -695,6 +696,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
 
             if path == "/api/ai/check-features":
                 provider = str(body.get("provider") or "gemini").strip().lower()
+                is_zero_cost = bool(body.get("zero_cost"))
                 personal_key = str(
                     body.get("api_key")
                     or (body.get(f"{provider}_api_key") if provider in ("gemini", "openai", "claude") else "")
@@ -709,6 +711,76 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                             personal_key = cand_key
                             effective_provider = cand
                             break
+
+                if is_zero_cost and effective_provider in ("gemini", "auto"):
+                    zero_cost_note = (
+                        "Verified via GET /v1beta/models (0 tokens, $0.00). Model listing confirms "
+                        "key authentication and model visibility; billing status itself is only "
+                        "checked by Google on a real image call."
+                    )
+                    if personal_key:
+                        ping_res = ping_gemini_api_key_zero_cost(personal_key)
+                        result = _redact_secrets(
+                            {**ping_res, "provider": "gemini", "using_owner_key": False},
+                            [personal_key, *server_secret_list],
+                        )
+                        self._send_json(200 if result.get("valid") else 400, result)
+                        return
+
+                    wants_owner_key = bool(body.get("use_owner_key")) or bool(
+                        access.get("features", {}).get("owner_ai_key")
+                    )
+                    if wants_owner_key:
+                        eff_keys = _resolve_effective_ai_keys({}, access, self.headers, purpose="check")
+                        if eff_keys.get("using_owner_key"):
+                            free_key = eff_keys.get("gemini_free_api_key", "")
+                            paid_key = eff_keys.get("gemini_paid_api_key", "")
+                            free_res = ping_gemini_api_key_zero_cost(free_key)
+                            paid_res = ping_gemini_api_key_zero_cost(paid_key)
+                            valid = bool(free_res["valid"] or paid_res["valid"])
+                            result = {
+                                "valid": valid,
+                                "provider": "gemini",
+                                "zero_cost": True,
+                                "using_owner_key": True,
+                                "split_keys": True,
+                                "free_vision_key": dict(free_res),
+                                "paid_image_key": dict(paid_res),
+                                "note": zero_cost_note,
+                            }
+                            if not valid:
+                                result["error"] = (
+                                    free_res.get("error")
+                                    or paid_res.get("error")
+                                    or "No Gemini API key available."
+                                )
+                            result = _redact_secrets(result, server_secret_list)
+                            self._send_json(200 if valid else 400, result)
+                            return
+
+                    unconfigured = {
+                        "configured": False,
+                        "valid": False,
+                        "zero_cost": True,
+                        "model_count": 0,
+                        "flash_model": None,
+                        "image_model": None,
+                        "error": "Key not configured.",
+                    }
+                    self._send_json(
+                        400,
+                        {
+                            "valid": False,
+                            "provider": "gemini",
+                            "zero_cost": True,
+                            "using_owner_key": False,
+                            "split_keys": False,
+                            "free_vision_key": dict(unconfigured),
+                            "paid_image_key": dict(unconfigured),
+                            "error": "No Gemini API key available. Enter a personal API key or sign in with a Paid/Admin account.",
+                        },
+                    )
+                    return
 
                 if personal_key:
                     if effective_provider == "auto":

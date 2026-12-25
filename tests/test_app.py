@@ -1855,6 +1855,146 @@ class AtelierStatelessTest(unittest.TestCase):
             self.assertTrue(blk_res["blocked_by_store"], msg=f"Expected blocked_by_store for {label}")
             self.assertEqual(len(attempts), 1, msg=f"Must not retry/bypass on {label}")
 
+    def test_zero_cost_gemini_key_ping_and_parity(self) -> None:
+        free_secret = "SECRET-FREE-PING-KEY-111"
+        paid_secret = "SECRET-PAID-PING-KEY-999"
+        paid_headers = {"X-Atelier-User-Email": "paid@example.test"}
+        real_urlopen = urllib.request.urlopen
+
+        class FakeResp:
+            def __init__(self, status: int, body: dict):
+                self.status = status
+                self._raw = json.dumps(body).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        models_body = {
+            "models": [
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.1-flash-lite-image", "supportedGenerationMethods": ["generateContent"]},
+            ]
+        }
+        seen_calls = []
+
+        def fake_ping_ok(req, *args, **kwargs):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith(self.base_url):
+                return real_urlopen(req, *args, **kwargs)
+            method = req.get_method()
+            seen_calls.append((method, url, req.get_header("X-goog-api-key")))
+            self.assertEqual(method, "GET")
+            self.assertEqual(url, "https://generativelanguage.googleapis.com/v1beta/models")
+            self.assertNotIn("generateContent", url)
+            return FakeResp(200, models_body)
+
+        with mock.patch.dict(
+            os.environ,
+            {"GEMINI_FREE_API_KEY": free_secret, "GEMINI_PAID_API_KEY": paid_secret},
+            clear=False,
+        ):
+            with mock.patch("urllib.request.urlopen", side_effect=fake_ping_ok):
+                st_ok, res_ok = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/ai/check-features",
+                    {"provider": "gemini", "use_owner_key": True, "zero_cost": True},
+                    extra_headers=paid_headers,
+                )
+        self.assertEqual(st_ok, 200)
+        self.assertEqual(len(seen_calls), 2)
+        self.assertTrue(all(m == "GET" for m, _, _ in seen_calls))
+        self.assertEqual({k for _, _, k in seen_calls}, {free_secret, paid_secret})
+        self.assertTrue(res_ok["valid"])
+        self.assertTrue(res_ok["zero_cost"])
+        self.assertTrue(res_ok["split_keys"])
+        self.assertTrue(res_ok["using_owner_key"])
+        self.assertTrue(res_ok["free_vision_key"]["valid"])
+        self.assertTrue(res_ok["paid_image_key"]["valid"])
+        self.assertEqual(res_ok["free_vision_key"]["model_count"], 2)
+        self.assertEqual(res_ok["free_vision_key"]["flash_model"], "gemini-3.5-flash-lite")
+        self.assertEqual(res_ok["paid_image_key"]["image_model"], "gemini-3.1-flash-lite-image")
+        res_ok_raw = json.dumps(res_ok)
+        self.assertNotIn(free_secret, res_ok_raw)
+        self.assertNotIn(paid_secret, res_ok_raw)
+
+        # Error echoing raw keys must redact them cleanly
+        err_calls = []
+
+        def fake_ping_err(req, *args, **kwargs):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith(self.base_url):
+                return real_urlopen(req, *args, **kwargs)
+            key_used = req.get_header("X-goog-api-key") or ""
+            err_calls.append((req.get_method(), url))
+            self.assertEqual(req.get_method(), "GET")
+            raise urllib.error.HTTPError(
+                url,
+                400,
+                "Bad Request",
+                {},
+                BytesIO(json.dumps({"error": {"message": f"Upstream rejected value {key_used}"}}).encode("utf-8")),
+            )
+
+        with mock.patch.dict(
+            os.environ,
+            {"GEMINI_FREE_API_KEY": free_secret, "GEMINI_PAID_API_KEY": paid_secret},
+            clear=False,
+        ):
+            with mock.patch("urllib.request.urlopen", side_effect=fake_ping_err):
+                st_err, res_err = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/ai/check-features",
+                    {"provider": "gemini", "use_owner_key": True, "zero_cost": True},
+                    extra_headers=paid_headers,
+                )
+        self.assertEqual(st_err, 400)
+        self.assertEqual(len(err_calls), 2)
+        self.assertFalse(res_err["valid"])
+        self.assertTrue(res_err["zero_cost"])
+        self.assertFalse(res_err["free_vision_key"]["valid"])
+        self.assertFalse(res_err["paid_image_key"]["valid"])
+        res_err_raw = json.dumps(res_err)
+        self.assertNotIn(free_secret, res_err_raw)
+        self.assertNotIn(paid_secret, res_err_raw)
+        self.assertIn("[REDACTED]", res_err["free_vision_key"]["error"])
+        self.assertIn("[REDACTED]", res_err["paid_image_key"]["error"])
+
+        # Unconfigured Gemini keys -> HTTP 400 with zero external requests
+        no_key_calls = []
+
+        def guard_no_key(req, *args, **kwargs):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.startswith(self.base_url):
+                return real_urlopen(req, *args, **kwargs)
+            no_key_calls.append(url)
+            raise AssertionError(f"Unexpected external call: {url}")
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for k in ("GEMINI_FREE_API_KEY", "GEMINI_PAID_API_KEY", "GEMINI_API_KEY"):
+                os.environ.pop(k, None)
+            with mock.patch("urllib.request.urlopen", side_effect=guard_no_key):
+                st_none, res_none = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/ai/check-features",
+                    {"provider": "gemini", "use_owner_key": True, "zero_cost": True},
+                    extra_headers=paid_headers,
+                )
+        self.assertEqual(st_none, 400)
+        self.assertEqual(no_key_calls, [])
+        self.assertFalse(res_none["valid"])
+        self.assertTrue(res_none["zero_cost"])
+        self.assertFalse(res_none["free_vision_key"]["configured"])
+        self.assertFalse(res_none["paid_image_key"]["configured"])
+
     def test_cloudflare_js_parity(self) -> None:
         from app.ai_stylist import GEMINI_IMAGE_MODELS, GEMINI_TEXT_VISION_MODELS
 
@@ -2753,6 +2893,93 @@ try {{
   assert.equal(bCap.blocked_by_store, true);
 }} finally {{
   globalThis.fetch = origShopFetch;
+}}
+
+// --- Zero-cost Gemini key ping via POST /api/ai/check-features (zero_cost: true) ---
+const zFree = "CF-SECRET-FREE-PING-111";
+const zPaid = "CF-SECRET-PAID-PING-999";
+const origZeroFetch = globalThis.fetch;
+try {{
+  const zeroCalls = [];
+  globalThis.fetch = async (url, init = {{}}) => {{
+    const method = String(init.method || "GET").toUpperCase();
+    const u = String(url);
+    zeroCalls.push({{ method, url: u, key: init.headers?.["x-goog-api-key"] || "" }});
+    assert.equal(method, "GET");
+    assert.equal(u, "https://generativelanguage.googleapis.com/v1beta/models");
+    return new Response(JSON.stringify({{
+      models: [
+        {{ name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] }},
+        {{ name: "models/gemini-3.1-flash-lite-image", supportedGenerationMethods: ["generateContent"] }},
+      ],
+    }}), {{ status: 200 }});
+  }};
+
+  const zResp = await onRequest({{
+    request: new Request("https://example.test/api/ai/check-features", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ provider: "gemini", use_owner_key: true, zero_cost: true }}),
+    }}),
+    env: {{ ...TEST_ENV, GEMINI_FREE_API_KEY: zFree, GEMINI_PAID_API_KEY: zPaid }},
+  }});
+  assert.equal(zResp.status, 200);
+  const zText = await zResp.text();
+  assert.ok(!zText.includes(zFree));
+  assert.ok(!zText.includes(zPaid));
+  const zJson = JSON.parse(zText);
+  assert.equal(zeroCalls.length, 2);
+  assert.equal(zJson.valid, true);
+  assert.equal(zJson.zero_cost, true);
+  assert.equal(zJson.split_keys, true);
+  assert.equal(zJson.using_owner_key, true);
+  assert.equal(zJson.free_vision_key.valid, true);
+  assert.equal(zJson.paid_image_key.valid, true);
+  assert.equal(zJson.free_vision_key.flash_model, "gemini-3.5-flash-lite");
+  assert.equal(zJson.paid_image_key.image_model, "gemini-3.1-flash-lite-image");
+
+  // Error echoing raw keys must redact them cleanly
+  globalThis.fetch = async (url, init = {{}}) => {{
+    assert.equal(String(init.method || "GET").toUpperCase(), "GET");
+    const k = init.headers?.["x-goog-api-key"] || "";
+    return new Response(JSON.stringify({{ error: {{ message: `Upstream rejected value ${{k}}` }} }}), {{ status: 400 }});
+  }};
+  const zErrResp = await onRequest({{
+    request: new Request("https://example.test/api/ai/check-features", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ provider: "gemini", use_owner_key: true, zero_cost: true }}),
+    }}),
+    env: {{ ...TEST_ENV, GEMINI_FREE_API_KEY: zFree, GEMINI_PAID_API_KEY: zPaid }},
+  }});
+  assert.equal(zErrResp.status, 400);
+  const zErrText = await zErrResp.text();
+  assert.ok(!zErrText.includes(zFree));
+  assert.ok(!zErrText.includes(zPaid));
+  const zErrJson = JSON.parse(zErrText);
+  assert.equal(zErrJson.valid, false);
+  assert.equal(zErrJson.zero_cost, true);
+  assert.match(zErrJson.free_vision_key.error, /\[REDACTED\]/);
+  assert.match(zErrJson.paid_image_key.error, /\[REDACTED\]/);
+
+  // Unconfigured Gemini keys -> 400 with zero fetch
+  globalThis.fetch = async () => {{ throw new Error("fetch must NOT be called when unconfigured"); }};
+  const zNoneResp = await onRequest({{
+    request: new Request("https://example.test/api/ai/check-features", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ provider: "gemini", use_owner_key: true, zero_cost: true }}),
+    }}),
+    env: TEST_ENV,
+  }});
+  assert.equal(zNoneResp.status, 400);
+  const zNoneJson = await zNoneResp.json();
+  assert.equal(zNoneJson.valid, false);
+  assert.equal(zNoneJson.zero_cost, true);
+  assert.equal(zNoneJson.free_vision_key.configured, false);
+  assert.equal(zNoneJson.paid_image_key.configured, false);
+}} finally {{
+  globalThis.fetch = origZeroFetch;
 }}
 
 console.log("JS_PARITY_OK");

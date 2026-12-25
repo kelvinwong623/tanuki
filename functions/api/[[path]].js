@@ -12,6 +12,7 @@ import {
   generateWeeklyExploreLooks,
   inferColorHexFromProductText,
   matchOutfitPhoto,
+  pingGeminiApiKeyZeroCost,
   planTripPacking,
   recommendOutfits,
   shopFitCheck,
@@ -558,6 +559,7 @@ export async function onRequest(context) {
 
       if (path === "/api/ai/check-features") {
         const provider = String(body.provider || "gemini").trim().toLowerCase();
+        const isZeroCost = Boolean(body.zero_cost);
         const isKnownProvider = provider === "gemini" || provider === "openai" || provider === "claude";
         let personalKey = String(
           body.api_key ||
@@ -575,6 +577,70 @@ export async function onRequest(context) {
               break;
             }
           }
+        }
+
+        if (isZeroCost && (effectiveProvider === "gemini" || effectiveProvider === "auto")) {
+          const zeroCostNote =
+            "Verified via GET /v1beta/models (0 tokens, $0.00). Model listing confirms " +
+            "key authentication and model visibility; billing status itself is only " +
+            "checked by Google on a real image call.";
+          if (personalKey) {
+            const pingRes = await pingGeminiApiKeyZeroCost(personalKey);
+            const result = redactSecrets(
+              { ...pingRes, provider: "gemini", using_owner_key: false },
+              [personalKey, ...serverKeyList]
+            );
+            return jsonResponse(result.valid ? 200 : 400, result);
+          }
+
+          const wantsOwnerKey = Boolean(body.use_owner_key) || Boolean(access?.features?.owner_ai_key);
+          if (wantsOwnerKey) {
+            const effKeys = await resolveEffectiveAiKeys({}, access, request, env, "check");
+            if (effKeys.using_owner_key) {
+              const freeKey = effKeys.gemini_free_api_key || "";
+              const paidKey = effKeys.gemini_paid_api_key || "";
+              const [freeRes, paidRes] = await Promise.all([
+                pingGeminiApiKeyZeroCost(freeKey),
+                pingGeminiApiKeyZeroCost(paidKey),
+              ]);
+              const valid = Boolean(freeRes.valid || paidRes.valid);
+              let result = {
+                valid,
+                provider: "gemini",
+                zero_cost: true,
+                using_owner_key: true,
+                split_keys: true,
+                free_vision_key: { ...freeRes },
+                paid_image_key: { ...paidRes },
+                note: zeroCostNote,
+              };
+              if (!valid) {
+                result.error = freeRes.error || paidRes.error || "No Gemini API key available.";
+              }
+              result = redactSecrets(result, serverKeyList);
+              return jsonResponse(valid ? 200 : 400, result);
+            }
+          }
+
+          const unconfigured = {
+            configured: false,
+            valid: false,
+            zero_cost: true,
+            model_count: 0,
+            flash_model: null,
+            image_model: null,
+            error: "Key not configured.",
+          };
+          return jsonResponse(400, {
+            valid: false,
+            provider: "gemini",
+            zero_cost: true,
+            using_owner_key: false,
+            split_keys: false,
+            free_vision_key: { ...unconfigured },
+            paid_image_key: { ...unconfigured },
+            error: "No Gemini API key available. Enter a personal API key or sign in with a Paid/Admin account.",
+          });
         }
 
         if (personalKey) {

@@ -2120,21 +2120,51 @@ async function listGeminiModels(apiKey) {
   return Array.isArray(data?.models) ? data.models : [];
 }
 
+function selectGeminiFlashModel(list = [], excludeKnown = false) {
+  const usable = list
+    .filter((m) => m && typeof m === "object" && Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+    .map((m) => String(m.name || "").replace(/^models\//, ""))
+    .filter((name) => name && !/embedding|imagen|veo|tts|audio|robotics|nano-banana|image/i.test(name));
+  const pool = excludeKnown
+    ? (() => {
+        const notTried = usable.filter((n) => !GEMINI_TEXT_VISION_MODELS.includes(n));
+        return notTried.length ? notTried : usable;
+      })()
+    : usable;
+  return (
+    pool.find((n) => /flash/i.test(n) && !/image|lite|8b/i.test(n)) ||
+    pool.find((n) => /flash/i.test(n)) ||
+    pool[0] ||
+    null
+  );
+}
+
+function selectGeminiImageModel(list = [], excludeKnown = false) {
+  const usable = list
+    .filter((m) => m && typeof m === "object" && Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+    .map((m) => String(m.name || "").replace(/^models\//, ""))
+    .filter((name) => {
+      const low = name.toLowerCase();
+      return name && (low.includes("image") || low.includes("nano-banana")) && !low.includes("imagen");
+    });
+  const pool = excludeKnown
+    ? (() => {
+        const notTried = usable.filter((n) => !GEMINI_IMAGE_MODELS.includes(n));
+        return notTried.length ? notTried : usable;
+      })()
+    : usable;
+  return (
+    pool.find((n) => n.toLowerCase().includes("nano-banana")) ||
+    pool.find((n) => n.toLowerCase().includes("flash-lite-image") || n.toLowerCase().includes("flash-image")) ||
+    pool[0] ||
+    null
+  );
+}
+
 /** Verify that a user-supplied Gemini API key works with Gemini before saving it. */
 export async function discoverGeminiFlashModel(apiKey) {
   try {
-    const list = await listGeminiModels(apiKey);
-    const usable = list
-      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
-      .map((m) => String(m.name || "").replace(/^models\//, ""))
-      .filter((name) => name && !/embedding|imagen|veo|tts|audio|robotics|nano-banana|image/i.test(name));
-    const notTried = usable.filter((n) => !GEMINI_TEXT_VISION_MODELS.includes(n));
-    const pool = notTried.length ? notTried : usable;
-    const preferred =
-      pool.find((n) => /flash/i.test(n) && !/image|lite|8b/i.test(n)) ||
-      pool.find((n) => /flash/i.test(n)) ||
-      pool[0];
-    return preferred || null;
+    return selectGeminiFlashModel(await listGeminiModels(apiKey), true);
   } catch {
     return null;
   }
@@ -2142,23 +2172,69 @@ export async function discoverGeminiFlashModel(apiKey) {
 
 export async function discoverGeminiImageModel(apiKey) {
   try {
-    const list = await listGeminiModels(apiKey);
-    const usable = list
-      .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
-      .map((m) => String(m.name || "").replace(/^models\//, ""))
-      .filter((name) => {
-        const low = name.toLowerCase();
-        return name && (low.includes("image") || low.includes("nano-banana")) && !low.includes("imagen");
-      });
-    const notTried = usable.filter((n) => !GEMINI_IMAGE_MODELS.includes(n));
-    const pool = notTried.length ? notTried : usable;
-    const preferred =
-      pool.find((n) => n.toLowerCase().includes("nano-banana")) ||
-      pool.find((n) => n.toLowerCase().includes("flash-lite-image") || n.toLowerCase().includes("flash-image")) ||
-      pool[0];
-    return preferred || null;
+    return selectGeminiImageModel(await listGeminiModels(apiKey), true);
   } catch {
     return null;
+  }
+}
+
+/** Verify a Gemini API key strictly via GET /v1beta/models (0 tokens, $0.00). */
+export async function pingGeminiApiKeyZeroCost(apiKey = "") {
+  const key = String(apiKey || "").trim();
+  if (!key) {
+    return {
+      configured: false,
+      valid: false,
+      zero_cost: true,
+      model_count: 0,
+      flash_model: null,
+      image_model: null,
+      error: "Key not configured.",
+    };
+  }
+
+  const redactKey = (msg) =>
+    key.length >= 6 && msg.includes(key) ? msg.split(key).join("[REDACTED]") : msg;
+
+  try {
+    const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
+      method: "GET",
+      headers: { "x-goog-api-key": key },
+      signal: timeoutSignal(8000),
+    });
+    if (resp.status !== 200) {
+      const err = redactKey(await readGeminiHttpError(resp));
+      return {
+        configured: true,
+        valid: false,
+        zero_cost: true,
+        model_count: 0,
+        flash_model: null,
+        image_model: null,
+        error: err,
+      };
+    }
+    const data = await resp.json();
+    const models = Array.isArray(data?.models) ? data.models : [];
+    return {
+      configured: true,
+      valid: true,
+      zero_cost: true,
+      model_count: models.length,
+      flash_model: selectGeminiFlashModel(models, false),
+      image_model: selectGeminiImageModel(models, false),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      valid: false,
+      zero_cost: true,
+      model_count: 0,
+      flash_model: null,
+      image_model: null,
+      error: redactKey(`Could not reach Google Gemini (${err?.message || "network error"}).`),
+    };
   }
 }
 

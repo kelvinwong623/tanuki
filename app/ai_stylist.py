@@ -2396,29 +2396,71 @@ def _list_gemini_models(api_key: str, timeout: int = 8) -> List[Dict[str, Any]]:
     return models if isinstance(models, list) else []
 
 
+def _select_gemini_flash_model(
+    models: List[Dict[str, Any]], exclude_known: bool = False
+) -> Optional[str]:
+    """Select the preferred generateContent text/vision model from a ListModels array."""
+    usable: List[str] = []
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        methods = m.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        name = re.sub(r"^models/", "", str(m.get("name") or ""))
+        if name and not re.search(
+            r"embedding|imagen|veo|tts|audio|robotics|nano-banana|image", name, re.I
+        ):
+            usable.append(name)
+    if exclude_known:
+        pool = [n for n in usable if n not in GEMINI_TEXT_VISION_MODELS] or usable
+    else:
+        pool = usable
+    for pred in (
+        lambda n: "flash" in n.lower() and not any(x in n.lower() for x in ("image", "lite", "8b")),
+        lambda n: "flash" in n.lower(),
+        lambda _n: True,
+    ):
+        for n in pool:
+            if pred(n):
+                return n
+    return None
+
+
+def _select_gemini_image_model(
+    models: List[Dict[str, Any]], exclude_known: bool = False
+) -> Optional[str]:
+    """Select the preferred generateContent image / nano-banana model from a ListModels array."""
+    usable: List[str] = []
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        methods = m.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        name = re.sub(r"^models/", "", str(m.get("name") or ""))
+        low = name.lower()
+        if name and ("image" in low or "nano-banana" in low) and "imagen" not in low:
+            usable.append(name)
+    if exclude_known:
+        pool = [n for n in usable if n not in GEMINI_IMAGE_MODELS] or usable
+    else:
+        pool = usable
+    for pred in (
+        lambda n: "nano-banana" in n.lower(),
+        lambda n: "flash-lite-image" in n.lower() or "flash-image" in n.lower(),
+        lambda _n: True,
+    ):
+        for n in pool:
+            if pred(n):
+                return n
+    return None
+
+
 def _discover_gemini_flash_model(api_key: str) -> Optional[str]:
     """Query Google's ListModels endpoint to find an available generateContent text/vision model."""
     try:
-        usable: List[str] = []
-        for m in _list_gemini_models(api_key):
-            methods = m.get("supportedGenerationMethods") or []
-            if "generateContent" not in methods:
-                continue
-            name = str(m.get("name") or "").replace("models/", "")
-            if name and not re.search(
-                r"embedding|imagen|veo|tts|audio|robotics|nano-banana|image", name, re.I
-            ):
-                usable.append(name)
-        pool = [n for n in usable if n not in GEMINI_TEXT_VISION_MODELS] or usable
-        for pred in (
-            lambda n: "flash" in n.lower() and not any(x in n.lower() for x in ("image", "lite", "8b")),
-            lambda n: "flash" in n.lower(),
-            lambda _n: True,
-        ):
-            for n in pool:
-                if pred(n):
-                    return n
-        return None
+        return _select_gemini_flash_model(_list_gemini_models(api_key), exclude_known=True)
     except Exception:
         return None
 
@@ -2426,27 +2468,97 @@ def _discover_gemini_flash_model(api_key: str) -> Optional[str]:
 def _discover_gemini_image_model(api_key: str) -> Optional[str]:
     """Query Google's ListModels endpoint for any generateContent image / nano-banana model."""
     try:
-        usable: List[str] = []
-        for m in _list_gemini_models(api_key):
-            methods = m.get("supportedGenerationMethods") or []
-            if "generateContent" not in methods:
-                continue
-            name = str(m.get("name") or "").replace("models/", "")
-            low = name.lower()
-            if name and ("image" in low or "nano-banana" in low) and "imagen" not in low:
-                usable.append(name)
-        pool = [n for n in usable if n not in GEMINI_IMAGE_MODELS] or usable
-        for pred in (
-            lambda n: "nano-banana" in n.lower(),
-            lambda n: "flash-lite-image" in n.lower() or "flash-image" in n.lower(),
-            lambda _n: True,
-        ):
-            for n in pool:
-                if pred(n):
-                    return n
-        return None
+        return _select_gemini_image_model(_list_gemini_models(api_key), exclude_known=True)
     except Exception:
         return None
+
+
+def ping_gemini_api_key_zero_cost(api_key: str) -> Dict[str, Any]:
+    """Verify a Gemini API key strictly via GET /v1beta/models (0 tokens, $0.00)."""
+    key = (api_key or "").strip()
+    if not key:
+        return {
+            "configured": False,
+            "valid": False,
+            "zero_cost": True,
+            "model_count": 0,
+            "flash_model": None,
+            "image_model": None,
+            "error": "Key not configured.",
+        }
+
+    def _redact_key(msg: str) -> str:
+        if len(key) >= 6 and key in msg:
+            return msg.replace(key, "[REDACTED]")
+        return msg
+
+    url = "https://generativelanguage.googleapis.com/v1beta/models"
+    req = urllib.request.Request(url, headers={"x-goog-api-key": key}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            status = getattr(resp, "status", 200)
+            raw_bytes = resp.read()
+        if status != 200:
+            raw_msg = f"Gemini API returned HTTP {status}"
+            try:
+                err_body = json.loads(raw_bytes.decode("utf-8"))
+                if isinstance(err_body, dict) and isinstance(err_body.get("error"), dict):
+                    err_obj = err_body["error"]
+                    raw_msg = str(err_obj.get("message") or raw_msg)
+                    details = err_obj.get("details")
+                    if isinstance(details, list):
+                        reasons = [
+                            str(d.get("reason") or "")
+                            for d in details
+                            if isinstance(d, dict) and d.get("reason")
+                        ]
+                        if reasons and not any(r.lower() in raw_msg.lower() for r in reasons):
+                            raw_msg = f"{raw_msg} ({', '.join(reasons)})"
+            except Exception:
+                pass
+            return {
+                "configured": True,
+                "valid": False,
+                "zero_cost": True,
+                "model_count": 0,
+                "flash_model": None,
+                "image_model": None,
+                "error": _redact_key(_classify_gemini_error(status, raw_msg)),
+            }
+        data = json.loads(raw_bytes.decode("utf-8"))
+        models = data.get("models") if isinstance(data, dict) else None
+        model_list = models if isinstance(models, list) else []
+        return {
+            "configured": True,
+            "valid": True,
+            "zero_cost": True,
+            "model_count": len(model_list),
+            "flash_model": _select_gemini_flash_model(model_list, exclude_known=False),
+            "image_model": _select_gemini_image_model(model_list, exclude_known=False),
+            "error": None,
+        }
+    except urllib.error.HTTPError as exc:
+        err = _redact_key(_read_gemini_http_error(exc))
+        return {
+            "configured": True,
+            "valid": False,
+            "zero_cost": True,
+            "model_count": 0,
+            "flash_model": None,
+            "image_model": None,
+            "error": err,
+        }
+    except Exception as exc:
+        err = _redact_key(f"Could not reach Google Gemini ({exc}).")
+        return {
+            "configured": True,
+            "valid": False,
+            "zero_cost": True,
+            "model_count": 0,
+            "flash_model": None,
+            "image_model": None,
+            "error": err,
+        }
 
 
 def verify_gemini_api_key(gemini_api_key: str = "") -> Dict[str, Any]:
