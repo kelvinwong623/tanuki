@@ -1,7 +1,167 @@
 /**
- * Pure Wardrobe batch-delete impact calculator & applier.
+ * Pure Wardrobe batch-delete and upload batch-cap helpers.
  * Zero DOM/browser dependencies so both the SPA and Node unit tests share one source of truth.
  */
+
+export const MAX_UPLOAD_BATCH_SIZE = 30;
+export const CURRENT_METADATA_VERSION = 2;
+export const METADATA_VERSION_SUMMARY =
+  "Photo quality clarity score, weather & style tags, temperature range, fabric & fit";
+const UPLOAD_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|heic|heif)$/i;
+const APPAREL_FIT_CATEGORIES = new Set(["tops", "bottoms", "outerwear", "dresses"]);
+
+function hasFiniteMetadataNumber(value) {
+  return (
+    value !== null &&
+    value !== undefined &&
+    typeof value !== "boolean" &&
+    String(value).trim() !== "" &&
+    Number.isFinite(Number(value))
+  );
+}
+
+/**
+ * Assess whether a wardrobe item has stale or missing AI-extracted metadata.
+ */
+export function assessItemMetadataFreshness(
+  item,
+  { currentMetadataVersion = CURRENT_METADATA_VERSION, currentSchemaVersion = 4 } = {}
+) {
+  if (!item || typeof item !== "object") {
+    return {
+      isStale: false,
+      reasons: [],
+      missingFields: [],
+      itemMetadataVersion: 0,
+      currentMetadataVersion,
+    };
+  }
+
+  const itemMetadataVersion = Number(item.metadata_version || 0);
+  const itemSchemaVersion = Number(item.schema_version || 1);
+  const reasons = [];
+  const missingFields = [];
+
+  if (itemMetadataVersion < currentMetadataVersion) {
+    reasons.push("older_metadata_version");
+  }
+  if (itemSchemaVersion < currentSchemaVersion) {
+    reasons.push("older_schema_version");
+  }
+
+  if (!Array.isArray(item.colors) || item.colors.length === 0) {
+    missingFields.push("colors");
+  }
+  if (!String(item.fabric || "").trim()) {
+    missingFields.push("fabric");
+  }
+  if (
+    APPAREL_FIT_CATEGORIES.has(String(item.category || "").toLowerCase()) &&
+    !String(item.fit || "").trim()
+  ) {
+    missingFields.push("fit");
+  }
+  if (!hasFiniteMetadataNumber(item.formality)) {
+    missingFields.push("formality");
+  }
+  if (!hasFiniteMetadataNumber(item.temp_min_f) || !hasFiniteMetadataNumber(item.temp_max_f)) {
+    missingFields.push("temperature_range");
+  }
+  if (!Array.isArray(item.weather_tags)) {
+    missingFields.push("weather_tags");
+  }
+  if (!Array.isArray(item.style_tags)) {
+    missingFields.push("style_tags");
+  }
+
+  if (missingFields.length > 0) {
+    reasons.push("missing_metadata_fields");
+  }
+
+  return {
+    isStale: reasons.length > 0,
+    reasons,
+    missingFields,
+    itemMetadataVersion,
+    currentMetadataVersion,
+  };
+}
+
+/**
+ * Summarize metadata freshness across a wardrobe array.
+ */
+export function summarizeStaleWardrobe(wardrobe = [], opts = {}) {
+  const safeWardrobe = Array.isArray(wardrobe) ? wardrobe : [];
+  const staleItems = [];
+  const staleIds = [];
+  const missingFieldCounts = {};
+
+  for (const item of safeWardrobe) {
+    const assessment = assessItemMetadataFreshness(item, opts);
+    if (!assessment.isStale) continue;
+    staleItems.push(item);
+    if (item?.id !== undefined && item?.id !== null) {
+      staleIds.push(String(item.id));
+    }
+    for (const field of assessment.missingFields) {
+      missingFieldCounts[field] = (missingFieldCounts[field] || 0) + 1;
+    }
+  }
+
+  return {
+    staleItems,
+    staleIds,
+    staleCount: staleItems.length,
+    freshCount: safeWardrobe.length - staleItems.length,
+    totalCount: safeWardrobe.length,
+    missingFieldCounts,
+    currentMetadataVersion: opts.currentMetadataVersion ?? CURRENT_METADATA_VERSION,
+  };
+}
+
+/**
+ * Enforce the per-batch photo upload cap and filter out non-image or folder entries.
+ */
+export function enforceUploadBatchCap(
+  incomingFiles = [],
+  currentStagedCount = 0,
+  { maxBatchSize = MAX_UPLOAD_BATCH_SIZE } = {}
+) {
+  const files = Array.isArray(incomingFiles) ? incomingFiles : Array.from(incomingFiles || []);
+  const validImages = [];
+  let skippedNonImage = 0;
+
+  for (const file of files) {
+    const mime = String(file?.type || "").trim().toLowerCase();
+    const name = String(file?.name || "");
+    const isImage = mime.startsWith("image/") || (!mime && UPLOAD_IMAGE_EXT_RE.test(name));
+    if (isImage) {
+      validImages.push(file);
+    } else {
+      skippedNonImage += 1;
+    }
+  }
+
+  const safeCurrent = Math.max(0, Number(currentStagedCount) || 0);
+  const numericMax = Number(maxBatchSize);
+  const safeMax = Number.isFinite(numericMax) ? Math.max(0, numericMax) : MAX_UPLOAD_BATCH_SIZE;
+  const remainingBefore = Math.max(0, safeMax - safeCurrent);
+  const accepted = validImages.slice(0, remainingBefore);
+  const skippedForBatchCap = Math.max(0, validImages.length - accepted.length);
+  const nextStagedCount = safeCurrent + accepted.length;
+  const batchFull = nextStagedCount >= safeMax;
+  const remainingBatchSlots = Math.max(0, safeMax - nextStagedCount);
+
+  return {
+    accepted,
+    skippedForBatchCap,
+    skippedNonImage,
+    remainingBatchSlots,
+    batchFull,
+    nextStagedCount,
+    maxBatchSize: safeMax,
+  };
+}
 
 /**
  * Compute how deleting `selectedIds` impacts the wardrobe, saved outfits, and calendar logs.

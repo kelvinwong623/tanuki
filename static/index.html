@@ -415,9 +415,13 @@
 
         <div id="wardrobe-summary" class="summary-strip"></div>
 
-        <div id="wardrobe-sync-banner" class="info-banner api-reminder-banner hidden" style="margin-bottom:14px;">
+        <div id="wardrobe-sync-banner" class="info-banner api-reminder-banner wardrobe-sync-banner hidden" style="margin-bottom:14px;">
           <span id="wardrobe-sync-text"></span>
-          <button type="button" id="wardrobe-sync-btn" class="btn btn-sm btn-secondary">Sync Now</button>
+          <div class="wardrobe-sync-actions">
+            <button type="button" id="wardrobe-rescan-stale-btn" class="btn btn-sm btn-primary">↻ Rescan Stale Pieces</button>
+            <button type="button" id="wardrobe-select-stale-btn" class="btn btn-sm btn-secondary">Select Stale</button>
+            <button type="button" id="wardrobe-sync-btn" class="btn btn-sm btn-ghost">Fill Defaults (No Scan)</button>
+          </div>
         </div>
 
         <div id="wardrobe-bulk-bar" class="wardrobe-bulk-bar card hidden">
@@ -473,10 +477,11 @@
                 </svg>
               </div>
               <h3>Drop Front &amp; Back photos here or browse</h3>
-              <p id="drop-zone-sub">JPG, PNG, WebP · Stage items and pair Front + Back before scanning.</p>
+              <p id="drop-zone-sub">JPG, PNG, WebP · Up to 30 photos per batch · Pair Front + Back before scanning.</p>
               <div class="upload-controls">
                 <button type="button" id="pick-photos-btn" class="btn btn-primary">Choose Photos / Camera</button>
               </div>
+              <p id="drop-zone-batch-cap" class="drop-zone-batch-cap">Max 30 photos per batch · Batch-select photos (no whole-folder drops)</p>
             </div>
           </div>
 
@@ -627,7 +632,7 @@
                     <p>Photograph one piece per frame on a clean background so category, colors, and silhouette detection stay accurate.</p>
                   </div>
                 </div>
-                <p class="field-hint" style="margin:12px 0 0;"><strong>Quick iPhone tip:</strong> Set Camera → Formats → <em>Most Compatible (JPEG)</em> for widest desktop support, and pull items ~12–18 in away from walls to soften cast shadows.</p>
+                <p class="field-hint" style="margin:12px 0 0;"><strong>Quick iPhone tip:</strong> Set Camera → Formats → <em>Most Compatible (JPEG)</em> for widest desktop support, and pull items ~12–18 in away from walls to soften cast shadows. For fastest scanning and smooth browser memory, batch-select up to <strong>30 photos per drop</strong> instead of dropping whole folders.</p>
               </div>
             </details>
 
@@ -724,7 +729,7 @@
         <div id="staged-section" class="scan-queue-section hidden">
           <div class="queue-header">
             <div>
-              <h3>Stage &amp; Group Photos (<span id="staged-count">0</span>)</h3>
+              <h3>Stage &amp; Group Photos (<span id="staged-count">0</span> / <span id="staged-limit">30</span>)</h3>
               <p class="muted" style="margin:2px 0 0;font-size:0.84rem;">Set each item's type if you'd like, or select 2 non-shoe/non-accessory photos to pair as Front + Back.</p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -733,6 +738,7 @@
               <button type="button" id="start-staged-scan-btn" class="btn btn-primary">Scan 0 Pieces (Basic Scan)</button>
             </div>
           </div>
+          <div id="staged-batch-notice" class="info-banner staged-batch-notice hidden" role="status">Batch limit reached (30 / 30). Scan this batch or clear staged items before adding more photos.</div>
           <div id="staged-grid" class="staged-grid"></div>
         </div>
 
@@ -2259,6 +2265,7 @@
           </div>
 
           <div id="pdp-photo-quality-box" class="pdp-photo-quality-box hidden" aria-live="polite"></div>
+          <div id="pdp-stale-meta-box" class="pdp-stale-meta-box hidden" aria-live="polite"></div>
 
           <table id="pdp-specs-table" class="pdp-specs-table" aria-label="Piece specifications">
             <tbody></tbody>

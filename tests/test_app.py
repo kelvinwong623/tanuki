@@ -4035,6 +4035,417 @@ console.log("BATCH_DELETE_UTILS_OK");
         self.assertEqual(proc.returncode, 0, msg=f"batch delete utils test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("BATCH_DELETE_UTILS_OK", proc.stdout)
 
+    def test_upload_batch_cap_and_large_wardrobe_scale(self) -> None:
+        import re
+        from collections import Counter
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        mod_uri = (ROOT / "static" / "wardrobe_utils.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{
+  MAX_UPLOAD_BATCH_SIZE,
+  enforceUploadBatchCap,
+  computeBatchDeleteImpact,
+  applyBatchDelete,
+}} from {json.dumps(mod_uri)};
+
+const makeImages = (n, prefix = "img") =>
+  Array.from({{ length: n }}, (_, i) => ({{ name: `${{prefix}}_${{i + 1}}.jpg`, type: "image/jpeg" }}));
+
+// 1) Constant check
+assert.equal(MAX_UPLOAD_BATCH_SIZE, 30);
+
+// 2) 25 images at 0 staged -> all accepted, 5 slots remaining
+const r25 = enforceUploadBatchCap(makeImages(25), 0);
+assert.equal(r25.accepted.length, 25);
+assert.equal(r25.skippedForBatchCap, 0);
+assert.equal(r25.skippedNonImage, 0);
+assert.equal(r25.remainingBatchSlots, 5);
+assert.equal(r25.batchFull, false);
+assert.equal(r25.nextStagedCount, 25);
+assert.equal(r25.maxBatchSize, 30);
+
+// 3) 45 images at 0 staged -> capped at 30, 15 skipped
+const r45 = enforceUploadBatchCap(makeImages(45), 0);
+assert.equal(r45.accepted.length, 30);
+assert.equal(r45.skippedForBatchCap, 15);
+assert.equal(r45.skippedNonImage, 0);
+assert.equal(r45.remainingBatchSlots, 0);
+assert.equal(r45.batchFull, true);
+assert.equal(r45.nextStagedCount, 30);
+
+// 4) Incremental 20 already staged + 15 incoming -> 10 accepted, 5 skipped
+const rInc = enforceUploadBatchCap(makeImages(15, "more"), 20);
+assert.equal(rInc.accepted.length, 10);
+assert.equal(rInc.skippedForBatchCap, 5);
+assert.equal(rInc.nextStagedCount, 30);
+assert.equal(rInc.remainingBatchSlots, 0);
+assert.equal(rInc.batchFull, true);
+
+// 5) Full 30 already staged + 5 incoming -> 0 accepted, 5 skipped
+const rFull = enforceUploadBatchCap(makeImages(5, "extra"), 30);
+assert.equal(rFull.accepted.length, 0);
+assert.equal(rFull.skippedForBatchCap, 5);
+assert.equal(rFull.nextStagedCount, 30);
+assert.equal(rFull.remainingBatchSlots, 0);
+assert.equal(rFull.batchFull, true);
+
+// 6) Mixed drop: 32 valid images (incl. empty MIME .heic/.jpg) + 3 non-image/folder entries
+const mixedIncoming = [
+  ...makeImages(30, "pic"),
+  {{ name: "coat.heic", type: "" }},
+  {{ name: "scarf.jpg", type: "" }},
+  {{ name: "wardrobe", type: "" }},
+  {{ name: "notes.txt", type: "text/plain" }},
+  {{ name: "data.json", type: "application/json" }},
+];
+const rMixed = enforceUploadBatchCap(mixedIncoming, 0);
+assert.equal(rMixed.accepted.length, 30);
+assert.equal(rMixed.skippedForBatchCap, 2);
+assert.equal(rMixed.skippedNonImage, 3);
+assert.equal(rMixed.remainingBatchSlots, 0);
+assert.equal(rMixed.batchFull, true);
+assert.equal(rMixed.nextStagedCount, 30);
+
+// Explicit maxBatchSize: 0 edge case + FileList-like iterable support
+const fileListLike = {{
+  0: {{ name: "a.webp", type: "image/webp" }},
+  1: {{ name: "b.avif", type: "" }},
+  length: 2,
+}};
+const rZero = enforceUploadBatchCap(fileListLike, 0, {{ maxBatchSize: 0 }});
+assert.equal(rZero.accepted.length, 0);
+assert.equal(rZero.skippedForBatchCap, 2);
+assert.equal(rZero.batchFull, true);
+assert.equal(rZero.maxBatchSize, 0);
+
+// 7) Large-wardrobe scale: 212 items + 40 outfits + 60 calendar logs, deleting 30 items
+const largeWardrobe = Array.from({{ length: 212 }}, (_, i) => ({{
+  id: `w-${{i + 1}}`,
+  name: `Piece ${{i + 1}}`,
+}}));
+const deleteIds = largeWardrobe.slice(0, 30).map((i) => i.id);
+const deleteSet = new Set(deleteIds);
+
+const largeOutfits = Array.from({{ length: 40 }}, (_, i) => {{
+  if (i < 5) {{
+    // Emptied: all items inside deleted 30
+    return {{ id: `o-${{i + 1}}`, name: `Emptied ${{i + 1}}`, item_ids: [`w-${{i * 2 + 1}}`, `w-${{i * 2 + 2}}`] }};
+  }}
+  if (i < 20) {{
+    // Partially affected: 1 deleted + 2 surviving
+    const idx = i - 5;
+    return {{
+      id: `o-${{i + 1}}`,
+      name: `Partial ${{i + 1}}`,
+      item_ids: [`w-${{idx + 11}}`, `w-${{31 + idx}}`, `w-${{61 + idx}}`],
+    }};
+  }}
+  // Untouched: all surviving
+  const base = 91 + (i - 20) * 3;
+  return {{
+    id: `o-${{i + 1}}`,
+    name: `Safe ${{i + 1}}`,
+    item_ids: [`w-${{base}}`, `w-${{base + 1}}`, `w-${{base + 2}}`],
+  }};
+}});
+
+const largeCalendarLogs = Array.from({{ length: 60 }}, (_, i) => ({{
+  id: `c-${{i + 1}}`,
+  date: `2026-11-${{String((i % 30) + 1).padStart(2, "0")}}`,
+  item_ids: i < 15 ? [`w-${{i + 1}}`, `w-${{180 + i}}`] : [`w-${{100 + (i % 50)}}`, `w-${{160 + (i % 40)}}`],
+}}));
+
+const scaleImpact = computeBatchDeleteImpact(deleteIds, largeWardrobe, largeOutfits, largeCalendarLogs);
+assert.equal(scaleImpact.deleteCount, 30);
+assert.equal(scaleImpact.affectedOutfitCount, 20);
+assert.equal(scaleImpact.emptiedOutfitCount, 5);
+assert.equal(scaleImpact.updatedOutfitCount, 15);
+assert.equal(scaleImpact.affectedCalendarCount, 15);
+
+const scaleDel = applyBatchDelete(deleteIds, largeWardrobe, largeOutfits, {{ outfitMode: "delete_affected" }});
+assert.equal(scaleDel.deletedItemCount, 30);
+assert.equal(scaleDel.deletedOutfitCount, 20);
+assert.equal(scaleDel.updatedOutfitCount, 0);
+assert.equal(scaleDel.wardrobe.length, 182);
+assert.equal(scaleDel.outfits.length, 20);
+assert.ok(scaleDel.outfits.every((o) => o.item_ids.length > 0 && o.item_ids.every((id) => !deleteSet.has(id))));
+
+const scaleKeep = applyBatchDelete(deleteIds, largeWardrobe, largeOutfits, {{ outfitMode: "keep_updated" }});
+assert.equal(scaleKeep.deletedItemCount, 30);
+assert.equal(scaleKeep.deletedOutfitCount, 5);
+assert.equal(scaleKeep.updatedOutfitCount, 15);
+assert.equal(scaleKeep.wardrobe.length, 182);
+assert.equal(scaleKeep.outfits.length, 35);
+assert.ok(scaleKeep.outfits.every((o) => o.item_ids.length > 0 && o.item_ids.every((id) => !deleteSet.has(id))));
+
+console.log("UPLOAD_BATCH_CAP_SCALE_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=f"upload batch cap / scale utils test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}",
+        )
+        self.assertIn("UPLOAD_BATCH_CAP_SCALE_OK", proc.stdout)
+
+        # Python live-server scale check: 212-piece wardrobe -> POST /api/recommend
+        palette = [
+            ("Classic Navy", "#1E3A5F"),
+            ("Ivory", "#F5F0E6"),
+            ("Charcoal", "#36454F"),
+            ("Olive", "#556B2F"),
+            ("Camel", "#C19A6B"),
+            ("Espresso", "#3B2314"),
+            ("Burgundy", "#6B1D2F"),
+            ("Slate Blue", "#6A7BA2"),
+        ]
+        cat_specs = [
+            ("tops", 60, "Crewneck Sweater", "Cotton", (42, 78)),
+            ("bottoms", 45, "Tailored Trousers", "Wool Blend", (35, 80)),
+            ("outerwear", 32, "Field / Utility Jacket", "Waxed Cotton", (25, 65)),
+            ("dresses", 20, "Midi Dress", "Silk Blend", (55, 88)),
+            ("shoes", 30, "Leather Loafers", "Leather", (32, 90)),
+            ("accessories", 25, "Tote Bag", "Canvas", (20, 95)),
+        ]
+        wardrobe_212 = []
+        valid_ids = set()
+        for category, count, subcat, fabric, (tmin, tmax) in cat_specs:
+            for idx in range(count):
+                color_name, color_hex = palette[idx % len(palette)]
+                item_id = f"scale-{category}-{idx + 1}"
+                valid_ids.add(item_id)
+                wardrobe_212.append(
+                    {
+                        "id": item_id,
+                        "name": f"{color_name} {subcat} {idx + 1}",
+                        "category": category,
+                        "subcategory": subcat,
+                        "primary_color": color_name,
+                        "primary_hex": color_hex,
+                        "colors": [{"name": color_name, "hex": color_hex}],
+                        "pattern": "Solid",
+                        "fabric": fabric,
+                        "fit": "Relaxed" if idx % 2 == 0 else "Tailored",
+                        "formality": (idx % 4) + 1,
+                        "seasons": ["spring", "summer", "fall", "winter"],
+                        "temp_min_f": tmin,
+                        "temp_max_f": tmax,
+                        "weather_tags": ["breathable", "windproof"] if category == "outerwear" else ["breathable"],
+                        "style_tags": ["minimal", "casual", "layered"],
+                    }
+                )
+        self.assertEqual(len(wardrobe_212), 212)
+
+        st, rec = api_req(
+            self.base_url,
+            "POST",
+            "/api/recommend",
+            {
+                "wardrobe": wardrobe_212,
+                "occasion": "Casual Weekend",
+                "temp_f": 58,
+                "condition": "cloudy",
+                "limit": 4,
+            },
+            extra_headers={"X-Atelier-User-Email": "guest@local.browser"},
+        )
+        self.assertEqual(st, 200)
+        self.assertIsInstance(rec.get("outfits"), list)
+        self.assertGreaterEqual(len(rec["outfits"]), 1)
+        for outfit in rec["outfits"]:
+            item_ids = outfit.get("item_ids", [])
+            self.assertGreaterEqual(len(item_ids), 1)
+            for oid in item_ids:
+                self.assertIn(oid, valid_ids)
+            for item_obj in outfit.get("items", []):
+                if isinstance(item_obj, dict) and item_obj.get("id"):
+                    self.assertIn(item_obj["id"], valid_ids)
+
+        # Static HTML contract check for batch cap controls & unique IDs
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        for required_attr in (
+            'id="drop-zone-batch-cap"',
+            'id="staged-limit"',
+            'id="staged-batch-notice"',
+        ):
+            self.assertIn(required_attr, html)
+        self.assertRegex(html, r"(?i)\b30\s+photos?\s+per\s+batch\b")
+
+        stripped_html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+        stripped_html = re.sub(r"<script\b[^>]*>.*?</script>", "", stripped_html, flags=re.S | re.I)
+        stripped_html = re.sub(r"<style\b[^>]*>.*?</style>", "", stripped_html, flags=re.S | re.I)
+        html_ids = re.findall(r'\bid="([^"]+)"', stripped_html)
+        dupes = [k for k, v in Counter(html_ids).items() if v > 1]
+        self.assertEqual(dupes, [], msg=f"Duplicate HTML IDs in static/index.html: {dupes}")
+
+    def test_stale_metadata_detection_and_rescan_hooks(self) -> None:
+        import re
+        from collections import Counter
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        mod_uri = (ROOT / "static" / "wardrobe_utils.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{
+  CURRENT_METADATA_VERSION,
+  METADATA_VERSION_SUMMARY,
+  assessItemMetadataFreshness,
+  summarizeStaleWardrobe,
+}} from {json.dumps(mod_uri)};
+
+assert.equal(CURRENT_METADATA_VERSION, 2);
+assert.equal(
+  METADATA_VERSION_SUMMARY,
+  "Photo quality clarity score, weather & style tags, temperature range, fabric & fit"
+);
+
+// Non-object defensive guard
+const nullRes = assessItemMetadataFreshness(null);
+assert.equal(nullRes.isStale, false);
+assert.deepEqual(nullRes.reasons, []);
+assert.deepEqual(nullRes.missingFields, []);
+assert.equal(nullRes.itemMetadataVersion, 0);
+assert.equal(nullRes.currentMetadataVersion, 2);
+
+const freshBase = {{
+  id: "fresh-top-1",
+  category: "tops",
+  schema_version: 4,
+  metadata_version: 2,
+  colors: [{{ name: "Navy", hex: "#1E3A5F" }}],
+  fabric: "cotton",
+  fit: "relaxed",
+  formality: 2,
+  temp_min_f: 50,
+  temp_max_f: 78,
+  weather_tags: ["mild"],
+  style_tags: ["casual"],
+}};
+
+// 1) Fresh apparel item
+const rFresh = assessItemMetadataFreshness(freshBase);
+assert.equal(rFresh.isStale, false);
+assert.equal(rFresh.reasons.length, 0);
+assert.deepEqual(rFresh.missingFields, []);
+assert.equal(rFresh.itemMetadataVersion, 2);
+assert.equal(rFresh.currentMetadataVersion, 2);
+
+// 2) Fresh shoes / accessories items with empty fit
+const rShoes = assessItemMetadataFreshness({{ ...freshBase, id: "s1", category: "shoes", fit: "" }});
+assert.equal(rShoes.isStale, false);
+assert.equal(rShoes.reasons.length, 0);
+const rAcc = assessItemMetadataFreshness({{ ...freshBase, id: "a1", category: "accessories", fit: "" }});
+assert.equal(rAcc.isStale, false);
+assert.equal(rAcc.reasons.length, 0);
+
+// 3) Apparel item missing fit
+const rMissingFit = assessItemMetadataFreshness({{ ...freshBase, id: "t1", category: "tops", fit: "" }});
+assert.equal(rMissingFit.isStale, true);
+assert.ok(rMissingFit.missingFields.includes("fit"));
+assert.ok(rMissingFit.reasons.includes("missing_metadata_fields"));
+
+// 4) Legacy items missing metadata_version or with metadata_version: 1
+const legacyMissingVer = {{ ...freshBase, id: "old-0" }};
+delete legacyMissingVer.metadata_version;
+const rOldMissing = assessItemMetadataFreshness(legacyMissingVer);
+assert.equal(rOldMissing.isStale, true);
+assert.ok(rOldMissing.reasons.includes("older_metadata_version"));
+assert.equal(rOldMissing.itemMetadataVersion, 0);
+
+const rOldV1 = assessItemMetadataFreshness({{ ...freshBase, id: "old-1", metadata_version: 1 }});
+assert.equal(rOldV1.isStale, true);
+assert.ok(rOldV1.reasons.includes("older_metadata_version"));
+assert.equal(rOldV1.itemMetadataVersion, 1);
+
+// Null / empty string numeric metadata must be flagged missing (Number(null/"" ) === 0 trap)
+const rNullNums = assessItemMetadataFreshness({{
+  ...freshBase,
+  id: "null-nums",
+  formality: null,
+  temp_min_f: "",
+  temp_max_f: 70,
+}});
+assert.equal(rNullNums.isStale, true);
+assert.ok(rNullNums.missingFields.includes("formality"));
+assert.ok(rNullNums.missingFields.includes("temperature_range"));
+
+// 5) Legacy item with schema_version: 3, metadata_version: 2
+const rOldSchema = assessItemMetadataFreshness({{ ...freshBase, id: "old-schema", schema_version: 3, metadata_version: 2 }});
+assert.equal(rOldSchema.isStale, true);
+assert.ok(rOldSchema.reasons.includes("older_schema_version"));
+
+// 6) 212-piece mixed closet: 150 fresh + 62 stale
+const mixedWardrobe = [
+  ...Array.from({{ length: 150 }}, (_, i) => ({{
+    ...freshBase,
+    id: `fresh-${{i + 1}}`,
+    category: i % 5 === 0 ? "shoes" : i % 7 === 0 ? "accessories" : "tops",
+    fit: i % 5 === 0 || i % 7 === 0 ? "" : "relaxed",
+  }})),
+  ...Array.from({{ length: 62 }}, (_, i) => ({{
+    ...freshBase,
+    id: `stale-${{i + 1}}`,
+    metadata_version: i < 40 ? 1 : 2,
+    fit: i >= 40 ? "" : "relaxed",
+    fabric: i >= 52 ? "" : "cotton",
+  }})),
+];
+assert.equal(mixedWardrobe.length, 212);
+
+const summary = summarizeStaleWardrobe(mixedWardrobe);
+assert.equal(summary.totalCount, 212);
+assert.equal(summary.staleCount, 62);
+assert.equal(summary.freshCount, 150);
+assert.equal(summary.staleIds.length, 62);
+assert.equal(summary.staleItems.length, 62);
+assert.equal(summary.missingFieldCounts.fit, 22);
+assert.equal(summary.missingFieldCounts.fabric, 10);
+assert.equal(summary.currentMetadataVersion, 2);
+
+console.log("STALE_METADATA_UTILS_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=f"stale metadata utils test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}",
+        )
+        self.assertIn("STALE_METADATA_UTILS_OK", proc.stdout)
+
+        # Static HTML contract check for stale metadata rescan hooks & unique IDs
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        for required_attr in (
+            'id="wardrobe-rescan-stale-btn"',
+            'id="wardrobe-select-stale-btn"',
+            'id="pdp-stale-meta-box"',
+        ):
+            self.assertIn(required_attr, html)
+
+        stripped_html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+        stripped_html = re.sub(r"<script\b[^>]*>.*?</script>", "", stripped_html, flags=re.S | re.I)
+        stripped_html = re.sub(r"<style\b[^>]*>.*?</style>", "", stripped_html, flags=re.S | re.I)
+        html_ids = re.findall(r'\bid="([^"]+)"', stripped_html)
+        dupes = [k for k, v in Counter(html_ids).items() if v > 1]
+        self.assertEqual(dupes, [], msg=f"Duplicate HTML IDs in static/index.html: {dupes}")
+
 
 if __name__ == "__main__":
     unittest.main()

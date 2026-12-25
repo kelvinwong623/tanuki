@@ -25,6 +25,11 @@ import {
 import {
   computeBatchDeleteImpact,
   applyBatchDelete,
+  MAX_UPLOAD_BATCH_SIZE,
+  enforceUploadBatchCap,
+  CURRENT_METADATA_VERSION,
+  assessItemMetadataFreshness,
+  summarizeStaleWardrobe,
 } from "./wardrobe_utils.js";
 
 function normalizeModePref(rawMode) {
@@ -443,13 +448,10 @@ function getDefaultMaterial(category) {
 }
 
 function isItemOutdated(item) {
-  if (!item || typeof item !== "object") return false;
-  if (Number(item.schema_version || 1) < CURRENT_SCHEMA_VERSION) return true;
-  if (!Array.isArray(item.colors) || !item.colors.length) return true;
-  if (!item.fabric || (categoryUsesFit(item.category) && !item.fit) || !Number.isFinite(Number(item.formality))) return true;
-  if (!Number.isFinite(Number(item.temp_min_f)) || !Number.isFinite(Number(item.temp_max_f))) return true;
-  if (!Array.isArray(item.weather_tags)) return true;
-  return false;
+  return assessItemMetadataFreshness(item, {
+    currentMetadataVersion: CURRENT_METADATA_VERSION,
+    currentSchemaVersion: CURRENT_SCHEMA_VERSION,
+  }).isStale;
 }
 
 function upgradeWardrobeItem(item, stampCurrent = false) {
@@ -477,6 +479,7 @@ function upgradeWardrobeItem(item, stampCurrent = false) {
   };
   if (stampCurrent) {
     upgraded.schema_version = CURRENT_SCHEMA_VERSION;
+    upgraded.metadata_version = CURRENT_METADATA_VERSION;
   }
   return upgraded;
 }
@@ -3290,8 +3293,8 @@ function syncUserUI() {
   }
   if ($("#drop-zone-sub")) {
     $("#drop-zone-sub").textContent = hasGemini
-      ? "JPG, PNG, WebP · Stage items and pair Front + Back before AI scan."
-      : "JPG, PNG, WebP · Stage items and pair Front + Back before Local Scan.";
+      ? "JPG, PNG, WebP · Up to 30 photos per batch · Pair Front + Back before AI scan."
+      : "JPG, PNG, WebP · Up to 30 photos per batch · Pair Front + Back before Local Scan.";
   }
   if ($("#wardrobe-rescan-all-btn")) {
     $("#wardrobe-rescan-all-btn").textContent = hasGemini ? "↻ Rescan All with AI" : "↻ Rescan All (Basic Scan)";
@@ -3666,6 +3669,31 @@ function renderWardrobe() {
   syncWardrobeSortUI();
   syncWardrobeBulkBar();
 
+  const syncBanner = $("#wardrobe-sync-banner");
+  const syncText = $("#wardrobe-sync-text");
+  const syncBtn = $("#wardrobe-sync-btn");
+  const rescanStaleBtn = $("#wardrobe-rescan-stale-btn");
+  const selectStaleBtn = $("#wardrobe-select-stale-btn");
+  if (syncBanner && syncText) {
+    const staleSummary = summarizeStaleWardrobe(state.wardrobe, {
+      currentMetadataVersion: CURRENT_METADATA_VERSION,
+      currentSchemaVersion: CURRENT_SCHEMA_VERSION,
+    });
+    syncBanner.classList.toggle("hidden", staleSummary.staleCount === 0);
+    if (staleSummary.staleCount > 0) {
+      syncText.innerHTML = `<strong>${staleSummary.staleCount} ${staleSummary.staleCount === 1 ? "piece uses" : "pieces use"} older scan metadata (v${CURRENT_METADATA_VERSION} available):</strong> Your photos are still valid — rescan these pieces to fill in newer metadata tags, or keep using them as-is.`;
+      if (rescanStaleBtn) {
+        rescanStaleBtn.textContent = `${isGeminiAiActive() ? "↻ Rescan Stale with AI" : "↻ Rescan Stale (Basic Scan)"} (${staleSummary.staleCount})`;
+      }
+      if (selectStaleBtn) {
+        selectStaleBtn.textContent = `Select Stale (${staleSummary.staleCount})`;
+      }
+      if (syncBtn) {
+        syncBtn.textContent = "Fill Defaults (No Scan)";
+      }
+    }
+  }
+
   const items = getFilteredWardrobe();
 
   $("#nav-wardrobe-count").textContent = state.wardrobe.length;
@@ -3690,18 +3718,6 @@ function renderWardrobe() {
       if (uniqueColors.length >= 12) break;
     }
     if (uniqueColors.length >= 12) break;
-  }
-
-  const syncBanner = $("#wardrobe-sync-banner");
-  const syncText = $("#wardrobe-sync-text");
-  const syncBtn = $("#wardrobe-sync-btn");
-  if (syncBanner && syncText && syncBtn) {
-    const outdatedCount = state.wardrobe.filter(isItemOutdated).length;
-    syncBanner.classList.toggle("hidden", outdatedCount === 0);
-    if (outdatedCount > 0) {
-      syncText.innerHTML = `<strong>${outdatedCount} ${outdatedCount === 1 ? "piece needs" : "pieces need"} a quick metadata sync:</strong> Added with an older version and using default metadata. Everything still works — sync to update safely.`;
-      syncBtn.textContent = `Sync ${outdatedCount} ${outdatedCount === 1 ? "Item" : "Items"}`;
-    }
   }
 
   summary.innerHTML = `
@@ -3733,8 +3749,9 @@ function renderWardrobe() {
       const extraColors = colors.length - visibleColors.length;
       const wearCount = Math.max(0, Number(item.wear_count) || 0);
       const isMostWorn = mostWornIds.has(item.id);
+      const itemStale = isItemOutdated(item);
       const wearNotes = [];
-      if (isItemOutdated(item)) wearNotes.push("Sync");
+      if (itemStale) wearNotes.push("Older metadata");
       if (item.manually_edited) wearNotes.push("Edited");
       const wearText = wearCount > 0 ? `${wearCount} ${wearCount === 1 ? "wear" : "wears"}` : "Unworn";
       const wearLine = wearNotes.length ? `${wearText} · ${wearNotes.join(" · ")}` : wearText;
@@ -3746,7 +3763,7 @@ function renderWardrobe() {
               ${colors.slice(0, 3).map((c) => `<span class="mini-tag">${esc(c.name)}</span>`).join("")}
               ${hasBack ? `<span class="mini-tag">Front + Back</span>` : ""}
               ${(item.seasons || []).slice(0, 4).map((s) => `<span class="mini-tag">${esc(s)}</span>`).join("")}
-              ${isItemOutdated(item) ? `<span class="mini-tag is-sync-tag" title="Older item format — click Sync above to update">Needs Sync</span>` : ""}
+              ${itemStale ? `<span class="mini-tag is-sync-tag" title="Scanned before newer metadata fields were added — rescan to refresh tags">Older Metadata</span>` : ""}
             </div>
           </div>
         `
@@ -3771,6 +3788,7 @@ function renderWardrobe() {
           <h3 class="garment-title">${esc(item.name)}</h3>
           <div class="garment-meta-wears">${esc(wearLine)}</div>
           ${isMostWorn ? `<div class="garment-most-worn-tag">MOST WORN</div>` : ""}
+          ${itemStale ? '<div class="garment-stale-tag" title="Scanned before newer metadata fields were added — rescan to refresh tags">OLDER METADATA</div>' : ""}
           ${listMetaHtml}
         </div>
       </article>
@@ -3953,6 +3971,39 @@ function renderPdpSummary(item) {
       });
     }
   }
+  renderPdpStaleMetaBox(item);
+}
+
+function renderPdpStaleMetaBox(item) {
+  const box = $("#pdp-stale-meta-box");
+  if (!box) return;
+  const freshness = assessItemMetadataFreshness(item, {
+    currentMetadataVersion: CURRENT_METADATA_VERSION,
+    currentSchemaVersion: CURRENT_SCHEMA_VERSION,
+  });
+  if (!freshness.isStale) {
+    box.className = "pdp-stale-meta-box hidden";
+    box.innerHTML = "";
+    return;
+  }
+  const missingLabels = Array.isArray(freshness.missingFields)
+    ? freshness.missingFields.map((f) => String(f || "").replace(/_/g, " ").trim()).filter(Boolean)
+    : [];
+  const missingHtml = missingLabels.length
+    ? ` Missing: ${esc(missingLabels.join(", "))}.`
+    : "";
+  const fromVer = freshness.itemMetadataVersion || 1;
+  box.className = "pdp-stale-meta-box";
+  box.innerHTML = [
+    `<div class="pdp-stale-meta-head">
+      <span class="pdp-stale-meta-label">Older Scan Metadata</span>
+      <span class="pdp-stale-meta-pill">v${esc(fromVer)} → v${esc(freshness.currentMetadataVersion)}</span>
+    </div>`,
+    `<p class="pdp-stale-meta-copy">Your photo is still valid and works across Tanuki, but this piece was scanned before newer metadata fields were added. Re-scan to refresh tags without replacing your photo.${missingHtml}</p>`,
+    `<div class="pdp-stale-meta-actions">
+      <button type="button" class="btn btn-secondary btn-sm" data-pdp-trigger="rescan-item">↻ Re-scan This Piece</button>
+    </div>`,
+  ].join("");
 }
 
 function renderPdpPhotoQualityBox(item, qualityObj) {
@@ -4245,21 +4296,38 @@ function getWardrobeItemLimit() {
   return state.access?.is_guest || state.access?.email === "guest@local.browser" ? 200 : 400;
 }
 
-async function handleSelectedFiles(fileList) {
-  let files = Array.from(fileList || []).filter((f) => f.type.startsWith("image/"));
-  if (!files.length) return;
+async function handleSelectedFiles(fileList, opts = {}) {
+  const cap = enforceUploadBatchCap(fileList, state.stagedItems.length, {
+    maxBatchSize: MAX_UPLOAD_BATCH_SIZE,
+  });
+  if (cap.accepted.length === 0) {
+    if (cap.batchFull && cap.skippedForBatchCap > 0) {
+      toast(
+        `Batch limit reached (${MAX_UPLOAD_BATCH_SIZE}/${MAX_UPLOAD_BATCH_SIZE} staged). Scan or clear this batch before adding more photos.`,
+        true
+      );
+    } else if (!opts.hadFolderDrop && cap.skippedNonImage > 0) {
+      toast(
+        `Only image files (JPG, PNG, WebP) can be staged — batch-select up to ${MAX_UPLOAD_BATCH_SIZE} photos.`,
+        true
+      );
+    }
+    return;
+  }
 
   const limit = getWardrobeItemLimit();
   if (limit !== null) {
-    const remaining = limit - state.wardrobe.length;
+    const remaining = limit - (state.wardrobe.length + state.stagedItems.length);
     if (remaining <= 0) {
       toast(
-        `Wardrobe limit reached (${state.wardrobe.length}/${limit} items). Delete an existing piece before adding more.`,
+        state.stagedItems.length > 0
+          ? `Wardrobe limit reached (${state.wardrobe.length} saved + ${state.stagedItems.length} staged / ${limit} items). Scan, pair Front+Back, or delete existing pieces before adding more.`
+          : `Wardrobe limit reached (${state.wardrobe.length}/${limit} items). Delete an existing piece before adding more.`,
         true
       );
       return;
     }
-    if (files.length > remaining) {
+    if (cap.accepted.length > remaining) {
       toast(
         `You have ${remaining} slot${remaining === 1 ? "" : "s"} left under your ${limit}-item limit. Pair Front+Back photos or remove extras before scanning.`,
         true
@@ -4267,7 +4335,8 @@ async function handleSelectedFiles(fileList) {
     }
   }
 
-  for (const file of files) {
+  let stagedAdded = 0;
+  for (const file of cap.accepted) {
     try {
       const processed = await processImageFile(file);
       state.stagedItems.push({
@@ -4276,14 +4345,29 @@ async function handleSelectedFiles(fileList) {
         back: null,
         userCategory: "",
       });
+      stagedAdded += 1;
     } catch (err) {
       toast(`Could not load ${file.name}: ${err.message}`, true);
     }
   }
 
   renderStagedItems();
+  if (!stagedAdded) return;
   $("#staged-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
-  toast(`Staged ${files.length} ${files.length === 1 ? "photo" : "photos"} — set types or pair Front + Back, then click Scan.`);
+  if (cap.skippedForBatchCap > 0) {
+    toast(
+      `Staged ${stagedAdded} ${stagedAdded === 1 ? "photo" : "photos"} (${MAX_UPLOAD_BATCH_SIZE}-photo batch limit reached). ${cap.skippedForBatchCap} extra photo${cap.skippedForBatchCap === 1 ? "" : "s"} skipped — add them in your next batch.`,
+      true
+    );
+  } else if (cap.skippedNonImage > 0 && !opts.hadFolderDrop) {
+    toast(
+      `Staged ${stagedAdded} ${stagedAdded === 1 ? "photo" : "photos"} (${cap.skippedNonImage} non-image skipped) — set types or pair Front + Back, then click Scan.`
+    );
+  } else {
+    toast(
+      `Staged ${stagedAdded} ${stagedAdded === 1 ? "photo" : "photos"} — set types or pair Front + Back, then click Scan.`
+    );
+  }
 }
 
 function updateStagedPairButton() {
@@ -4305,11 +4389,24 @@ function renderStagedItems() {
   const sec = $("#staged-section");
   const grid = $("#staged-grid");
   const countEl = $("#staged-count");
+  const limitEl = $("#staged-limit");
+  const noticeEl = $("#staged-batch-notice");
+  const dropZone = $("#drop-zone");
+  const pickBtn = $("#pick-photos-btn");
   const scanBtn = $("#start-staged-scan-btn");
   if (!sec || !grid) return;
 
   const hasGemini = isGeminiAiActive();
+  const isBatchFull = state.stagedItems.length >= MAX_UPLOAD_BATCH_SIZE;
   if (countEl) countEl.textContent = state.stagedItems.length;
+  if (limitEl) limitEl.textContent = String(MAX_UPLOAD_BATCH_SIZE);
+  if (noticeEl) noticeEl.classList.toggle("hidden", !isBatchFull);
+  if (dropZone) dropZone.classList.toggle("is-batch-full", isBatchFull);
+  if (pickBtn) {
+    pickBtn.textContent = isBatchFull
+      ? `Batch Full (${MAX_UPLOAD_BATCH_SIZE} / ${MAX_UPLOAD_BATCH_SIZE})`
+      : "Choose Photos / Camera";
+  }
   if (scanBtn) {
     const n = state.stagedItems.length;
     const noun = n === 1 ? "Piece" : "Pieces";
@@ -5224,6 +5321,7 @@ async function saveQueueItem(idx) {
     ai_confidence: edited.ai_confidence || 0.8,
     manually_edited: true,
     schema_version: CURRENT_SCHEMA_VERSION,
+    metadata_version: CURRENT_METADATA_VERSION,
     wear_count: 0,
     created_at: now,
     updated_at: now,
@@ -8992,8 +9090,10 @@ function bindEvents() {
     const progFill = $("#wardrobe-rescan-fill");
     const rescanAllBtn = $("#wardrobe-rescan-all-btn");
     const rescanSelBtn = $("#wardrobe-bulk-rescan-btn");
+    const rescanStaleBtn = $("#wardrobe-rescan-stale-btn");
     if (rescanAllBtn) rescanAllBtn.disabled = true;
     if (rescanSelBtn) rescanSelBtn.disabled = true;
+    if (rescanStaleBtn) rescanStaleBtn.disabled = true;
     prog?.classList.remove("hidden");
 
     const total = targetItems.length;
@@ -9099,12 +9199,43 @@ function bindEvents() {
     } finally {
       prog?.classList.add("hidden");
       if (rescanAllBtn) rescanAllBtn.disabled = state.wardrobe.length === 0;
+      if (rescanStaleBtn) {
+        const remainingStale = summarizeStaleWardrobe(state.wardrobe, {
+          currentMetadataVersion: CURRENT_METADATA_VERSION,
+          currentSchemaVersion: CURRENT_SCHEMA_VERSION,
+        }).staleCount;
+        rescanStaleBtn.disabled = remainingStale === 0;
+      }
     }
   }
 
   $("#wardrobe-rescan-all-btn")?.addEventListener("click", () => {
     closeWardrobeMoreMenu();
     rescanWardrobeItems([...state.wardrobe]);
+  });
+
+  $("#wardrobe-rescan-stale-btn")?.addEventListener("click", () => {
+    const staleItems = summarizeStaleWardrobe(state.wardrobe, {
+      currentMetadataVersion: CURRENT_METADATA_VERSION,
+      currentSchemaVersion: CURRENT_SCHEMA_VERSION,
+    }).staleItems;
+    rescanWardrobeItems(staleItems);
+  });
+
+  $("#wardrobe-select-stale-btn")?.addEventListener("click", () => {
+    const { staleIds } = summarizeStaleWardrobe(state.wardrobe, {
+      currentMetadataVersion: CURRENT_METADATA_VERSION,
+      currentSchemaVersion: CURRENT_SCHEMA_VERSION,
+    });
+    const idSet = new Set(staleIds);
+    if (!idSet.size) {
+      renderWardrobe();
+      return;
+    }
+    state.wardrobeSelectMode = true;
+    state.selectedWardrobeIds = idSet;
+    renderWardrobe();
+    $("#wardrobe-bulk-bar")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   });
 
   $("#wardrobe-bulk-rescan-btn")?.addEventListener("click", () => {
@@ -9537,6 +9668,7 @@ function bindEvents() {
         : null,
       manually_edited: true,
       schema_version: CURRENT_SCHEMA_VERSION,
+      metadata_version: CURRENT_METADATA_VERSION,
       updated_at: new Date().toISOString(),
     };
     await persistItem(updated);
@@ -9622,6 +9754,8 @@ function bindEvents() {
       const updatedQualityItem = {
         ...item,
         front_photo_quality: nextQuality,
+        schema_version: CURRENT_SCHEMA_VERSION,
+        metadata_version: CURRENT_METADATA_VERSION,
         updated_at: new Date().toISOString(),
       };
       await persistItem(updatedQualityItem);
@@ -9735,6 +9869,14 @@ function bindEvents() {
     } else if (trigger.dataset.pdpTrigger === "add-back") {
       $("#edit-back-photo-btn")?.click();
     }
+  });
+
+  $("#pdp-stale-meta-box")?.addEventListener("click", (e) => {
+    const trigger = e.target.closest("[data-pdp-trigger='rescan-item']");
+    if (!trigger) return;
+    const acc = $("#pdp-acc-edit");
+    if (acc) acc.open = true;
+    $("#rescan-item-btn")?.click();
   });
 
   $("#edit-replace-front-photo-btn")?.addEventListener("click", () => $("#edit-front-photo-input")?.click());
@@ -9993,7 +10135,16 @@ function bindEvents() {
   // Upload & Dropzone -> Stage Photos
   const dropZone = $("#drop-zone");
   const photoInput = $("#photo-input");
-  $("#pick-photos-btn").addEventListener("click", () => photoInput.click());
+  $("#pick-photos-btn").addEventListener("click", () => {
+    if (state.stagedItems.length >= MAX_UPLOAD_BATCH_SIZE) {
+      toast(
+        `Batch limit reached (${MAX_UPLOAD_BATCH_SIZE}/${MAX_UPLOAD_BATCH_SIZE} staged). Scan or clear this batch before adding more photos.`,
+        true
+      );
+      return;
+    }
+    photoInput.click();
+  });
   photoInput.addEventListener("change", (e) => {
     handleSelectedFiles(e.target.files);
     e.target.value = "";
@@ -10006,7 +10157,33 @@ function bindEvents() {
   dropZone.addEventListener("drop", (e) => {
     e.preventDefault();
     dropZone.classList.remove("drag-over");
-    handleSelectedFiles(e.dataTransfer.files);
+    const dtItems = Array.from(e.dataTransfer?.items || []);
+    const hasFolderDrop = dtItems.some((it) => {
+      if (typeof it?.webkitGetAsEntry !== "function") return false;
+      const entry = it.webkitGetAsEntry();
+      return Boolean(entry && entry.isDirectory);
+    });
+    const droppedFiles = e.dataTransfer?.files || [];
+    if (hasFolderDrop) {
+      toast(
+        `Whole-folder drops aren't supported — please batch-select up to ${MAX_UPLOAD_BATCH_SIZE} photos instead.`,
+        true
+      );
+      const hasNonDirFile =
+        Array.from(droppedFiles).some((f) => String(f?.type || "").startsWith("image/")) ||
+        dtItems.some((it) => {
+          if (it?.kind !== "file") return false;
+          if (typeof it.webkitGetAsEntry === "function") {
+            const entry = it.webkitGetAsEntry();
+            return Boolean(entry && entry.isFile);
+          }
+          return false;
+        });
+      if (!hasNonDirFile) return;
+      handleSelectedFiles(droppedFiles, { hadFolderDrop: true });
+      return;
+    }
+    handleSelectedFiles(droppedFiles);
   });
 
   // Staged Photos Workspace (Type pre-tag & Front+Back pairing)
