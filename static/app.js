@@ -308,12 +308,44 @@ function uid() {
 
 function toast(msg, isError = false) {
   const root = $("#toast-root");
+  if (!root) return;
   const el = document.createElement("div");
   el.className = `toast${isError ? " error" : ""}`;
+  el.setAttribute("role", isError ? "alert" : "status");
+  el.setAttribute("aria-live", isError ? "assertive" : "polite");
   el.textContent = msg;
   root.appendChild(el);
-  setTimeout(() => el.remove(), 3500);
+  setTimeout(() => el.remove(), isError ? 6000 : 3500);
 }
+
+let _lastGlobalErrMsg = "";
+let _lastGlobalErrAt = 0;
+
+function showGlobalErrorToast(rawErr) {
+  const name = rawErr?.name || "";
+  if (name === "AbortError") return;
+  const msg = String(rawErr?.message || rawErr || "").trim();
+  if (!msg || msg === "Script error." || /ResizeObserver loop/i.test(msg)) return;
+  const now = Date.now();
+  if (msg === _lastGlobalErrMsg && now - _lastGlobalErrAt < 4000) return;
+  _lastGlobalErrMsg = msg;
+  _lastGlobalErrAt = now;
+  const shortMsg = msg.length > 160 ? `${msg.slice(0, 157)}…` : msg;
+  toast(`Something went wrong: ${shortMsg}`, true);
+}
+
+function bindGlobalErrorHandlers() {
+  window.addEventListener("error", (event) => {
+    // Ignore missing image/resource load errors (handled via inline fallbacks).
+    if (event.target && event.target !== window) return;
+    showGlobalErrorToast(event.error || event.message);
+  });
+  window.addEventListener("unhandledrejection", (event) => {
+    showGlobalErrorToast(event.reason);
+  });
+}
+
+bindGlobalErrorHandlers();
 
 function isAdminOrDeveloper() {
   return Boolean(state.access?.is_developer || state.access?.is_admin);

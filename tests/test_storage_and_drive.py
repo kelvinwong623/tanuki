@@ -250,6 +250,11 @@ console.log("GDRIVE_TANUKI_RENAME_ALL_OK");
         for modal_id in re.findall(r'(?:openModal|closeModal)\("([^"]+)"\)', app_js):
             self.assertIn(modal_id, id_set, msg=f"Modal ID referenced in app.js missing from index.html: {modal_id}")
 
+        # Ensure global uncaught runtime / promise error handlers surface error toasts
+        self.assertIn('window.addEventListener("error"', app_js)
+        self.assertIn('window.addEventListener("unhandledrejection"', app_js)
+        self.assertIn("showGlobalErrorToast(", app_js)
+
 
 if __name__ == "__main__":
     unittest.main()
