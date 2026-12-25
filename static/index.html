@@ -10,10 +10,10 @@
       try {
         var validModes = { light: 1, dark: 1, auto: 1 };
         var validPalettes = { classic: 1, plum: 1, tokyo: 1, sage: 1 };
-        var raw = localStorage.getItem("atelier_appearance_v1");
+        var raw = localStorage.getItem("tanuki_appearance_v1") || localStorage.getItem("atelier_appearance_v1");
         var prefs = raw ? JSON.parse(raw) : {};
         var mode = String(prefs && prefs.mode || "").trim().toLowerCase();
-        if (!mode) mode = String(localStorage.getItem("atelier_theme") || "").trim().toLowerCase();
+        if (!mode) mode = String(localStorage.getItem("tanuki_theme") || localStorage.getItem("atelier_theme") || "").trim().toLowerCase();
         if (mode === "system") mode = "auto";
         if (!validModes[mode]) mode = "light";
         var palette = String(prefs && prefs.palette || "").trim().toLowerCase();

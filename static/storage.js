@@ -1,5 +1,6 @@
 /* Client-owned storage layer: Browser IndexedDB + Personal Google Drive (Zero Server Storage) */
 
+// Kept for backward compatibility so existing users never lose local browser IndexedDB data.
 const DB_NAME = "atelier_wardrobe_v2";
 const DB_VERSION = 2;
 export const DRIVE_FOLDER_NAME = "Tanuki";
@@ -296,16 +297,41 @@ export class GoogleDriveStore {
   }
 
   async _ensureFolderAndFile() {
-    // 1. Prefer "Tanuki"; detect legacy "Atelier Wardrobe" without silently renaming it.
+    // 1. Prefer "Tanuki"; avoid letting an empty "Tanuki" folder hide a populated legacy "Atelier Wardrobe" folder.
     const tanukiFolder = await this._findDriveFolderByName(DRIVE_FOLDER_NAME);
+    const findDataInFolder = async (folderId) => {
+      const tanukiFile = await this._findDriveFileByName(DRIVE_DATA_FILENAME, folderId);
+      if (tanukiFile) return { file: tanukiFile, name: DRIVE_DATA_FILENAME };
+      const legacyFile = await this._findDriveFileByName(LEGACY_DRIVE_DATA_FILENAME, folderId);
+      if (legacyFile) return { file: legacyFile, name: LEGACY_DRIVE_DATA_FILENAME };
+      return null;
+    };
+
+    let selectedFile = null;
     if (tanukiFolder) {
-      this.folderId = tanukiFolder.id;
-      this.folderName = DRIVE_FOLDER_NAME;
+      const tanukiData = await findDataInFolder(tanukiFolder.id);
+      if (tanukiData) {
+        this.folderId = tanukiFolder.id;
+        this.folderName = DRIVE_FOLDER_NAME;
+        selectedFile = tanukiData;
+      } else {
+        const legacyFolder = await this._findDriveFolderByName(LEGACY_DRIVE_FOLDER_NAME);
+        const legacyData = legacyFolder ? await findDataInFolder(legacyFolder.id) : null;
+        if (legacyFolder && legacyData) {
+          this.folderId = legacyFolder.id;
+          this.folderName = LEGACY_DRIVE_FOLDER_NAME;
+          selectedFile = legacyData;
+        } else {
+          this.folderId = tanukiFolder.id;
+          this.folderName = DRIVE_FOLDER_NAME;
+        }
+      }
     } else {
       const legacyFolder = await this._findDriveFolderByName(LEGACY_DRIVE_FOLDER_NAME);
       if (legacyFolder) {
         this.folderId = legacyFolder.id;
         this.folderName = LEGACY_DRIVE_FOLDER_NAME;
+        selectedFile = await findDataInFolder(legacyFolder.id);
       } else {
         const createRes = await this._driveFetch("https://www.googleapis.com/drive/v3/files", {
           method: "POST",
@@ -321,20 +347,12 @@ export class GoogleDriveStore {
       }
     }
 
-    // 2. Prefer tanuki-wardrobe.json; detect legacy atelier-wardrobe.json without silently renaming it.
-    const tanukiFile = await this._findDriveFileByName(DRIVE_DATA_FILENAME, this.folderId);
-    if (tanukiFile) {
-      this.fileId = tanukiFile.id;
-      this.fileName = DRIVE_DATA_FILENAME;
+    if (selectedFile) {
+      this.fileId = selectedFile.file.id;
+      this.fileName = selectedFile.name;
     } else {
-      const legacyFile = await this._findDriveFileByName(LEGACY_DRIVE_DATA_FILENAME, this.folderId);
-      if (legacyFile) {
-        this.fileId = legacyFile.id;
-        this.fileName = LEGACY_DRIVE_DATA_FILENAME;
-      } else {
-        this.fileId = null;
-        this.fileName = DRIVE_DATA_FILENAME;
-      }
+      this.fileId = null;
+      this.fileName = DRIVE_DATA_FILENAME;
     }
 
     this.hasLegacyNames =
@@ -347,26 +365,30 @@ export class GoogleDriveStore {
     let renamedFile = false;
 
     if (this.folderId && this.folderName !== DRIVE_FOLDER_NAME) {
-      await this._driveFetch(`https://www.googleapis.com/drive/v3/files/${this.folderId}`, {
+      const res = await this._driveFetch(`https://www.googleapis.com/drive/v3/files/${this.folderId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: DRIVE_FOLDER_NAME }),
       });
-      this.folderName = DRIVE_FOLDER_NAME;
-      renamedFolder = true;
+      const updated = await res.json().catch(() => ({}));
+      this.folderName = updated.name || DRIVE_FOLDER_NAME;
+      renamedFolder = this.folderName === DRIVE_FOLDER_NAME;
     }
 
     if (this.fileId && this.fileName !== DRIVE_DATA_FILENAME) {
-      await this._driveFetch(`https://www.googleapis.com/drive/v3/files/${this.fileId}`, {
+      const res = await this._driveFetch(`https://www.googleapis.com/drive/v3/files/${this.fileId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: DRIVE_DATA_FILENAME }),
       });
-      this.fileName = DRIVE_DATA_FILENAME;
-      renamedFile = true;
+      const updated = await res.json().catch(() => ({}));
+      this.fileName = updated.name || DRIVE_DATA_FILENAME;
+      renamedFile = this.fileName === DRIVE_DATA_FILENAME;
     }
 
-    this.hasLegacyNames = false;
+    this.hasLegacyNames =
+      this.folderName !== DRIVE_FOLDER_NAME ||
+      Boolean(this.fileId && this.fileName !== DRIVE_DATA_FILENAME);
     return {
       folderName: this.folderName,
       fileName: this.fileName,
@@ -411,7 +433,7 @@ export class GoogleDriveStore {
       calendar_logs: Array.isArray(calendar_logs) ? calendar_logs : [],
     });
 
-    const boundary = `atelier_sync_${Math.random().toString(36).slice(2)}`;
+    const boundary = `tanuki_sync_${Math.random().toString(36).slice(2)}`;
     const metadata = this.fileId
       ? { name: this.fileName, mimeType: "application/json" }
       : { name: DRIVE_DATA_FILENAME, mimeType: "application/json", parents: [this.folderId] };

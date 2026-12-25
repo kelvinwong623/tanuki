@@ -1,0 +1,23 @@
+#!/bin/sh
+set -e
+
+echo "[pre-commit] Running Tanuki JS syntax checks & unit test suite..."
+
+if command -v node >/dev/null 2>&1; then
+  node --check static/app.js
+  node --check static/storage.js
+  node --check static/wardrobe_utils.js
+  node --check static/calendar_utils.js
+  node --check static/theme_system.js
+fi
+
+if command -v python >/dev/null 2>&1; then
+  python -m unittest discover -s tests -v
+elif command -v python3 >/dev/null 2>&1; then
+  python3 -m unittest discover -s tests -v
+else
+  echo "[pre-commit] ERROR: Python interpreter not found in PATH." >&2
+  exit 1
+fi
+
+echo "[pre-commit] All checks passed!"

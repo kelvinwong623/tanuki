@@ -398,9 +398,9 @@ export async function onRequest(context) {
 
       if (path === "/api/quota") {
         const userEmail = String(
-          request.headers.get("X-Atelier-User-Email") || url.searchParams.get("email") || ""
+          request.headers.get("X-Tanuki-User-Email") || request.headers.get("X-Atelier-User-Email") || url.searchParams.get("email") || ""
         );
-        const devTier = request.headers.get("X-Atelier-Dev-Tier");
+        const devTier = request.headers.get("X-Tanuki-Dev-Tier") || request.headers.get("X-Atelier-Dev-Tier");
         const access = evaluateAccess(userEmail, env, devTier);
         if (!access.allowed) {
           return jsonResponse(403, access);
@@ -417,9 +417,9 @@ export async function onRequest(context) {
 
       if (path === "/api/admin/usage") {
         const userEmail = String(
-          request.headers.get("X-Atelier-User-Email") || url.searchParams.get("email") || ""
+          request.headers.get("X-Tanuki-User-Email") || request.headers.get("X-Atelier-User-Email") || url.searchParams.get("email") || ""
         );
-        const devTier = request.headers.get("X-Atelier-Dev-Tier");
+        const devTier = request.headers.get("X-Tanuki-Dev-Tier") || request.headers.get("X-Atelier-Dev-Tier");
         const access = evaluateAccess(userEmail, env, devTier);
         if (!access.allowed || !access.is_admin) {
           return jsonResponse(403, { error: "Admin access required." });
@@ -502,9 +502,9 @@ export async function onRequest(context) {
 
       if (path === "/api/admin/usage/reset") {
         const userEmail = String(
-          request.headers.get("X-Atelier-User-Email") || body.user_email || ""
+          request.headers.get("X-Tanuki-User-Email") || request.headers.get("X-Atelier-User-Email") || body.user_email || ""
         );
-        const devTier = request.headers.get("X-Atelier-Dev-Tier");
+        const devTier = request.headers.get("X-Tanuki-Dev-Tier") || request.headers.get("X-Atelier-Dev-Tier");
         const access = evaluateAccess(userEmail, env, devTier);
         if (!access.allowed || !access.is_admin) {
           return jsonResponse(403, { error: "Admin access required." });
@@ -519,9 +519,9 @@ export async function onRequest(context) {
       let access = null;
       if (path === "/api/ai/verify-key" || path === "/api/ai/check-features" || path === "/api/analyze" || path === "/api/match-outfit-photo" || path === "/api/shop-fit-check" || path === "/api/studio-photo" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon" || path === "/api/outfit-tryon") {
         const userEmail = String(
-          request.headers.get("X-Atelier-User-Email") || body.user_email || ""
+          request.headers.get("X-Tanuki-User-Email") || request.headers.get("X-Atelier-User-Email") || body.user_email || ""
         );
-        const devTier = request.headers.get("X-Atelier-Dev-Tier");
+        const devTier = request.headers.get("X-Tanuki-Dev-Tier") || request.headers.get("X-Atelier-Dev-Tier");
         access = evaluateAccess(userEmail, env, devTier);
         if (!access.allowed) {
           return jsonResponse(403, access);

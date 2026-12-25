@@ -1,4 +1,4 @@
-"""Stateless HTTP server and compute-only API for Atelier Wardrobe.
+"""Stateless HTTP server and compute-only API for Tanuki.
 
 Zero user wardrobe data, photos, or accounts are stored on the server.
 All user wardrobe items, images, and saved outfits reside exclusively
@@ -378,13 +378,13 @@ def _apply_vision_usage_tracking(
     return get_user_usage(email, access)
 
 
-class AtelierStatelessHandler(BaseHTTPRequestHandler):
+class TanukiStatelessHandler(BaseHTTPRequestHandler):
     """Thread-safe stateless HTTP request handler."""
 
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:
-        if os.environ.get("ATELIER_QUIET") != "1":
+        if os.environ.get("TANUKI_QUIET") != "1" and os.environ.get("ATELIER_QUIET") != "1":
             super().log_message(format, *args)
 
     def _send_json(self, status: int, payload: Any) -> None:
@@ -477,11 +477,12 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
 
             if path == "/api/quota":
                 user_email = str(
-                    self.headers.get("X-Atelier-User-Email")
+                    self.headers.get("X-Tanuki-User-Email")
+                    or self.headers.get("X-Atelier-User-Email")
                     or (query.get("email") or [""])[0]
                     or ""
                 )
-                dev_tier = self.headers.get("X-Atelier-Dev-Tier")
+                dev_tier = self.headers.get("X-Tanuki-Dev-Tier") or self.headers.get("X-Atelier-Dev-Tier")
                 access = evaluate_access(user_email, dev_tier_override=dev_tier)
                 if not access["allowed"]:
                     self._send_json(403, access)
@@ -502,11 +503,12 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
 
             if path == "/api/admin/usage":
                 user_email = str(
-                    self.headers.get("X-Atelier-User-Email")
+                    self.headers.get("X-Tanuki-User-Email")
+                    or self.headers.get("X-Atelier-User-Email")
                     or (query.get("email") or [""])[0]
                     or ""
                 )
-                dev_tier = self.headers.get("X-Atelier-Dev-Tier")
+                dev_tier = self.headers.get("X-Tanuki-Dev-Tier") or self.headers.get("X-Atelier-Dev-Tier")
                 access = evaluate_access(user_email, dev_tier_override=dev_tier)
                 if not access["allowed"] or not access.get("is_admin"):
                     self._send_json(403, {"error": "Admin access required."})
@@ -614,11 +616,12 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
 
             if path == "/api/admin/usage/reset":
                 user_email = str(
-                    self.headers.get("X-Atelier-User-Email")
+                    self.headers.get("X-Tanuki-User-Email")
+                    or self.headers.get("X-Atelier-User-Email")
                     or body.get("user_email")
                     or ""
                 )
-                dev_tier = self.headers.get("X-Atelier-Dev-Tier")
+                dev_tier = self.headers.get("X-Tanuki-Dev-Tier") or self.headers.get("X-Atelier-Dev-Tier")
                 access = evaluate_access(user_email, dev_tier_override=dev_tier)
                 if not access["allowed"] or not access.get("is_admin"):
                     self._send_json(403, {"error": "Admin access required."})
@@ -645,11 +648,12 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 "/api/outfit-tryon",
             ):
                 user_email = str(
-                    self.headers.get("X-Atelier-User-Email")
+                    self.headers.get("X-Tanuki-User-Email")
+                    or self.headers.get("X-Atelier-User-Email")
                     or body.get("user_email")
                     or ""
                 )
-                dev_tier = self.headers.get("X-Atelier-Dev-Tier")
+                dev_tier = self.headers.get("X-Tanuki-Dev-Tier") or self.headers.get("X-Atelier-Dev-Tier")
                 access = evaluate_access(user_email, dev_tier_override=dev_tier)
                 if not access["allowed"]:
                     self._send_json(403, access)
@@ -1463,10 +1467,13 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": msg})
 
 
+AtelierStatelessHandler = TanukiStatelessHandler
+
+
 def run_server(host: str = "0.0.0.0", port: int = 8080) -> None:
     """Start the stateless HTTP server."""
-    server = ThreadingHTTPServer((host, port), AtelierStatelessHandler)
-    print(f"Atelier Wardrobe (Zero-Server-Storage) running on http://{host}:{port}", flush=True)
+    server = ThreadingHTTPServer((host, port), TanukiStatelessHandler)
+    print(f"Tanuki (Zero-Server-Storage) running on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

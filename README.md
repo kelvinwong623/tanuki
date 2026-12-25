@@ -112,8 +112,17 @@ tanuki/
 │   ├── api/[[path]].js     # Catch-all /api/* router
 │   └── _lib/               # Parity mirrors of app/*.py
 ├── tests/
-│   └── test_app.py         # 23 end-to-end Python + Node parity + scale tests
-├── server.py               # Local stateless HTTP server
+│   ├── helpers.py                  # Shared ephemeral server fixture & API helpers
+│   ├── test_access_and_quotas.py   # Tiers, allowlists, dual-key quotas & spend caps
+│   ├── test_ai_providers_and_keys.py # Provider routing, discovery fallback & key ping
+│   ├── test_wardrobe_and_upload.py # Multi-color, quality score, batch cap/delete & stale metadata
+│   ├── test_stylist_and_tryon.py   # About Me profile, prompt injection & virtual try-on
+│   ├── test_calendar_and_shopping.py # Calendar utils, outfit photo match & Shop Fit Check
+│   ├── test_storage_and_drive.py   # Drive Tanuki rename approval flow & modal integrity
+│   └── test_cloudflare_parity.py   # Cloudflare Pages Functions parity checks
+├── .githooks/
+│   └── pre-commit          # Runs JS syntax checks + full unittest suite before every commit
+├── server.py               # Local stateless HTTP server (`TanukiStatelessHandler`)
 ├── wrangler.toml           # Cloudflare Pages & USAGE_QUOTA_KV config
 ├── README.md               # This file
 └── AGENTS.md               # Engineering & AI-agent continuity handbook
@@ -149,10 +158,12 @@ tanuki/
    python server.py
    ```
    Defaults to `http://0.0.0.0:8080` (override with `HOST=127.0.0.1` and `PORT=8765`).
-3. **Run the full test suite (23 unit, parity, and 212-piece scale tests):**
+3. **Enable the pre-commit test hook and run the full test suite (`24` tests across `7` modules):**
    ```bash
+   git config core.hooksPath .githooks
    python -m unittest discover -s tests -v
    ```
+   *(Every `git commit` then automatically runs `node --check` on frontend JS modules plus the full Python/Node test suite before allowing the commit.)*
 4. **Access your wardrobe data:** Sign in to the live site (or your local instance with Google OAuth configured) using your Google account—your closet, outfits, calendar logs, and settings sync automatically from Google Drive (`Tanuki/tanuki-wardrobe.json` or legacy `Atelier Wardrobe/atelier-wardrobe.json`).
 5. **Starting a fresh AI / Antigravity conversation on another machine:** Open the cloned repo as your workspace and ask the agent to read `README.md`, `AGENTS.md`, and run `git log -n 15 --oneline`. That restores full architecture context, design invariants, and recent milestone history immediately without needing the old chat transcript.
 

@@ -69,7 +69,7 @@ def search_cities(query: str, limit: int = 8) -> List[Dict[str, Any]]:
             + urllib.parse.quote(clean)
             + f"&count={max(1, min(12, limit))}&language=en&format=json"
         )
-        req = urllib.request.Request(geo_url, headers={"User-Agent": "AtelierWardrobe/1.0"})
+        req = urllib.request.Request(geo_url, headers={"User-Agent": "Tanuki/1.0"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             geo_data = json.loads(resp.read().decode("utf-8"))
         results = geo_data.get("results") or []
@@ -212,7 +212,7 @@ def fetch_weather_for_coords(lat: float, lon: float, display_name: str = "", dat
         "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code,wind_speed_10m_max"
         "&forecast_days=16&timezone=auto&temperature_unit=fahrenheit&wind_speed_unit=mph"
     )
-    wx_req = urllib.request.Request(wx_url, headers={"User-Agent": "AtelierWardrobe/1.0"})
+    wx_req = urllib.request.Request(wx_url, headers={"User-Agent": "Tanuki/1.0"})
     with urllib.request.urlopen(wx_req, timeout=6) as resp:
         wx_data = json.loads(resp.read().decode("utf-8"))
 

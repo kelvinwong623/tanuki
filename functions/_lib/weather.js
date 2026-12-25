@@ -56,7 +56,7 @@ export async function searchCities(query, limit = 8) {
       "https://geocoding-api.open-meteo.com/v1/search?name=" +
       encodeURIComponent(clean) +
       `&count=${Math.max(1, Math.min(12, limit))}&language=en&format=json`;
-    const resp = await fetch(geoUrl, { headers: { "User-Agent": "AtelierWardrobe/1.0" } });
+    const resp = await fetch(geoUrl, { headers: { "User-Agent": "Tanuki/1.0" } });
     if (resp.ok) {
       const geoData = await resp.json();
       const formatted = (geoData.results || []).filter((r) => r.name).map(formatCityEntry);
@@ -92,7 +92,7 @@ export async function fetchWeatherForCoords(lat, lon, displayName = "", dateStr 
     "&current=temperature_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m" +
     "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code,wind_speed_10m_max" +
     "&forecast_days=16&timezone=auto&temperature_unit=fahrenheit&wind_speed_unit=mph";
-  const resp = await fetch(wxUrl, { headers: { "User-Agent": "AtelierWardrobe/1.0" } });
+  const resp = await fetch(wxUrl, { headers: { "User-Agent": "Tanuki/1.0" } });
   if (!resp.ok) throw new Error("Weather lookup failed.");
   const wxData = await resp.json();
 

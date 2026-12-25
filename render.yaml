@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: atelier-wardrobe
+    name: tanuki
     runtime: python
     buildCommand: ""
     startCommand: python server.py

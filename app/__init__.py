@@ -1,1 +1,1 @@
-"""Atelier Wardrobe & AI Stylist backend package."""
+"""Tanuki — AI Wardrobe & Outfit Stylist backend package."""

@@ -1,4 +1,4 @@
-/* Atelier Wardrobe & AI Stylist Frontend (Zero-Server-Storage Architecture) */
+/* Tanuki — Smart Wardrobe & AI Outfit Stylist Frontend (Zero-Server-Storage Architecture) */
 
 import {
   CURRENT_SCHEMA_VERSION,
@@ -38,6 +38,17 @@ import {
   summarizeStaleWardrobe,
 } from "./wardrobe_utils.js";
 
+function getLegacyPref(store, key) {
+  const cur = store.getItem(key);
+  if (cur !== null) return cur;
+  return key.startsWith("tanuki_") ? store.getItem("atelier_" + key.slice(7)) : null;
+}
+
+function removePrefWithLegacy(store, key) {
+  store.removeItem(key);
+  if (key.startsWith("tanuki_")) store.removeItem("atelier_" + key.slice(7));
+}
+
 function normalizeModePref(rawMode) {
   const clean = String(rawMode || "").trim().toLowerCase();
   const mapped = clean === "system" ? "auto" : clean;
@@ -51,8 +62,8 @@ function normalizePalettePref(rawPalette, fallback = "classic") {
 
 function readInitialAppearancePrefs() {
   const saved = loadSavedAppearance();
-  const hasV1 = Boolean(localStorage.getItem("atelier_appearance_v1"));
-  const legacyMode = localStorage.getItem("atelier_theme");
+  const hasV1 = Boolean(getLegacyPref(localStorage, "tanuki_appearance_v1"));
+  const legacyMode = getLegacyPref(localStorage, "tanuki_theme");
   const mode = hasV1 ? saved.mode : normalizeModePref(legacyMode || saved.mode);
   const palette = normalizePalettePref(saved.palette, "classic");
   return {
@@ -211,10 +222,10 @@ const state = {
     scan_photo_mode: "free-cutout",
     custom_subcategories: {},
     ...readInitialAppearancePrefs(),
-    font_size: localStorage.getItem("atelier_font_size") || "md",
-    compact_grid: localStorage.getItem("atelier_compact_grid") === "true",
+    font_size: getLegacyPref(localStorage, "tanuki_font_size") || "md",
+    compact_grid: getLegacyPref(localStorage, "tanuki_compact_grid") === "true",
     default_view: "wardrobe",
-    explore_model_gender: localStorage.getItem("atelier_explore_gender") || "female",
+    explore_model_gender: getLegacyPref(localStorage, "tanuki_explore_gender") || "female",
     explore_model_photo: "",
     about_me: { ...DEFAULT_ABOUT_ME },
     saved_trends: [],
@@ -314,14 +325,14 @@ function hasFeature(featureKey) {
 }
 
 async function api(path, options = {}) {
-  const devOverride = isAdminOrDeveloper() ? localStorage.getItem("atelier_dev_tier_override") : null;
+  const devOverride = isAdminOrDeveloper() ? getLegacyPref(localStorage, "tanuki_dev_tier_override") : null;
   const accessToken = state.gdrive?.accessToken;
   const headers = {
     "Content-Type": "application/json",
-    ...(state.access?.email ? { "X-Atelier-User-Email": state.access.email } : {}),
+    ...(state.access?.email ? { "X-Tanuki-User-Email": state.access.email } : {}),
     ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
     ...(devOverride === "0" || devOverride === "1" || devOverride === "2" || devOverride === "3"
-      ? { "X-Atelier-Dev-Tier": devOverride }
+      ? { "X-Tanuki-Dev-Tier": devOverride }
       : {}),
     ...(options.headers || {}),
   };
@@ -657,10 +668,10 @@ function migrateSettings(raw = {}, fallbacks = {}) {
     theme_light_palette: ap.lightPalette,
     theme_dark_palette: ap.darkPalette,
     theme_light_wells: ap.lightWells,
-    font_size: s.font_size || localStorage.getItem("atelier_font_size") || "md",
-    compact_grid: s.compact_grid ?? (localStorage.getItem("atelier_compact_grid") === "true"),
+    font_size: s.font_size || getLegacyPref(localStorage, "tanuki_font_size") || "md",
+    compact_grid: s.compact_grid ?? (getLegacyPref(localStorage, "tanuki_compact_grid") === "true"),
     default_view: s.default_view || "wardrobe",
-    explore_model_gender: s.explore_model_gender || localStorage.getItem("atelier_explore_gender") || "female",
+    explore_model_gender: s.explore_model_gender || getLegacyPref(localStorage, "tanuki_explore_gender") || "female",
     explore_model_photo: s.explore_model_photo || "",
     about_me: normalizeAboutMe(s.about_me),
     saved_trends: Array.isArray(s.saved_trends) ? s.saved_trends : [],
@@ -1598,10 +1609,10 @@ function applyAppearanceSettings() {
   document.documentElement.style.setProperty("--base-font-size", FONT_SIZE_MAP[fontSize] || "15px");
   document.documentElement.dataset.compact = compact ? "true" : "false";
 
-  localStorage.setItem("atelier_theme", resolved.mode);
-  localStorage.setItem("atelier_font_size", fontSize);
-  localStorage.setItem("atelier_compact_grid", compact ? "true" : "false");
-  localStorage.setItem("atelier_explore_gender", exploreGender);
+  localStorage.setItem("tanuki_theme", resolved.mode);
+  localStorage.setItem("tanuki_font_size", fontSize);
+  localStorage.setItem("tanuki_compact_grid", compact ? "true" : "false");
+  localStorage.setItem("tanuki_explore_gender", exploreGender);
 
   $$("#theme-pills [data-theme-choice], #auth-theme-pills [data-theme-choice], #gate-theme-pills [data-theme-choice], #setup-theme-pills [data-theme-choice]").forEach((btn) => {
     const btnMode = normalizeModePref(btn.dataset.themeChoice);
@@ -1738,17 +1749,17 @@ async function bootstrap() {
   $("#dev-test-signin-wrap").classList.toggle("hidden", !isLocalHost);
 
   // Every visitor starts on the Blocked / Password Gate page until unlocked
-  const unlocked = sessionStorage.getItem("atelier_site_unlocked") === "true";
+  const unlocked = getLegacyPref(sessionStorage, "tanuki_site_unlocked") === "true";
   if (!unlocked) {
     showBlockedScreen();
     return;
   }
 
   // If already unlocked in this session, auto-resume local/guest session or show Sign-In page
-  const lastMode = localStorage.getItem("atelier_last_storage_mode");
+  const lastMode = getLegacyPref(localStorage, "tanuki_last_storage_mode");
   if (lastMode === "local") {
     const existing = await LocalBrowserStore.loadAll().catch(() => ({ settings: null }));
-    const storedEmail = existing?.settings?.email || localStorage.getItem("atelier_last_email") || "";
+    const storedEmail = existing?.settings?.email || getLegacyPref(localStorage, "tanuki_last_email") || "";
     if (storedEmail === "guest@local.browser") {
       await enterGuestMode(true);
       return;
@@ -1836,19 +1847,19 @@ async function enterLocalStorage(overrideEmail = "") {
 
   const access = await verifyAccountAccess(emailInput);
   if (!access.allowed) {
-    localStorage.removeItem("atelier_last_storage_mode");
-    localStorage.removeItem("atelier_last_email");
+    removePrefWithLegacy(localStorage, "tanuki_last_storage_mode");
+    removePrefWithLegacy(localStorage, "tanuki_last_email");
     showAuthScreen(emailInput, access.error);
     return false;
   }
 
   state.access = access;
-  localStorage.setItem("atelier_last_email", access.email);
+  localStorage.setItem("tanuki_last_email", access.email);
 
   const existing = await LocalBrowserStore.loadAll();
   state.storageMode = "local";
   state.gdrive = null;
-  localStorage.setItem("atelier_last_storage_mode", "local");
+  localStorage.setItem("tanuki_last_storage_mode", "local");
 
   const sameAccount = (existing.settings?.email || "").toLowerCase() === access.email;
   const isExistingAccount = Boolean(
@@ -1878,10 +1889,10 @@ async function enterLocalStorage(overrideEmail = "") {
     theme_light_palette: localAppearance.lightPalette,
     theme_dark_palette: localAppearance.darkPalette,
     theme_light_wells: localAppearance.lightWells,
-    font_size: (sameAccount && existing.settings?.font_size) || localStorage.getItem("atelier_font_size") || "md",
-    compact_grid: sameAccount ? Boolean(existing.settings?.compact_grid) : (localStorage.getItem("atelier_compact_grid") === "true"),
+    font_size: (sameAccount && existing.settings?.font_size) || getLegacyPref(localStorage, "tanuki_font_size") || "md",
+    compact_grid: sameAccount ? Boolean(existing.settings?.compact_grid) : (getLegacyPref(localStorage, "tanuki_compact_grid") === "true"),
     default_view: (sameAccount && existing.settings?.default_view) || "wardrobe",
-    explore_model_gender: (sameAccount && existing.settings?.explore_model_gender) || localStorage.getItem("atelier_explore_gender") || "female",
+    explore_model_gender: (sameAccount && existing.settings?.explore_model_gender) || getLegacyPref(localStorage, "tanuki_explore_gender") || "female",
     explore_model_photo: (sameAccount && existing.settings?.explore_model_photo) || "",
     about_me: normalizeAboutMe(sameAccount ? existing.settings?.about_me : null),
     saved_trends: (sameAccount && Array.isArray(existing.settings?.saved_trends) && existing.settings.saved_trends) || [],
@@ -1906,8 +1917,8 @@ async function enterGuestMode(silentResume = false) {
   state.access = access;
   state.storageMode = "local";
   state.gdrive = null;
-  localStorage.setItem("atelier_last_storage_mode", "local");
-  localStorage.setItem("atelier_last_email", access.email);
+  localStorage.setItem("tanuki_last_storage_mode", "local");
+  localStorage.setItem("tanuki_last_email", access.email);
 
   const existing = await LocalBrowserStore.loadAll();
   const isGuestData = !existing.settings?.email || existing.settings.email === "guest@local.browser";
@@ -1935,10 +1946,10 @@ async function enterGuestMode(silentResume = false) {
     theme_light_palette: guestAppearance.lightPalette,
     theme_dark_palette: guestAppearance.darkPalette,
     theme_light_wells: guestAppearance.lightWells,
-    font_size: (isGuestData && existing.settings?.font_size) || localStorage.getItem("atelier_font_size") || "md",
+    font_size: (isGuestData && existing.settings?.font_size) || getLegacyPref(localStorage, "tanuki_font_size") || "md",
     compact_grid: isGuestData ? Boolean(existing.settings?.compact_grid) : false,
     default_view: (isGuestData && existing.settings?.default_view) || "wardrobe",
-    explore_model_gender: (isGuestData && existing.settings?.explore_model_gender) || localStorage.getItem("atelier_explore_gender") || "female",
+    explore_model_gender: (isGuestData && existing.settings?.explore_model_gender) || getLegacyPref(localStorage, "tanuki_explore_gender") || "female",
     explore_model_photo: (isGuestData && existing.settings?.explore_model_photo) || "",
     about_me: normalizeAboutMe(isGuestData ? existing.settings?.about_me : null),
     saved_trends: (isGuestData && Array.isArray(existing.settings?.saved_trends) && existing.settings.saved_trends) || [],
@@ -1966,21 +1977,21 @@ async function enterGoogleDriveStorage(clientId) {
   if (!cleanId) {
     throw new Error("Google Sign-In is not configured on this host yet. You can use Continue as Guest for local storage.");
   }
-  localStorage.setItem("atelier_google_client_id", cleanId);
+  localStorage.setItem("tanuki_google_client_id", cleanId);
   const drive = new GoogleDriveStore(cleanId);
   const profile = await drive.connect("consent");
 
   const access = await verifyAccountAccess(profile.email || "");
   if (!access.allowed) {
     drive.disconnect();
-    localStorage.removeItem("atelier_last_storage_mode");
-    localStorage.removeItem("atelier_last_email");
+    removePrefWithLegacy(localStorage, "tanuki_last_storage_mode");
+    removePrefWithLegacy(localStorage, "tanuki_last_email");
     showAuthScreen(profile.email || "", access.error);
     return;
   }
 
   state.access = access;
-  localStorage.setItem("atelier_last_email", access.email);
+  localStorage.setItem("tanuki_last_email", access.email);
 
   const [driveLoaded, localLoaded] = await Promise.all([
     drive.loadAll(),
@@ -1999,7 +2010,7 @@ async function enterGoogleDriveStorage(clientId) {
   if (hasDriveAccount) {
     state.storageMode = "gdrive";
     state.gdrive = drive;
-    localStorage.setItem("atelier_last_storage_mode", "gdrive");
+    localStorage.setItem("tanuki_last_storage_mode", "gdrive");
     state.settings = migrateSettings(driveLoaded.settings, {
       name: profile.name || access.email.split("@")[0],
       email: access.email,
@@ -2046,10 +2057,10 @@ async function enterGoogleDriveStorage(clientId) {
     auto_studio_photos: true,
     custom_subcategories: {},
     ...readInitialAppearancePrefs(),
-    font_size: localStorage.getItem("atelier_font_size") || "md",
-    compact_grid: localStorage.getItem("atelier_compact_grid") === "true",
+    font_size: getLegacyPref(localStorage, "tanuki_font_size") || "md",
+    compact_grid: getLegacyPref(localStorage, "tanuki_compact_grid") === "true",
     default_view: "wardrobe",
-    explore_model_gender: localStorage.getItem("atelier_explore_gender") || "female",
+    explore_model_gender: getLegacyPref(localStorage, "tanuki_explore_gender") || "female",
     about_me: { ...DEFAULT_ABOUT_ME },
     scan_photo_mode: "free-cutout",
     setup_completed: false,
@@ -2128,7 +2139,17 @@ function updateStorageIndicators() {
 const DRIVE_RENAME_DEFERRED_KEY = "tanuki_drive_rename_deferred";
 
 function maybePromptDriveRename({ force = false } = {}) {
-  if (state.storageMode !== "gdrive" || !state.gdrive?.hasLegacyNames) return;
+  if (state.storageMode !== "gdrive" || !state.gdrive) {
+    if (force) toast("Connect Google Drive first to rename your Drive folder.", true);
+    return;
+  }
+  if (!state.gdrive.hasLegacyNames) {
+    updateStorageIndicators();
+    if (force) {
+      toast(`Your Google Drive storage is already using ${DRIVE_FOLDER_NAME}/${DRIVE_DATA_FILENAME}.`);
+    }
+    return;
+  }
   if (!force && localStorage.getItem(DRIVE_RENAME_DEFERRED_KEY) === "1") return;
   const currentEl = $("#drive-rename-current-path");
   const targetEl = $("#drive-rename-target-path");
@@ -2158,7 +2179,7 @@ function updateStarterSeedButton() {
 
 function getDevTierOverride() {
   if (!isAdminOrDeveloper()) return null;
-  const raw = localStorage.getItem("atelier_dev_tier_override");
+  const raw = getLegacyPref(localStorage, "tanuki_dev_tier_override");
   return raw === "0" ? 0 : raw === "1" ? 1 : raw === "2" ? 2 : 3;
 }
 
@@ -2636,7 +2657,7 @@ async function loadAdminUsage() {
   const wrapEl = $("#admin-usage-table-wrap");
   try {
     const data = await api("/api/admin/usage", {
-      headers: { "X-Atelier-Dev-Tier": "3" },
+      headers: { "X-Tanuki-Dev-Tier": "3" },
     });
     state.adminUsage = data;
     renderAdminUsage();
@@ -2655,7 +2676,7 @@ async function resetAdminUserQuota(email, resetSpend = false) {
   try {
     await api("/api/admin/usage/reset", {
       method: "POST",
-      headers: { "X-Atelier-Dev-Tier": "3" },
+      headers: { "X-Tanuki-Dev-Tier": "3" },
       body: JSON.stringify({ email: target, reset_spend: Boolean(resetSpend) }),
     });
     await Promise.all([loadUserQuota(), loadAdminUsage()]);
@@ -3679,7 +3700,7 @@ function renderWardrobe() {
   });
 
   if (!state.wardrobeViewMode) {
-    state.wardrobeViewMode = localStorage.getItem("atelier_wardrobe_view_mode") || "grid";
+    state.wardrobeViewMode = getLegacyPref(localStorage, "tanuki_wardrobe_view_mode") || "grid";
   }
   const isListMode = state.wardrobeViewMode === "list";
   const grid = $("#wardrobe-grid");
@@ -4263,6 +4284,11 @@ function openItemModal(itemId) {
   });
 
   $("#item-modal").classList.remove("hidden");
+}
+
+function openModal(id) {
+  const el = $(`#${id}`);
+  if (el) el.classList.remove("hidden");
 }
 
 function closeModal(id) {
@@ -8728,7 +8754,7 @@ function bindEvents() {
         $("#site-password-input").select();
         return;
       }
-      sessionStorage.setItem("atelier_site_unlocked", "true");
+      sessionStorage.setItem("tanuki_site_unlocked", "true");
       showAuthScreen();
       toast("Website unlocked! Choose how to sign in.");
     } catch (err) {
@@ -8784,10 +8810,10 @@ function bindEvents() {
         state.gdrive = null;
       }
       state.storageMode = "local";
-      localStorage.setItem("atelier_last_storage_mode", "local");
+      localStorage.setItem("tanuki_last_storage_mode", "local");
     } else {
       state.storageMode = "gdrive";
-      localStorage.setItem("atelier_last_storage_mode", "gdrive");
+      localStorage.setItem("tanuki_last_storage_mode", "gdrive");
     }
 
     applyAppearanceSettings();
@@ -8857,10 +8883,10 @@ function bindEvents() {
     }
   }
 
-  applySidebarCollapsed(localStorage.getItem("atelier_sidebar_collapsed") === "true");
+  applySidebarCollapsed(getLegacyPref(localStorage, "tanuki_sidebar_collapsed") === "true");
   $("#sidebar-toggle-btn")?.addEventListener("click", () => {
     const next = !$("#app-shell")?.classList.contains("sidebar-collapsed");
-    localStorage.setItem("atelier_sidebar_collapsed", next ? "true" : "false");
+    localStorage.setItem("tanuki_sidebar_collapsed", next ? "true" : "false");
     applySidebarCollapsed(next);
   });
 
@@ -8928,7 +8954,7 @@ function bindEvents() {
     const btn = e.target.closest("[data-wardrobe-view]");
     if (!btn) return;
     state.wardrobeViewMode = btn.dataset.wardrobeView === "list" ? "list" : "grid";
-    localStorage.setItem("atelier_wardrobe_view_mode", state.wardrobeViewMode);
+    localStorage.setItem("tanuki_wardrobe_view_mode", state.wardrobeViewMode);
     renderWardrobe();
   });
   $("#category-chips").addEventListener("click", (e) => {
@@ -11402,7 +11428,7 @@ function bindEvents() {
     const pill = e.target.closest(".pill[data-dev-tier]");
     if (!pill || !isAdminOrDeveloper()) return;
     const chosen = ["0", "1", "2", "3"].includes(pill.dataset.devTier) ? pill.dataset.devTier : "3";
-    localStorage.setItem("atelier_dev_tier_override", chosen);
+    localStorage.setItem("tanuki_dev_tier_override", chosen);
     syncUserUI();
     await loadUserQuota();
     if (isAdminOrDeveloper()) {
@@ -12684,7 +12710,7 @@ function bindEvents() {
 
       state.storageMode = "gdrive";
       state.gdrive = drive;
-      localStorage.setItem("atelier_last_storage_mode", "gdrive");
+      localStorage.setItem("tanuki_last_storage_mode", "gdrive");
       state.wardrobe = Array.from(itemMap.values());
       state.outfits = Array.from(outfitMap.values());
       state.calendarLogs = Array.from(logMap.values());
@@ -12722,7 +12748,11 @@ function bindEvents() {
     }
     const confirmBtn = $("#drive-rename-confirm-btn");
     const keepBtn = $("#drive-rename-keep-btn");
-    if (confirmBtn) confirmBtn.disabled = true;
+    const prevLabel = confirmBtn ? confirmBtn.textContent : "";
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "Renaming…";
+    }
     if (keepBtn) keepBtn.disabled = true;
     try {
       await state.gdrive.renameLegacyToTanuki();
@@ -12733,7 +12763,10 @@ function bindEvents() {
     } catch (err) {
       toast(err.message || "Could not rename Google Drive folder.", true);
     } finally {
-      if (confirmBtn) confirmBtn.disabled = false;
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = prevLabel || "Approve & Rename to Tanuki";
+      }
       if (keepBtn) keepBtn.disabled = false;
     }
   });
@@ -12923,8 +12956,8 @@ function bindEvents() {
       state.gdrive.disconnect();
       state.gdrive = null;
     }
-    localStorage.removeItem("atelier_last_storage_mode");
-    localStorage.removeItem("atelier_last_email");
+    removePrefWithLegacy(localStorage, "tanuki_last_storage_mode");
+    removePrefWithLegacy(localStorage, "tanuki_last_email");
     state.wardrobe = [];
     state.outfits = [];
     state.calendarLogs = [];

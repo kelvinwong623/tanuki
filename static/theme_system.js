@@ -5,7 +5,8 @@
  * so they can be imported and tested directly in Node.js ESM.
  */
 
-const STORAGE_KEY = "atelier_appearance_v1";
+const STORAGE_KEY = "tanuki_appearance_v1";
+const LEGACY_STORAGE_KEY = "atelier_appearance_v1";
 const DARK_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
 export const VALID_MODES = Object.freeze(["light", "dark", "auto"]);
@@ -159,7 +160,7 @@ export function loadSavedAppearance() {
     if (typeof localStorage === "undefined") {
       return normalizeAppearance({});
     }
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) {
       return normalizeAppearance({});
     }

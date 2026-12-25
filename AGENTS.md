@@ -11,12 +11,15 @@ When starting work on a new computer or in a fresh AI conversation:
 ## Git & Multi-Machine Continuity Rules
 - Write clear, descriptive Git commit messages stating **what changed and why** so another machine or session immediately understands history from `git log`.
 - Keep `README.md` updated whenever user-facing features, env vars, storage paths, or test counts change.
+- Enable the pre-commit hook on every machine: `git config core.hooksPath .githooks` (automatically runs `node --check` + `python -m unittest discover -s tests -v` before every commit).
 - Run `python -m unittest discover -s tests -v` (plus `node --check` on modified JS files) before committing.
+- Add new tests into the matching feature module under `tests/` (`test_access_and_quotas.py`, `test_ai_providers_and_keys.py`, `test_wardrobe_and_upload.py`, `test_stylist_and_tryon.py`, `test_calendar_and_shopping.py`, `test_storage_and_drive.py`, `test_cloudflare_parity.py`) instead of recreating a monolithic test file.
 - Keep `main` and `redesign/uniqlo-store` synced and pushed to `origin` when shipping verified milestones.
 - **Never commit** `.env`, secrets, API keys, passwords, user wardrobe data, or personal email addresses.
 
 ## Privacy & Storage Invariants
 - **Zero Server Storage:** Never store user accounts, wardrobe items, uploaded photos, saved outfits, or user API keys on the server disk or in a server database.
+- **Naming Continuity:** Use **`Tanuki`** (`tanuki_*`, `X-Tanuki-*`, `TANUKI_*`) for all new code, headers, docs, and storage keys. Legacy `atelier_*` / `X-Atelier-*` / `ATELIER_*` fallbacks and IndexedDB `DB_NAME = "atelier_wardrobe_v2"` are kept strictly for non-destructive backward compatibility so existing user closets, preferences, and Cloudflare env vars never break.
 - All user data stays client-owned in Browser `IndexedDB` (`LocalBrowserStore`) or the user's personal Google Drive (`GoogleDriveStore`, `drive.file` scope).
 - **Drive Naming & Approval:** New users store data at `Tanuki/tanuki-wardrobe.json`. Legacy `Atelier Wardrobe/atelier-wardrobe.json` folders/files must **never** be renamed silently—detect them and require explicit user approval via `#drive-rename-modal` (`renameLegacyToTanuki()`).
 - **Schema vs. Metadata Versioning:** Keep `CURRENT_SCHEMA_VERSION` (`static/storage.js`) and `CURRENT_METADATA_VERSION` (`static/wardrobe_utils.js`) distinct. Bump `CURRENT_METADATA_VERSION` when adding new scan metadata fields so older items are surfaced as `OLDER METADATA` for optional targeted rescanning without invalidating existing photos.

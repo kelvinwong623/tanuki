@@ -1,0 +1,1141 @@
+"""Cloudflare Pages Functions parity tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import unittest
+from io import BytesIO
+from pathlib import Path
+from unittest import mock
+
+from tests.helpers import ROOT, TINY_DATA_URL, TINY_PNG_B64, StatelessServerTestCase, api_req
+
+
+class TestCloudflareParity(StatelessServerTestCase):
+    def test_cloudflare_js_parity(self) -> None:
+        from app.ai_stylist import GEMINI_IMAGE_MODELS, GEMINI_TEXT_VISION_MODELS
+
+        js_ai = (ROOT / "functions" / "_lib" / "ai_stylist.js").read_text(encoding="utf-8")
+        js_router = (ROOT / "functions" / "api" / "[[path]].js").read_text(encoding="utf-8")
+
+        # Verify broken GET blocks were removed from functions/api/[[path]].js and check-features is wired
+        get_section = js_router.split('if (method === "POST")')[0]
+        self.assertNotIn("/api/validate-person-photo", get_section)
+        self.assertNotIn("/api/explore-tryon", get_section)
+        self.assertIn('path === "/api/ai/check-features"', js_router)
+        self.assertIn("checkAiFeatures", js_router)
+        post_section = js_router.split('if (method === "POST")')[1]
+        self.assertIn('path === "/api/validate-person-photo"', post_section)
+        self.assertIn('path === "/api/explore-tryon"', post_section)
+        self.assertIn("timeOfDay", js_router)
+        self.assertIn('["TEXT", "IMAGE"]', js_ai)
+        for m in GEMINI_TEXT_VISION_MODELS:
+            self.assertIn(f'"{m}"', js_ai)
+        for m in GEMINI_IMAGE_MODELS:
+            self.assertIn(f'"{m}"', js_ai)
+        self.assertNotIn('"gemini-2.0-flash"', js_ai)
+        self.assertNotIn('"gemini-2.5-flash"', js_ai)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        js_url = (ROOT / "functions" / "_lib" / "ai_stylist.js").as_uri()
+        router_url = (ROOT / "functions" / "api" / "[[path]].js").as_uri()
+        access_url = (ROOT / "functions" / "_lib" / "access.js").as_uri()
+        quota_url = (ROOT / "functions" / "_lib" / "quota.js").as_uri()
+        bg_url = (ROOT / "static" / "bg_removal.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import * as ai from {json.dumps(js_url)};
+import * as accessMod from {json.dumps(access_url)};
+import * as quotaMod from {json.dumps(quota_url)};
+import * as bgMod from {json.dumps(bg_url)};
+import {{ onRequest }} from {json.dumps(router_url)};
+
+const TEST_ENV = {{
+  ADMIN_EMAILS: "admin@example.test",
+  PAID_TIER_EMAILS: "paid@example.test,admin@example.test",
+  FREE_TIER_EMAILS: "free@example.test",
+}};
+
+// Verify zero hardcoded personal emails in access.js
+assert.equal(accessMod.evaluateAccess("anyone@example.com", {{}}).allowed, false);
+assert.equal(accessMod.evaluateAccess("guest@local.browser", {{}}).allowed, true);
+assert.equal(accessMod.evaluateAccess("guest@local.browser", {{}}).features.owner_ai_key, false);
+assert.equal(accessMod.evaluateAccess("admin@example.test", TEST_ENV).is_admin, true);
+assert.equal(accessMod.evaluateAccess("admin@example.test", TEST_ENV, "1").features.owner_ai_key, false);
+assert.equal(accessMod.evaluateAccess("paid@example.test", TEST_ENV).features.owner_ai_key, true);
+assert.equal(accessMod.evaluateAccess("free@example.test", TEST_ENV).features.owner_ai_key, false);
+
+// Verify static/bg_removal.js pure geometry helpers
+const alpha = new Uint8Array(10 * 10);
+for (let y = 2; y <= 6; y++) {{
+  for (let x = 3; x <= 7; x++) alpha[y * 10 + x] = 255;
+}}
+const bounds = bgMod.computeTrimBounds(alpha, 10, 10, 18);
+assert.equal(bounds.isEmpty, false);
+assert.deepEqual({{ minX: bounds.minX, minY: bounds.minY, maxX: bounds.maxX, maxY: bounds.maxY, width: bounds.width, height: bounds.height }}, {{ minX: 3, minY: 2, maxX: 7, maxY: 6, width: 5, height: 5 }});
+assert.equal(bgMod.computeTrimBounds(new Uint8Array(16), 4, 4, 18).isEmpty, true);
+const rect = bgMod.computeCenteredDrawRect(500, 500, 600, 750, 0.08);
+assert.ok(rect.dw > 0 && rect.dw <= 600 && rect.dh <= 750);
+assert.equal(rect.dw, rect.dh);
+assert.deepEqual(bgMod.computeCenteredDrawRect(0, 10, 600, 750), {{ dx: 0, dy: 0, dw: 0, dh: 0 }});
+
+// Verify /api/health & /api/config expose booleans only (never raw keys)
+const secretEnv = {{
+  ...TEST_ENV,
+  GEMINI_FREE_API_KEY: "CF-SECRET-FREE-111",
+  GEMINI_PAID_API_KEY: "CF-SECRET-PAID-777",
+  OPENAI_API_KEY: "CF-SECRET-OAI-666",
+}};
+const cfgResp = await onRequest({{ request: new Request("https://example.test/api/config"), env: secretEnv }});
+assert.equal(cfgResp.status, 200);
+const cfgText = await cfgResp.text();
+assert.ok(!cfgText.includes("CF-SECRET-FREE-111"));
+assert.ok(!cfgText.includes("CF-SECRET-PAID-777"));
+assert.ok(!cfgText.includes("CF-SECRET-OAI-666"));
+const cfgJson = JSON.parse(cfgText);
+assert.equal(cfgJson.has_server_free_vision_key, true);
+assert.equal(cfgJson.has_server_paid_image_key, true);
+assert.equal(cfgJson.has_server_gemini_key, true);
+assert.equal(cfgJson.has_server_openai_key, true);
+assert.equal(cfgJson.has_server_claude_key, false);
+assert.equal(cfgJson.owner_weekly_scan_limit, 100);
+assert.equal(cfgJson.owner_paid_spend_limit_cents, 1000);
+assert.equal(cfgJson.owner_paid_spend_limit_usd, "10.00");
+assert.equal(cfgJson.kv_quota_enabled, false);
+
+// Mock cursor-paginated USAGE_QUOTA_KV with put-options spy to test TTL separation, spend cap & reset
+function createMockKv() {{
+  const map = new Map();
+  const putCalls = [];
+  return {{
+    putCalls,
+    async get(k, type) {{
+      if (!map.has(k)) return null;
+      const val = map.get(k);
+      return type === "json" ? JSON.parse(val) : val;
+    }},
+    async put(k, v, options) {{
+      putCalls.push({{ key: k, options }});
+      map.set(k, String(v));
+    }},
+    async delete(k) {{ map.delete(k); }},
+    async list({{ prefix = "", cursor }} = {{}}) {{
+      const keys = [...map.keys()].filter((k) => k.startsWith(prefix)).sort();
+      const idx = cursor ? Number(cursor) : 0;
+      const page = keys.slice(idx, idx + 1);
+      const next = idx + 1 < keys.length ? String(idx + 1) : undefined;
+      return {{ keys: page.map((name) => ({{ name }})), list_complete: !next, cursor: next }};
+    }},
+  }};
+}}
+const mockKv = createMockKv();
+const kvEnv = {{
+  ...secretEnv,
+  USAGE_QUOTA_KV: mockKv,
+  OWNER_WEEKLY_SCAN_LIMIT: "1",
+  OWNER_WEEKLY_IMAGE_LIMIT: "1",
+}};
+assert.equal(accessMod.evaluateAccess("admin@example.test", kvEnv).tier, 3);
+assert.equal(accessMod.evaluateAccess("admin@example.test", kvEnv).features.unlimited_ai, true);
+assert.equal(accessMod.evaluateAccess("admin@example.test", kvEnv, "2").features.unlimited_ai, false);
+
+const origKvFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async () => new Response(JSON.stringify({{
+    candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ quality_ok: true, category: "tops", subcategory: "T-Shirt", name: "Tee" }}) }}] }} }}],
+  }}), {{ status: 200 }});
+  const scan1 = await onRequest({{
+    request: new Request("https://example.test/api/analyze", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ image_data: "{TINY_DATA_URL}" }}),
+    }}),
+    env: kvEnv,
+  }});
+  const scan1Json = await scan1.json();
+  assert.equal(scan1Json.quota.scans_used, 1);
+  assert.equal(scan1Json.quota.kv_backed, true);
+
+  const scan2 = await onRequest({{
+    request: new Request("https://example.test/api/analyze", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ image_data: "{TINY_DATA_URL}" }}),
+    }}),
+    env: kvEnv,
+  }});
+  const scan2Json = await scan2.json();
+  assert.equal(scan2Json.analysis.quota_exceeded, true);
+  assert.equal(scan2Json.quota.scans_used, 1);
+
+  const denyAdmin = await onRequest({{
+    request: new Request("https://example.test/api/admin/usage", {{
+      headers: {{ "X-Atelier-User-Email": "paid@example.test" }},
+    }}),
+    env: kvEnv,
+  }});
+  assert.equal(denyAdmin.status, 403);
+
+  const okAdmin = await onRequest({{
+    request: new Request("https://example.test/api/admin/usage", {{
+      headers: {{ "X-Atelier-User-Email": "admin@example.test" }},
+    }}),
+    env: kvEnv,
+  }});
+  assert.equal(okAdmin.status, 200);
+  const okAdminJson = await okAdmin.json();
+  assert.equal(okAdminJson.kv_backed, true);
+  assert.equal(okAdminJson.total_scans, 1);
+}} finally {{
+  globalThis.fetch = origKvFetch;
+}}
+
+assert.deepEqual(ai.GEMINI_TEXT_VISION_MODELS, {json.dumps(list(GEMINI_TEXT_VISION_MODELS))});
+assert.deepEqual(ai.GEMINI_IMAGE_MODELS, {json.dumps(list(GEMINI_IMAGE_MODELS))});
+
+const g4 = ai.buildGenerationConfig("gemini-4-hydrogen", 450, true);
+assert.equal("temperature" in g4, false);
+assert.ok(g4.maxOutputTokens >= 2048);
+assert.deepEqual(g4.thinkingConfig, {{ thinkingLevel: "low" }});
+
+const g3 = ai.buildGenerationConfig("gemini-3.5-flash-lite", 450, true);
+assert.equal(g3.temperature, 0.25);
+assert.equal(g3.maxOutputTokens, 450);
+
+assert.match(ai.classifyGeminiError(429, "free tier limit: 0"), /Paid Tier/);
+assert.doesNotMatch(ai.classifyGeminiError(400, "temperature unsupported"), /API key is invalid/);
+assert.match(ai.classifyGeminiError(400, "API_KEY_INVALID"), /API key is invalid/);
+
+const emptyCheck = await ai.checkGeminiFeatures("");
+assert.equal(emptyCheck.valid, false);
+assert.equal(emptyCheck.text_vision.ok, false);
+assert.equal(emptyCheck.image_gen.ok, false);
+
+// Mock fetch to verify discovery fallback in analyzeGarment, validatePersonPhoto,
+// and checkGeminiFeatures (inline_data + Paid Tier detection)
+const origFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async (url, init = {{}}) => {{
+    if (String(url).endsWith("/v1beta/models")) {{
+      return new Response(JSON.stringify({{
+        models: [
+          {{ name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] }},
+          {{ name: "models/gemini-nano-banana-3", supportedGenerationMethods: ["generateContent"] }},
+        ],
+      }}), {{ status: 200 }});
+    }}
+    const model = String(url).split("/models/")[1].split(":")[0];
+    const body = JSON.parse(init.body || "{{}}");
+    if (ai.GEMINI_TEXT_VISION_MODELS.includes(model)) {{
+      return new Response(JSON.stringify({{ error: {{ message: "not found" }} }}), {{ status: 404 }});
+    }}
+    if (model === "gemini-3.8-flash") {{
+      const txt = body.contents?.[0]?.parts?.[0]?.text || "";
+      if (txt.includes("Inspect this image")) {{
+        return new Response(JSON.stringify({{
+          candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ is_person: true, usable: true, reason: "OK" }}) }}] }} }}],
+        }}), {{ status: 200 }});
+      }}
+      if (txt.includes("Reply OK")) {{
+        return new Response(JSON.stringify({{
+          candidates: [{{ content: {{ parts: [{{ text: "OK" }}] }} }}],
+        }}), {{ status: 200 }});
+      }}
+      return new Response(JSON.stringify({{
+        candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ quality_ok: true, category: "tops", subcategory: "T-Shirt", name: "Navy Tee" }}) }}] }} }}],
+      }}), {{ status: 200 }});
+    }}
+    if (ai.GEMINI_IMAGE_MODELS.includes(model)) {{
+      assert.deepEqual(body.generationConfig.responseModalities, ["TEXT", "IMAGE"]);
+      return new Response(JSON.stringify({{ error: {{ message: "not found" }} }}), {{ status: 404 }});
+    }}
+    if (model === "gemini-nano-banana-3") {{
+      assert.deepEqual(body.generationConfig.responseModalities, ["TEXT", "IMAGE"]);
+      return new Response(JSON.stringify({{
+        candidates: [{{ content: {{ parts: [{{ inline_data: {{ mime_type: "image/png", data: "{TINY_PNG_B64}" }} }}] }} }}],
+      }}), {{ status: 200 }});
+    }}
+    throw new Error("Unexpected URL: " + url);
+  }};
+
+  const scanned = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "k" }});
+  assert.equal(scanned.ai_source, "gemini");
+  assert.equal(scanned.category, "tops");
+
+  const personRes = await ai.validatePersonPhoto({{ imageData: "{TINY_DATA_URL}", geminiApiKey: "k" }});
+  assert.equal(personRes.valid, true);
+  assert.equal(personRes.source, "gemini");
+
+  const featRes = await ai.checkGeminiFeatures("k");
+  assert.equal(featRes.text_vision.ok, true);
+  assert.equal(featRes.text_vision.model, "gemini-3.8-flash");
+  assert.equal(featRes.image_gen.ok, true);
+  assert.equal(featRes.image_gen.model, "gemini-nano-banana-3");
+  assert.equal(featRes.image_gen.paid_tier_required, false);
+}} finally {{
+  globalThis.fetch = origFetch;
+}}
+
+// Verify GET /api/validate-person-photo & GET /api/explore-tryon return 404 (not ReferenceError 500)
+const getValidateResp = await onRequest({{
+  request: new Request("https://example.test/api/validate-person-photo", {{ method: "GET" }}),
+  env: {{}},
+}});
+assert.equal(getValidateResp.status, 404);
+
+const getTryOnResp = await onRequest({{
+  request: new Request("https://example.test/api/explore-tryon", {{ method: "GET" }}),
+  env: {{}},
+}});
+assert.equal(getTryOnResp.status, 404);
+
+// Verify POST /api/validate-person-photo is routed (200 on valid local stats, 400 on empty)
+const postValidateOk = await onRequest({{
+  request: new Request("https://example.test/api/validate-person-photo", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+    body: JSON.stringify({{
+      image_data: "{TINY_DATA_URL}",
+      stats: {{ width: 320, height: 480, uniqueBuckets: 40, skinRatio: 0.12 }},
+    }}),
+  }}),
+  env: TEST_ENV,
+}});
+assert.equal(postValidateOk.status, 200);
+const postValidateOkJson = await postValidateOk.json();
+assert.equal(postValidateOkJson.valid, true);
+
+const postValidateEmpty = await onRequest({{
+  request: new Request("https://example.test/api/validate-person-photo", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+    body: JSON.stringify({{ image_data: "" }}),
+  }}),
+  env: TEST_ENV,
+}});
+assert.equal(postValidateEmpty.status, 400);
+
+// Verify POST /api/explore-tryon is routed & tier-gated (403 on Tier 0, 400 on missing key, 200 with mocked image)
+const postTryOnTier0 = await onRequest({{
+  request: new Request("https://example.test/api/explore-tryon", {{
+    method: "POST",
+    headers: {{
+      "Content-Type": "application/json",
+      "X-Atelier-User-Email": "admin@example.test",
+      "X-Atelier-Dev-Tier": "0",
+    }},
+    body: JSON.stringify({{ title: "Test Look", pieces: [], model_photo_data: "{TINY_DATA_URL}" }}),
+  }}),
+  env: TEST_ENV,
+}});
+assert.equal(postTryOnTier0.status, 403);
+
+const postTryOnNoKey = await onRequest({{
+  request: new Request("https://example.test/api/explore-tryon", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+    body: JSON.stringify({{ title: "Test Look", pieces: [], model_photo_data: "{TINY_DATA_URL}" }}),
+  }}),
+  env: TEST_ENV,
+}});
+assert.equal(postTryOnNoKey.status, 400);
+
+const origTryOnFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async () => new Response(JSON.stringify({{
+    candidates: [{{ content: {{ parts: [{{ inlineData: {{ mimeType: "image/png", data: "{TINY_PNG_B64}" }} }}] }} }}],
+  }}), {{ status: 200 }});
+  const postTryOnOk = await onRequest({{
+    request: new Request("https://example.test/api/explore-tryon", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+      body: JSON.stringify({{
+        title: "Minimalist Coat",
+        pieces: [{{ colorName: "Camel", name: "Overcoat" }}],
+        model_photo_data: "{TINY_DATA_URL}",
+        gemini_api_key: "test-key",
+      }}),
+    }}),
+    env: TEST_ENV,
+  }});
+  assert.equal(postTryOnOk.status, 200);
+  const tryOnJson = await postTryOnOk.json();
+  assert.equal(tryOnJson.imageUrl, "data:image/png;base64,{TINY_PNG_B64}");
+}} finally {{
+  globalThis.fetch = origTryOnFetch;
+}}
+
+// Verify POST /api/recommend forwards time_of_day cleanly
+const recNightResp = await onRequest({{
+  request: new Request("https://example.test/api/recommend", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+    body: JSON.stringify({{
+      wardrobe: [
+        {{ id: "t1", name: "Black Shirt", category: "tops", primary_color: "Black", primary_hex: "#18181B" }},
+        {{ id: "b1", name: "Dark Trousers", category: "bottoms", primary_color: "Charcoal", primary_hex: "#3F3F46" }},
+        {{ id: "s1", name: "Chelsea Boots", category: "shoes", primary_color: "Black", primary_hex: "#18181B" }},
+      ],
+      occasion: "",
+      temp_f: 60,
+      condition: "clear",
+      time_of_day: "night",
+      limit: 1,
+    }}),
+  }}),
+  env: TEST_ENV,
+}});
+assert.equal(recNightResp.status, 200);
+const recNightJson = await recNightResp.json();
+assert.match(recNightJson.outfits[0].stylist_note.toLowerCase(), /nighttime/);
+
+// Verify POST /api/ai/check-features enforces auth & rejects empty key cleanly
+const blockedResp = await onRequest({{
+  request: new Request("https://example.test/api/ai/check-features", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "stranger@example.com" }},
+    body: JSON.stringify({{ gemini_api_key: "abc" }}),
+  }}),
+  env: TEST_ENV,
+}});
+assert.equal(blockedResp.status, 403);
+
+const emptyKeyResp = await onRequest({{
+  request: new Request("https://example.test/api/ai/check-features", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+    body: JSON.stringify({{ gemini_api_key: "" }}),
+  }}),
+  env: TEST_ENV,
+}});
+assert.equal(emptyKeyResp.status, 400);
+
+// Verify multi-provider AI (OpenAI + Claude) & POST /api/studio-photo in Cloudflare JS
+const origMpFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async (url, init = {{}}) => {{
+    const u = String(url);
+    if (u.includes("api.openai.com/v1/chat/completions")) {{
+      const payload = JSON.parse(init.body || "{{}}");
+      if (String(payload.model || "").startsWith("gpt-5")) {{
+        assert.equal("temperature" in payload, false);
+        assert.ok(payload.max_completion_tokens >= 32);
+      }}
+      return new Response(JSON.stringify({{ choices: [{{ message: {{ content: "OK" }} }}] }}), {{ status: 200 }});
+    }}
+    if (u.includes("api.openai.com/v1/images/edits")) {{
+      assert.ok(init.body instanceof FormData);
+      assert.equal(init.body.has("response_format"), false);
+      assert.match(String(init.body.get("prompt") || ""), /back view/);
+      return new Response(JSON.stringify({{ data: [{{ b64_json: "{TINY_PNG_B64}" }}] }}), {{ status: 200 }});
+    }}
+    if (u.includes("api.openai.com/v1/images/generations")) {{
+      const payload = JSON.parse(init.body || "{{}}");
+      assert.equal("response_format" in payload, false);
+      return new Response(JSON.stringify({{ data: [{{ b64_json: "{TINY_PNG_B64}" }}] }}), {{ status: 200 }});
+    }}
+    if (u.includes("api.anthropic.com/v1/messages")) {{
+      const payload = JSON.parse(init.body || "{{}}");
+      return new Response(JSON.stringify({{ content: [{{ type: "text", text: "OK" }}] }}), {{ status: 200 }});
+    }}
+    throw new Error("Unexpected multi-provider URL: " + u);
+  }};
+
+  const oaFeat = await ai.checkAiFeatures("openai", "sk-test");
+  assert.equal(oaFeat.valid, true);
+  assert.equal(oaFeat.text_vision.ok, true);
+  assert.equal(oaFeat.image_gen.ok, true);
+
+  const clFeat = await ai.checkAiFeatures("claude", "sk-ant-test");
+  assert.equal(clFeat.valid, true);
+  assert.equal(clFeat.text_vision.ok, true);
+  assert.equal(clFeat.image_gen.ok, false);
+  assert.equal(clFeat.image_gen.unsupported_by_provider, true);
+
+  const studioResp = await onRequest({{
+    request: new Request("https://example.test/api/studio-photo", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+      body: JSON.stringify({{
+        image_data: "{TINY_DATA_URL}",
+        side: "back",
+        extra_context: "keep back print",
+        openai_api_key: "sk-test",
+      }}),
+    }}),
+    env: TEST_ENV,
+  }});
+  assert.equal(studioResp.status, 200);
+  const studioJson = await studioResp.json();
+  assert.equal(studioJson.provider, "openai");
+  assert.ok(studioJson.imageUrl.startsWith("data:image/jpeg;base64,"));
+
+  const clStudioResp = await onRequest({{
+    request: new Request("https://example.test/api/studio-photo", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+      body: JSON.stringify({{
+        image_data: "{TINY_DATA_URL}",
+        side: "front",
+        claude_api_key: "sk-ant-test",
+      }}),
+    }}),
+    env: TEST_ENV,
+  }});
+  assert.equal(clStudioResp.status, 200);
+  const clStudioJson = await clStudioResp.json();
+  assert.equal(clStudioJson.imageUrl, null);
+  assert.equal(clStudioJson.unsupported_by_provider, true);
+}} finally {{
+  globalThis.fetch = origMpFetch;
+}}
+
+const starterResp = await onRequest({{ request: new Request("https://example.test/api/starter-wardrobe"), env: TEST_ENV }});
+assert.equal(starterResp.status, 200);
+const starterJson = await starterResp.json();
+assert.equal(starterJson.items.length, 13);
+assert.equal(starterJson.items.filter((i) => String(i.back_image_data || "").startsWith("data:image/svg+xml;base64,")).length, 7);
+
+// --- quota.js direct unit tests: TTL rules, spend cap, Tier 3 exemption, resetSpend false vs true ---
+assert.equal(quotaMod.estimatePaidImageCostCents("gemini"), 4);
+assert.equal(quotaMod.estimatePaidImageCostCents("openai", "mini"), 2);
+assert.equal(quotaMod.estimatePaidImageCostCents("openai", "standard"), 5);
+assert.equal(quotaMod.estimatePaidImageCostCents("other"), 0);
+
+const spendKv = createMockKv();
+const spendEnv = {{
+  ...secretEnv,
+  USAGE_QUOTA_KV: spendKv,
+  OWNER_PAID_SPEND_LIMIT_CENTS: "8",
+  OWNER_WEEKLY_IMAGE_LIMIT: "100",
+  OWNER_WEEKLY_SCAN_LIMIT: "100",
+}};
+const paidAccess = accessMod.evaluateAccess("paid@example.test", spendEnv);
+const adminAccess = accessMod.evaluateAccess("admin@example.test", spendEnv);
+
+const u1 = await quotaMod.recordUserUsage("paid@example.test", paidAccess, {{ imagesDelta: 1, spendCentsDelta: 4 }}, spendEnv);
+assert.equal(u1.paid_spend_cents, 4);
+assert.equal(u1.paid_spend_cap_reached, false);
+const u2 = await quotaMod.recordUserUsage("paid@example.test", paidAccess, {{ imagesDelta: 1, spendCentsDelta: 4 }}, spendEnv);
+assert.equal(u2.paid_spend_cents, 8);
+assert.equal(u2.paid_spend_cap_reached, true);
+
+const quotaPuts = spendKv.putCalls.filter((c) => c.key.startsWith("quota:"));
+const spendPuts = spendKv.putCalls.filter((c) => c.key.startsWith("spend:total:"));
+assert.ok(quotaPuts.length >= 2);
+assert.ok(spendPuts.length >= 2);
+assert.ok(quotaPuts.every((c) => typeof c.options?.expirationTtl === "number" && c.options.expirationTtl > 0));
+assert.ok(spendPuts.every((c) => c.options === undefined || !("expirationTtl" in c.options)));
+
+// Admin exempt above 8c
+const admOver = await quotaMod.recordUserUsage("admin@example.test", adminAccess, {{ imagesDelta: 3, spendCentsDelta: 12 }}, spendEnv);
+assert.equal(admOver.paid_spend_cents, 12);
+assert.equal(admOver.paid_spend_cap_reached, false);
+assert.equal(admOver.paid_spend_remaining_cents, null);
+
+// resetSpend: false preserves spend:total:*; resetSpend: true deletes it
+await quotaMod.resetUserUsage("paid@example.test", spendEnv, {{ resetSpend: false }});
+const afterSoft = await quotaMod.getUserUsage("paid@example.test", paidAccess, spendEnv);
+assert.equal(afterSoft.images_used, 0);
+assert.equal(afterSoft.paid_spend_cents, 8);
+assert.equal(afterSoft.paid_spend_cap_reached, true);
+
+await quotaMod.resetUserUsage("paid@example.test", spendEnv, {{ resetSpend: true }});
+const afterHard = await quotaMod.getUserUsage("paid@example.test", paidAccess, spendEnv);
+assert.equal(afterHard.paid_spend_cents, 0);
+assert.equal(afterHard.paid_spend_cap_reached, false);
+
+// --- Router spend-cap & reset_spend parity ---
+const routerSpendKv = createMockKv();
+const routerSpendEnv = {{
+  ...secretEnv,
+  OPENAI_API_KEY: "",
+  USAGE_QUOTA_KV: routerSpendKv,
+  OWNER_PAID_SPEND_LIMIT_CENTS: "8",
+}};
+const origSpendFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async (url, init = {{}}) => {{
+    const bodyText = String(init.body || "");
+    if (bodyText.includes("editorial fashion director")) {{
+      return new Response(JSON.stringify({{
+        candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ title: "Cap Look", category: "minimal", trendKey: "balanced", pieces: [], palette: [] }}) }}] }} }}],
+      }}), {{ status: 200 }});
+    }}
+    return new Response(JSON.stringify({{
+      candidates: [{{ content: {{ parts: [{{ inlineData: {{ mimeType: "image/png", data: "{TINY_PNG_B64}" }} }}] }} }}],
+    }}), {{ status: 200 }});
+  }};
+  const sp1 = await (await onRequest({{
+    request: new Request("https://example.test/api/studio-photo", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ image_data: "{TINY_DATA_URL}" }}),
+    }}),
+    env: routerSpendEnv,
+  }})).json();
+  const sp2 = await (await onRequest({{
+    request: new Request("https://example.test/api/studio-photo", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ image_data: "{TINY_DATA_URL}" }}),
+    }}),
+    env: routerSpendEnv,
+  }})).json();
+  const sp3 = await (await onRequest({{
+    request: new Request("https://example.test/api/studio-photo", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ image_data: "{TINY_DATA_URL}" }}),
+    }}),
+    env: routerSpendEnv,
+  }})).json();
+  assert.ok(sp1.imageUrl);
+  assert.equal(sp1.provider, "gemini");
+  assert.equal(sp1.quota.paid_spend_cents, 4);
+  assert.ok(sp2.imageUrl);
+  assert.equal(sp2.provider, "gemini");
+  assert.equal(sp2.quota.paid_spend_cents, 8);
+  assert.equal(sp2.quota.paid_spend_cap_reached, true);
+  assert.equal(sp3.imageUrl, null);
+  assert.equal(sp3.spend_cap_exceeded, true);
+  assert.equal(sp3.quota_exceeded, true);
+
+  // /api/explore-tryon returns 429 with spend_cap_exceeded: true
+  const capTryOnResp = await onRequest({{
+    request: new Request("https://example.test/api/explore-tryon", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ title: "Look", pieces: [], model_photo_data: "{TINY_DATA_URL}" }}),
+    }}),
+    env: routerSpendEnv,
+  }});
+  assert.equal(capTryOnResp.status, 429);
+  const capTryOnJson = await capTryOnResp.json();
+  assert.equal(capTryOnJson.spend_cap_exceeded, true);
+
+  // /api/explore-generate runs $0 vision text and flags image_spend_cap_exceeded: true
+  const capExpJson = await (await onRequest({{
+    request: new Request("https://example.test/api/explore-generate", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ gender: "female", style_prompt: "minimal" }}),
+    }}),
+    env: routerSpendEnv,
+  }})).json();
+  assert.equal(capExpJson.look.title, "Cap Look");
+  assert.equal(capExpJson.look.image_spend_cap_exceeded, true);
+  assert.equal(capExpJson.look.image_quota_exceeded, true);
+  assert.equal(capExpJson.quota.paid_spend_cents, 8);
+
+  // Admin NOT blocked above 8c
+  for (let i = 0; i < 3; i++) {{
+    const admRes = await (await onRequest({{
+      request: new Request("https://example.test/api/studio-photo", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+        body: JSON.stringify({{ image_data: "{TINY_DATA_URL}" }}),
+      }}),
+      env: routerSpendEnv,
+    }})).json();
+    assert.ok(admRes.imageUrl);
+    assert.equal(admRes.quota.paid_spend_cents, (i + 1) * 4);
+  }}
+
+  // POST /api/admin/usage/reset with reset_spend false vs true
+  const rSoft = await (await onRequest({{
+    request: new Request("https://example.test/api/admin/usage/reset", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+      body: JSON.stringify({{ email: "paid@example.test", reset_spend: false }}),
+    }}),
+    env: routerSpendEnv,
+  }})).json();
+  assert.equal(rSoft.reset_spend, false);
+  assert.equal(rSoft.usage.users.find((u) => u.email === "paid@example.test").paid_spend_cents, 8);
+
+  const rHard = await (await onRequest({{
+    request: new Request("https://example.test/api/admin/usage/reset", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "admin@example.test" }},
+      body: JSON.stringify({{ email: "paid@example.test", reset_spend: true }}),
+    }}),
+    env: routerSpendEnv,
+  }})).json();
+  assert.equal(rHard.reset_spend, true);
+  assert.equal(rHard.usage.users.find((u) => u.email === "paid@example.test"), undefined);
+}} finally {{
+  globalThis.fetch = origSpendFetch;
+}}
+
+// --- ai_stylist.js matchOutfitPhoto + router /api/match-outfit-photo ---
+const matchWardrobe = [
+  {{ id: "top-1", name: "Navy Knit", category: "tops", primary_color: "Classic Navy", primary_hex: "#1E3A5F", formality: 2 }},
+  {{ id: "bot-1", name: "Charcoal Pants", category: "bottoms", primary_color: "Charcoal", primary_hex: "#3F3F46", formality: 3 }},
+  {{ id: "out-1", name: "Black Coat", category: "outerwear", primary_color: "Black", primary_hex: "#18181B", formality: 4 }},
+];
+const matchEmptyResp = await onRequest({{
+  request: new Request("https://example.test/api/match-outfit-photo", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+    body: JSON.stringify({{ image_data: "", wardrobe: matchWardrobe }}),
+  }}),
+  env: TEST_ENV,
+}});
+assert.equal(matchEmptyResp.status, 400);
+
+// Strict key isolation: ONLY GEMINI_PAID_API_KEY set -> router runs local-color-match without calling fetch
+const origMatchFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async () => {{ throw new Error("fetch must NOT be called with only GEMINI_PAID_API_KEY"); }};
+  const matchIsoResp = await onRequest({{
+    request: new Request("https://example.test/api/match-outfit-photo", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{
+        image_data: "{TINY_DATA_URL}",
+        wardrobe: matchWardrobe,
+        color_bands: {{ top_hex: "#213B5E", outerwear_hex: "#FF6B00", bottom_hex: "#3E3E44" }},
+      }}),
+    }}),
+    env: {{ ...TEST_ENV, GEMINI_PAID_API_KEY: "PAID-ONLY-NO-FREE" }},
+  }});
+  assert.equal(matchIsoResp.status, 200);
+  const matchIsoJson = await matchIsoResp.json();
+  assert.equal(matchIsoJson.source, "local-color-match");
+  assert.deepEqual(matchIsoJson.matched_items.map((m) => m.item_id), ["top-1", "bot-1"]);
+  assert.equal(matchIsoJson.unmatched_items.length, 1);
+  assert.equal(matchIsoJson.unmatched_items[0].role, "outerwear");
+  assert.equal(matchIsoJson.formality_estimate, "semi_formal");
+
+  // AI hallucination filtering, deduplication & clamping in matchOutfitPhoto
+  globalThis.fetch = async () => new Response(JSON.stringify({{
+    candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{
+      outfit_name: "AI Matched Look",
+      formality_estimate: "smart casual",
+      detected_colors: [{{ name: "White", hex: "#fff" }}, {{ name: "Dup", hex: "#FFFFFF" }}],
+      matched_items: [
+        {{ item_id: "top-1", role: "top", confidence: 1.7, reason: "Exact" }},
+        {{ item_id: "top-1", role: "top", confidence: 0.3, reason: "Dup" }},
+        {{ item_id: "ghost-id", role: "shoes", confidence: 0.9, reason: "Hallucinated" }},
+        {{ item_id: "bot-1", role: "bottom", confidence: -0.2, reason: "Clamp low" }},
+        {{ item_id: "out-1", role: "outerwear", confidence: "", reason: "Empty string defaults 0.7" }},
+      ],
+      unmatched_items: [{{ role: "shoes", description: "Tan loafers", color: "Tan", category: "invalid" }}],
+    }}) }}] }} }}],
+  }}), {{ status: 200 }});
+
+  const aiMatch = await ai.matchOutfitPhoto({{
+    imageData: "{TINY_DATA_URL}",
+    wardrobe: matchWardrobe,
+    geminiApiKey: "test-free-key",
+  }});
+  assert.equal(aiMatch.source, "gemini");
+  assert.equal(aiMatch.formality_estimate, "semi_formal");
+  assert.deepEqual(aiMatch.detected_colors, [{{ name: "White", hex: "#FFFFFF" }}]);
+  assert.deepEqual(aiMatch.matched_items.map((m) => [m.item_id, m.confidence]), [["top-1", 1], ["bot-1", 0], ["out-1", 0.7]]);
+  assert.equal(aiMatch.unmatched_items[0].category, "tops");
+}} finally {{
+  globalThis.fetch = origMatchFetch;
+}}
+
+// --- ai_stylist.js shopFitCheck + fetchProductFromUrl + router /api/shop-fit-check ---
+const shopBaseWardrobe = [
+  {{ id: "bot-c", name: "Charcoal Trousers", category: "bottoms", subcategory: "Tailored Trousers", primary_color: "Charcoal", primary_hex: "#3F3F46", formality: 3, seasons: ["spring", "fall", "winter"], temp_min_f: 40, temp_max_f: 78 }},
+  {{ id: "shoe-w", name: "White Sneakers", category: "shoes", subcategory: "Low-Top Sneakers", primary_color: "White", primary_hex: "#F5F5F4", formality: 2, seasons: ["spring", "summer", "fall"], temp_min_f: 45, temp_max_f: 88 }},
+  {{ id: "out-c", name: "Camel Overcoat", category: "outerwear", subcategory: "Overcoat", primary_color: "Camel", primary_hex: "#C19A6B", formality: 3, seasons: ["fall", "winter"], temp_min_f: 30, temp_max_f: 68 }},
+];
+const shopDupWardrobe = [
+  {{ id: "top-dup", name: "Navy Crewneck Sweater", category: "tops", subcategory: "Crewneck Sweater", primary_color: "Classic Navy", primary_hex: "#1E3A5F", formality: 2, seasons: ["spring", "fall", "winter"], temp_min_f: 40, temp_max_f: 75 }},
+  ...shopBaseWardrobe,
+];
+
+const sfcNoDup = await ai.shopFitCheck({{
+  imageData: "{TINY_DATA_URL}",
+  filename: "navy_crewneck_sweater.png",
+  dominantHex: "#1E3A5F",
+  wardrobe: shopBaseWardrobe,
+  tempF: 60,
+}});
+assert.equal(sfcNoDup.ai_source, "local-smart-scan");
+assert.equal(sfcNoDup.similar_owned_items.length, 0);
+assert.ok(sfcNoDup.outfits.length >= 1);
+assert.ok(sfcNoDup.outfits.every((o) => o.item_ids.includes("__shop_candidate__")));
+
+const sfcDup = await ai.shopFitCheck({{
+  imageData: "{TINY_DATA_URL}",
+  filename: "navy_crewneck_sweater.png",
+  dominantHex: "#1E3A5F",
+  wardrobe: shopDupWardrobe,
+  tempF: 60,
+}});
+assert.deepEqual(sfcDup.similar_owned_items.map((x) => x.id), ["top-dup"]);
+assert.match(sfcDup.verdict.overlap_warning, /Possible duplicate/);
+assert.equal(sfcNoDup.verdict.score - sfcDup.verdict.score, 6);
+
+const sfcOverride = await ai.shopFitCheck({{
+  wardrobe: shopDupWardrobe,
+  candidateOverride: {{ name: "Navy Crewneck Sweater", category: "tops", subcategory: "Crewneck Sweater", primary_hex: "#1E3A5F" }},
+  tempF: 60,
+}});
+assert.equal(sfcOverride.ai_source, "override");
+assert.deepEqual(sfcOverride.similar_owned_items.map((x) => x.id), ["top-dup"]);
+
+// SSRF rejections in fetchProductFromUrl & POST /api/shop-fit-check
+const jsSsrfUrls = [
+  "http://127.0.0.1/x",
+  "http://localhost:8080",
+  "http://169.254.169.254/latest",
+  "http://192.168.1.1/item",
+  "file:///etc/passwd",
+  "ftp://example.com",
+  "https://user:pass@example.com/item",
+];
+const origShopFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async () => {{ throw new Error("fetch must NOT be called for SSRF or paid-only isolation"); }};
+  for (const badUrl of jsSsrfUrls) {{
+    const fRes = await ai.fetchProductFromUrl(badUrl);
+    assert.equal(fRes.invalid_url, true, "Expected invalid_url for " + badUrl);
+    assert.equal(fRes.ok, false);
+    const rBad = await onRequest({{
+      request: new Request("https://example.test/api/shop-fit-check", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+        body: JSON.stringify({{ product_url: badUrl, wardrobe: shopBaseWardrobe }}),
+      }}),
+      env: TEST_ENV,
+    }});
+    assert.equal(rBad.status, 400, "Expected 400 for " + badUrl);
+  }}
+
+  // Router candidate_override returns 200 override with zero fetch
+  const rOverride = await onRequest({{
+    request: new Request("https://example.test/api/shop-fit-check", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{
+        wardrobe: shopDupWardrobe,
+        candidate_override: {{ name: "Navy Crewneck Sweater", category: "tops", subcategory: "Crewneck Sweater", primary_hex: "#1E3A5F" }},
+      }}),
+    }}),
+    env: {{ ...TEST_ENV, GEMINI_FREE_API_KEY: "FREE-KEY-NOT-USED" }},
+  }});
+  assert.equal(rOverride.status, 200);
+  const rOverrideJson = await rOverride.json();
+  assert.equal(rOverrideJson.ai_source, "override");
+
+  // Strict GEMINI_PAID_API_KEY isolation on POST /api/shop-fit-check
+  const rIso = await onRequest({{
+    request: new Request("https://example.test/api/shop-fit-check", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{
+        image_data: "{TINY_DATA_URL}",
+        filename: "navy_sweater.png",
+        dominant_hex: "#1E3A5F",
+        wardrobe: shopBaseWardrobe,
+      }}),
+    }}),
+    env: {{ ...TEST_ENV, GEMINI_PAID_API_KEY: "PAID-ONLY-NO-FREE" }},
+  }});
+  assert.equal(rIso.status, 200);
+  const rIsoJson = await rIso.json();
+  assert.equal(rIsoJson.ai_source, "local-smart-scan");
+
+  // Mocked product_url JSON-LD @graph + relative image download
+  const prodLd = JSON.stringify({{
+    "@context": "https://schema.org",
+    "@graph": [
+      {{ "@type": "WebSite", name: "Store" }},
+      {{
+        "@type": "Product",
+        name: "Merino Navy Crewneck Sweater",
+        brand: {{ "@type": "Brand", name: "North Loom" }},
+        color: "Navy",
+        description: "Soft merino wool knit sweater.",
+        image: "/images/merino-navy.png",
+        offers: {{ "@type": "Offer", price: "128.00", priceCurrency: "USD" }},
+      }},
+    ],
+  }});
+  const prodHtml = `<html><head><script type="application/ld+json">${{prodLd}}</script></head><body></body></html>`;
+  const pngRaw = Uint8Array.from(atob("{TINY_PNG_B64}"), (c) => c.charCodeAt(0));
+  const shopCalls = [];
+  globalThis.fetch = async (url) => {{
+    const u = String(url);
+    shopCalls.push(u);
+    if (u === "https://shop.example.test/products/navy-sweater") {{
+      return new Response(prodHtml, {{ status: 200, headers: {{ "Content-Type": "text/html; charset=utf-8" }} }});
+    }}
+    if (u === "https://shop.example.test/images/merino-navy.png") {{
+      return new Response(pngRaw, {{ status: 200, headers: {{ "Content-Type": "image/png" }} }});
+    }}
+    if (u === "https://shop.example.test/blocked-403") {{
+      return new Response("Forbidden", {{ status: 403, headers: {{ "Content-Type": "text/html" }} }});
+    }}
+    if (u === "https://shop.example.test/blocked-captcha") {{
+      return new Response("<html><body>cf-challenge captcha verify you are human</body></html>", {{ status: 200, headers: {{ "Content-Type": "text/html" }} }});
+    }}
+    throw new Error("Unexpected URL: " + u);
+  }};
+
+  const rUrl = await onRequest({{
+    request: new Request("https://example.test/api/shop-fit-check", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ product_url: "https://shop.example.test/products/navy-sweater", wardrobe: shopBaseWardrobe, temp_f: 60 }}),
+    }}),
+    env: TEST_ENV,
+  }});
+  assert.equal(rUrl.status, 200);
+  const rUrlJson = await rUrl.json();
+  assert.deepEqual(shopCalls, [
+    "https://shop.example.test/products/navy-sweater",
+    "https://shop.example.test/images/merino-navy.png",
+  ]);
+  assert.equal(rUrlJson.product_meta.title, "Merino Navy Crewneck Sweater");
+  assert.equal(rUrlJson.product_meta.brand, "North Loom");
+  assert.equal(rUrlJson.product_meta.price, "$128.00");
+  assert.equal(rUrlJson.product_meta.image_data, "{TINY_DATA_URL}");
+  assert.equal(rUrlJson.candidate.brand, "North Loom");
+  assert.ok(rUrlJson.outfits.length >= 1);
+
+  const b403 = await ai.fetchProductFromUrl("https://shop.example.test/blocked-403");
+  assert.equal(b403.blocked_by_store, true);
+  const bCap = await ai.fetchProductFromUrl("https://shop.example.test/blocked-captcha");
+  assert.equal(bCap.blocked_by_store, true);
+}} finally {{
+  globalThis.fetch = origShopFetch;
+}}
+
+// --- Zero-cost Gemini key ping via POST /api/ai/check-features (zero_cost: true) ---
+const zFree = "CF-SECRET-FREE-PING-111";
+const zPaid = "CF-SECRET-PAID-PING-999";
+const origZeroFetch = globalThis.fetch;
+try {{
+  const zeroCalls = [];
+  globalThis.fetch = async (url, init = {{}}) => {{
+    const method = String(init.method || "GET").toUpperCase();
+    const u = String(url);
+    zeroCalls.push({{ method, url: u, key: init.headers?.["x-goog-api-key"] || "" }});
+    assert.equal(method, "GET");
+    assert.equal(u, "https://generativelanguage.googleapis.com/v1beta/models");
+    return new Response(JSON.stringify({{
+      models: [
+        {{ name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] }},
+        {{ name: "models/gemini-3.1-flash-lite-image", supportedGenerationMethods: ["generateContent"] }},
+      ],
+    }}), {{ status: 200 }});
+  }};
+
+  const zResp = await onRequest({{
+    request: new Request("https://example.test/api/ai/check-features", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ provider: "gemini", use_owner_key: true, zero_cost: true }}),
+    }}),
+    env: {{ ...TEST_ENV, GEMINI_FREE_API_KEY: zFree, GEMINI_PAID_API_KEY: zPaid }},
+  }});
+  assert.equal(zResp.status, 200);
+  const zText = await zResp.text();
+  assert.ok(!zText.includes(zFree));
+  assert.ok(!zText.includes(zPaid));
+  const zJson = JSON.parse(zText);
+  assert.equal(zeroCalls.length, 2);
+  assert.equal(zJson.valid, true);
+  assert.equal(zJson.zero_cost, true);
+  assert.equal(zJson.split_keys, true);
+  assert.equal(zJson.using_owner_key, true);
+  assert.equal(zJson.free_vision_key.valid, true);
+  assert.equal(zJson.paid_image_key.valid, true);
+  assert.equal(zJson.free_vision_key.flash_model, "gemini-3.5-flash-lite");
+  assert.equal(zJson.paid_image_key.image_model, "gemini-3.1-flash-lite-image");
+
+  // Error echoing raw keys must redact them cleanly
+  globalThis.fetch = async (url, init = {{}}) => {{
+    assert.equal(String(init.method || "GET").toUpperCase(), "GET");
+    const k = init.headers?.["x-goog-api-key"] || "";
+    return new Response(JSON.stringify({{ error: {{ message: `Upstream rejected value ${{k}}` }} }}), {{ status: 400 }});
+  }};
+  const zErrResp = await onRequest({{
+    request: new Request("https://example.test/api/ai/check-features", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ provider: "gemini", use_owner_key: true, zero_cost: true }}),
+    }}),
+    env: {{ ...TEST_ENV, GEMINI_FREE_API_KEY: zFree, GEMINI_PAID_API_KEY: zPaid }},
+  }});
+  assert.equal(zErrResp.status, 400);
+  const zErrText = await zErrResp.text();
+  assert.ok(!zErrText.includes(zFree));
+  assert.ok(!zErrText.includes(zPaid));
+  const zErrJson = JSON.parse(zErrText);
+  assert.equal(zErrJson.valid, false);
+  assert.equal(zErrJson.zero_cost, true);
+  assert.match(zErrJson.free_vision_key.error, /\[REDACTED\]/);
+  assert.match(zErrJson.paid_image_key.error, /\[REDACTED\]/);
+
+  // Unconfigured Gemini keys -> 400 with zero fetch
+  globalThis.fetch = async () => {{ throw new Error("fetch must NOT be called when unconfigured"); }};
+  const zNoneResp = await onRequest({{
+    request: new Request("https://example.test/api/ai/check-features", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Atelier-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ provider: "gemini", use_owner_key: true, zero_cost: true }}),
+    }}),
+    env: TEST_ENV,
+  }});
+  assert.equal(zNoneResp.status, 400);
+  const zNoneJson = await zNoneResp.json();
+  assert.equal(zNoneJson.valid, false);
+  assert.equal(zNoneJson.zero_cost, true);
+  assert.equal(zNoneJson.free_vision_key.configured, false);
+  assert.equal(zNoneJson.paid_image_key.configured, false);
+}} finally {{
+  globalThis.fetch = origZeroFetch;
+}}
+
+// --- ai_stylist.js photo quality score fields parity ---
+const origQualFetch = globalThis.fetch;
+try {{
+  let capturedScanPrompt = "";
+  let nextScanPayload = {{}};
+  globalThis.fetch = async (_url, init = {{}}) => {{
+    const bodyObj = JSON.parse(String(init.body || "{{}}"));
+    const parts = bodyObj?.contents?.[0]?.parts || [];
+    const textPart = parts.find((p) => typeof p.text === "string");
+    if (textPart) capturedScanPrompt = textPart.text;
+    return new Response(JSON.stringify({{
+      candidates: [{{ content: {{ parts: [{{ text: JSON.stringify(nextScanPayload) }}] }} }}],
+    }}), {{ status: 200 }});
+  }};
+
+  // 1) Valid pass-through + prompt schema check (no local heuristic anchoring)
+  nextScanPayload = {{
+    quality_ok: true,
+    name: "Navy Overshirt",
+    category: "tops",
+    subcategory: "Button-Down Shirt",
+    front_photo_quality_pct: 62,
+    photo_quality_tip: "  Lay flat in brighter daylight.  ",
+    recommend_back_photo: true,
+  }};
+  const qValid = await ai.analyzeGarment({{
+    imageB64: "{TINY_PNG_B64}",
+    geminiApiKey: "test-key",
+    dominantHex: "#1E3A5F",
+    extractedHexes: ["#1E3A5F", "#F5F0E6"],
+  }});
+  assert.ok(capturedScanPrompt.includes('"front_photo_quality_pct":'));
+  assert.ok(capturedScanPrompt.includes('"photo_quality_tip":'));
+  assert.ok(capturedScanPrompt.includes('"recommend_back_photo":'));
+  assert.ok(!capturedScanPrompt.includes("#1E3A5F"));
+  assert.ok(!capturedScanPrompt.includes("#F5F0E6"));
+  assert.ok(!capturedScanPrompt.includes("local_score"));
+  assert.ok(!capturedScanPrompt.includes("heuristic"));
+  assert.equal(qValid.front_photo_quality_pct, 62);
+  assert.equal(qValid.photo_quality_tip, "Lay flat in brighter daylight.");
+  assert.equal(qValid.recommend_back_photo, true);
+
+  // 2) Clamping, 140-char tip cap, and non-numeric/bool/non-finite handling
+  nextScanPayload = {{
+    quality_ok: true,
+    category: "tops",
+    front_photo_quality_pct: 145,
+    photo_quality_tip: "x".repeat(180),
+    recommend_back_photo: true,
+  }};
+  const qHigh = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "test-key" }});
+  assert.equal(qHigh.front_photo_quality_pct, 100);
+  assert.equal(qHigh.photo_quality_tip.length, 140);
+  assert.equal(qHigh.recommend_back_photo, true);
+
+  nextScanPayload = {{
+    quality_ok: true,
+    category: "tops",
+    front_photo_quality_pct: -12,
+    photo_quality_tip: null,
+    recommend_back_photo: false,
+  }};
+  const qLow = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "test-key" }});
+  assert.equal(qLow.front_photo_quality_pct, 0);
+  assert.equal(qLow.photo_quality_tip, "");
+  assert.equal(qLow.recommend_back_photo, false);
+
+  for (const badPct of ["85", true, false, null]) {{
+    nextScanPayload = {{
+      quality_ok: true,
+      category: "tops",
+      front_photo_quality_pct: badPct,
+    }};
+    const qBad = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "test-key" }});
+    assert.equal(qBad.front_photo_quality_pct, null);
+    assert.equal(qBad.photo_quality_tip, "");
+    assert.equal(qBad.recommend_back_photo, false);
+  }}
+
+  // 3) recommend_back_photo forced false for shoes, accessories, and when back photo supplied
+  for (const cat of ["shoes", "accessories"]) {{
+    nextScanPayload = {{
+      quality_ok: true,
+      category: cat,
+      front_photo_quality_pct: 50,
+      photo_quality_tip: "Move closer.",
+      recommend_back_photo: true,
+    }};
+    const qCat = await ai.analyzeGarment({{ imageB64: "{TINY_PNG_B64}", geminiApiKey: "test-key" }});
+    assert.equal(qCat.category, cat);
+    assert.equal(qCat.recommend_back_photo, false);
+  }}
+
+  nextScanPayload = {{
+    quality_ok: true,
+    category: "tops",
+    front_photo_quality_pct: 55,
+    photo_quality_tip: "Good angle.",
+    recommend_back_photo: true,
+  }};
+  const qWithBack = await ai.analyzeGarment({{
+    imageB64: "{TINY_PNG_B64}",
+    backImageB64: "{TINY_PNG_B64}",
+    geminiApiKey: "test-key",
+  }});
+  assert.equal(qWithBack.recommend_back_photo, false);
+
+  // 4) Local fallback returns null / "" / false
+  globalThis.fetch = async () => {{ throw new Error("fetch must NOT be called for local scan"); }};
+  const qLocal = await ai.analyzeGarment({{
+    imageB64: "{TINY_PNG_B64}",
+    filename: "navy_tee.png",
+    dominantHex: "#1E3A5F",
+  }});
+  assert.equal(qLocal.ai_source, "local-smart-scan");
+  assert.equal(qLocal.front_photo_quality_pct, null);
+  assert.equal(qLocal.photo_quality_tip, "");
+  assert.equal(qLocal.recommend_back_photo, false);
+}} finally {{
+  globalThis.fetch = origQualFetch;
+}}
+
+console.log("JS_PARITY_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"Node parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("JS_PARITY_OK", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
