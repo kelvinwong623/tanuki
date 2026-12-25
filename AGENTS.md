@@ -1,10 +1,34 @@
-# Project Guidelines — Atelier Wardrobe
+# Project Guidelines — Tanuki
 
-## Git & Repository Workflow
-- Whenever a major feature, refactor, bug fix, or logical milestone is completed and verified, stage the changes, create a clear descriptive Git commit, and push it to `origin/main` (`https://github.com/kelvinwong623/atelier-wardrobe.git`).
-- Run `python -m unittest discover -s tests -v` before committing backend or stylist logic changes to ensure tests pass.
-- Never commit secrets, API keys, `.env` files, or user wardrobe data.
+**Repository:** `https://github.com/kelvinwong623/tanuki.git` · **Production:** `https://tanuki-style.pages.dev`
 
-## Privacy & Storage Architecture
-- **Zero Server Storage**: Never store user accounts, wardrobe items, uploaded photos, saved outfits, or user API keys on the server disk or in a server database.
-- All user data must remain client-owned in Browser `IndexedDB` (`LocalBrowserStore`) or the user's personal Google Drive (`GoogleDriveStore`).
+## New-Machine / Fresh-Session Onboarding
+When starting work on a new computer or in a fresh AI conversation:
+1. Read `README.md` for the full feature map, API routes, access tiers, and env vars.
+2. Read this file (`AGENTS.md`) for architectural and verification invariants.
+3. Run `git log -n 15 --oneline` to catch up on recent milestones, fixes, and design decisions.
+
+## Git & Multi-Machine Continuity Rules
+- Write clear, descriptive Git commit messages stating **what changed and why** so another machine or session immediately understands history from `git log`.
+- Keep `README.md` updated whenever user-facing features, env vars, storage paths, or test counts change.
+- Run `python -m unittest discover -s tests -v` (plus `node --check` on modified JS files) before committing.
+- Keep `main` and `redesign/uniqlo-store` synced and pushed to `origin` when shipping verified milestones.
+- **Never commit** `.env`, secrets, API keys, passwords, user wardrobe data, or personal email addresses.
+
+## Privacy & Storage Invariants
+- **Zero Server Storage:** Never store user accounts, wardrobe items, uploaded photos, saved outfits, or user API keys on the server disk or in a server database.
+- All user data stays client-owned in Browser `IndexedDB` (`LocalBrowserStore`) or the user's personal Google Drive (`GoogleDriveStore`, `drive.file` scope).
+- **Drive Naming & Approval:** New users store data at `Tanuki/tanuki-wardrobe.json`. Legacy `Atelier Wardrobe/atelier-wardrobe.json` folders/files must **never** be renamed silently—detect them and require explicit user approval via `#drive-rename-modal` (`renameLegacyToTanuki()`).
+- **Schema vs. Metadata Versioning:** Keep `CURRENT_SCHEMA_VERSION` (`static/storage.js`) and `CURRENT_METADATA_VERSION` (`static/wardrobe_utils.js`) distinct. Bump `CURRENT_METADATA_VERSION` when adding new scan metadata fields so older items are surfaced as `OLDER METADATA` for optional targeted rescanning without invalidating existing photos.
+
+## Dual-Backend Parity & Key Isolation
+- Keep Python (`server.py`, `app/*.py`) and Cloudflare Pages Functions (`functions/api/[[path]].js`, `functions/_lib/*.js`) in strict parity.
+- **Zero Node.js built-ins** inside `functions/` (Web APIs only for Cloudflare Workers runtime).
+- Preserve strict dual-key separation: `GEMINI_FREE_API_KEY` is for text/vision only; `GEMINI_PAID_API_KEY` is for paid image generation / virtual try-on only.
+
+## UI, Design & Test Invariants
+- **Uniqlo Option A flat storefront:** keep `box-shadow: none` everywhere, crisp `1px` hairline borders, minimal/sharp radii, and support Light, `[data-theme="dark"]`, and `[data-theme="dark"][data-light-wells="true"]`.
+- Maintain **zero duplicate HTML `id="..."` attributes** in `static/index.html`.
+- Keep **`MAX_UPLOAD_BATCH_SIZE = 30`** (`static/wardrobe_utils.js`) and whole-folder drop guarding active on `#drop-zone`.
+- Keep **`Load 13 Starter Pieces`** at exactly `13` items (asserted by existing Python and Cloudflare parity tests).
+- Never pass heuristic guesses (estimated category, fabric, color) into AI scan prompts—only objective physical photo-quality signals.
