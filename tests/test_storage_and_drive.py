@@ -455,6 +455,138 @@ console.log("GDRIVE_RETRY_SERIAL_OK");
         self.assertNotIn("Palette:", render_slice)
         self.assertNotIn("palette-dots", render_slice)
 
+    def test_mobile_pdp_padding_and_responsive_layout_guards(self) -> None:
+        css = (ROOT / "static" / "styles.css").read_text(encoding="utf-8")
+
+        # Prevent regression of the (0,2,0) specificity wipeout that zeroed out #item-modal horizontal padding
+        self.assertIsNone(
+            re.search(r"\.pdp-modal-sheet\s+\.modal-body\s*\{\s*padding:\s*0\s*;?\s*\}", css),
+            msg=".pdp-modal-sheet .modal-body must not reset padding to 0 and override .edit-item-layout",
+        )
+        self.assertIn(".pdp-modal-sheet .modal-body.edit-item-layout", css)
+        self.assertIn("grid-template-columns: minmax(0, 1fr);", css)
+        self.assertIn("safe-area-inset-left", css)
+        self.assertIn("safe-area-inset-right", css)
+        self.assertIn("safe-area-inset-bottom", css)
+        self.assertIn("100dvh", css)
+        self.assertIn("92dvh", css)
+        self.assertIn("font-size: max(16px, 1rem);", css)
+        self.assertEqual(css.count("{"), css.count("}"), msg="Unbalanced braces in static/styles.css")
+        non_none_shadows = [
+            m.group(0).strip()
+            for m in re.finditer(r"box-shadow\s*:[^;}\n]+", css)
+            if "none" not in m.group(0).lower()
+        ]
+        self.assertEqual(non_none_shadows, [], msg=f"Unexpected non-none box-shadow rules: {non_none_shadows}")
+
+    def test_gdrive_upload_progress_and_blocking_pct_hooks(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        mod_uri = (ROOT / "static" / "storage.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ GoogleDriveStore }} from {json.dumps(mod_uri)};
+
+const realXHR = globalThis.XMLHttpRequest;
+let callCount = 0;
+
+class MockXHR {{
+  constructor() {{
+    this.headers = {{}};
+    this.listeners = {{}};
+    this.uploadListeners = {{}};
+    this.upload = {{
+      addEventListener: (ev, cb) => {{
+        (this.uploadListeners[ev] ||= []).push(cb);
+      }},
+    }};
+    this.status = 0;
+    this.responseText = "";
+  }}
+  open(method, url) {{
+    this.method = method;
+    this.url = url;
+  }}
+  setRequestHeader(k, v) {{
+    this.headers[k] = v;
+  }}
+  addEventListener(ev, cb) {{
+    (this.listeners[ev] ||= []).push(cb);
+  }}
+  emitUpload(ev, data) {{
+    for (const cb of this.uploadListeners[ev] || []) cb(data);
+  }}
+  emit(ev) {{
+    for (const cb of this.listeners[ev] || []) cb();
+  }}
+  send(body) {{
+    callCount += 1;
+    const attempt = callCount;
+    setTimeout(() => {{
+      const total = body.length;
+      this.emitUpload("progress", {{ lengthComputable: true, loaded: Math.round(total * 0.25), total }});
+      this.emitUpload("progress", {{ lengthComputable: true, loaded: Math.round(total * 0.6), total }});
+      this.emitUpload("progress", {{ lengthComputable: true, loaded: total, total }});
+      this.emitUpload("load");
+      if (attempt === 1) {{
+        this.status = 503;
+        this.responseText = JSON.stringify({{ error: {{ message: "Transient failure." }} }});
+      }} else {{
+        this.status = 200;
+        this.responseText = JSON.stringify({{ id: "file-1", name: "tanuki-wardrobe.json" }});
+      }}
+      this.emit("load");
+    }}, 5);
+  }}
+}}
+
+globalThis.XMLHttpRequest = MockXHR;
+try {{
+  const events = [];
+  const store = new GoogleDriveStore("client-id", {{ retryDelays: [1, 1] }});
+  store.accessToken = "tok";
+  store.folderId = "folder-1";
+  store.fileId = "file-1";
+  store.fileName = "tanuki-wardrobe.json";
+  store.folderName = "Tanuki";
+  await store.saveAll(
+    {{ items: [{{ id: "p1" }}, {{ id: "p2" }}], outfits: [], calendar_logs: [], settings: null }},
+    {{ onProgress: (ev) => events.push(ev) }}
+  );
+  assert.equal(callCount, 2);
+  assert.ok(events.some((e) => e.phase === "uploading" && e.percent === 25));
+  assert.ok(events.some((e) => e.phase === "uploading" && e.percent === 60));
+  assert.ok(events.some((e) => e.phase === "retrying" && e.attempt === 1));
+  assert.ok(events.some((e) => e.phase === "confirming" && e.percent === 100));
+  console.log("GDRIVE_XHR_PROGRESS_OK");
+}} finally {{
+  globalThis.XMLHttpRequest = realXHR;
+}}
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"STDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("GDRIVE_XHR_PROGRESS_OK", proc.stdout)
+
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="blocking-save-pct"', html)
+
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        for token in (
+            "function createDriveProgressReporter(",
+            "onUploadProgress:",
+            "onLocalProgress:",
+            "confirming: true",
+        ):
+            self.assertIn(token, app_js)
+        self.assertNotIn("progress: 78,", app_js)
+
 
 if __name__ == "__main__":
     unittest.main()

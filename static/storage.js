@@ -468,14 +468,110 @@ export class GoogleDriveStore {
     };
   }
 
-  async saveAll(payload = {}) {
-    const run = async () => this._saveAllNow(payload);
+  _driveUploadWithProgress(url, { method = "PATCH", headers = {}, body = "", onProgress = null } = {}) {
+    if (typeof XMLHttpRequest === "undefined" || typeof onProgress !== "function") {
+      return this._driveFetch(url, { method, headers, body });
+    }
+    if (!this.accessToken) {
+      return Promise.reject(new Error("Google Drive is not connected."));
+    }
+    const delays = Array.isArray(this.retryDelays) ? this.retryDelays : [800, 1800, 3500];
+    const maxAttempts = delays.length + 1;
+
+    const sendOnce = () =>
+      new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open(method, url, true);
+        xhr.setRequestHeader("Authorization", `Bearer ${this.accessToken}`);
+        Object.entries(headers || {}).forEach(([k, v]) => {
+          xhr.setRequestHeader(k, v);
+        });
+        const totalHint =
+          typeof body === "string" ? body.length : Number(body?.size || 0);
+        if (xhr.upload) {
+          xhr.upload.addEventListener("progress", (evt) => {
+            const total = evt.lengthComputable && evt.total > 0 ? evt.total : totalHint;
+            const loaded = Number(evt.loaded || 0);
+            const percent =
+              total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+            onProgress({ phase: "uploading", loaded, total, percent });
+          });
+          xhr.upload.addEventListener("load", () => {
+            onProgress({
+              phase: "confirming",
+              loaded: totalHint,
+              total: totalHint,
+              percent: 100,
+            });
+          });
+        }
+        xhr.addEventListener("load", () => {
+          const text = xhr.responseText || "";
+          let parsed = {};
+          try {
+            parsed = text ? JSON.parse(text) : {};
+          } catch {
+            parsed = {};
+          }
+          resolve({
+            ok: xhr.status >= 200 && xhr.status < 300,
+            status: xhr.status,
+            json: async () => parsed,
+            _body: parsed,
+          });
+        });
+        xhr.addEventListener("error", () => {
+          reject(new Error("Network error contacting Google Drive."));
+        });
+        xhr.addEventListener("abort", () => {
+          reject(new Error("Google Drive upload was canceled."));
+        });
+        xhr.send(body);
+      });
+
+    return (async () => {
+      let lastError = null;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        let res;
+        try {
+          res = await sendOnce();
+        } catch (err) {
+          lastError = err;
+          if (attempt < delays.length) {
+            await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+            continue;
+          }
+          throw err;
+        }
+        if (res.status === 401) {
+          this.accessToken = null;
+          throw new Error("Google Drive session expired. Please reconnect Google Drive.");
+        }
+        if (res.ok) {
+          return res;
+        }
+        const errBody = res._body || {};
+        const error = new Error(errBody.error?.message || `Google Drive error (${res.status})`);
+        if (attempt < delays.length && this._isTransientDriveError(res.status, errBody)) {
+          lastError = error;
+          onProgress({ phase: "retrying", loaded: 0, total: 0, percent: 0, attempt: attempt + 1 });
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+          continue;
+        }
+        throw error;
+      }
+      throw lastError || new Error("Google Drive request failed.");
+    })();
+  }
+
+  async saveAll(payload = {}, options = {}) {
+    const run = async () => this._saveAllNow(payload, options);
     const queued = this._saveQueue.then(run, run);
     this._saveQueue = queued.catch(() => {});
     return queued;
   }
 
-  async _saveAllNow({ items = [], outfits = [], calendar_logs = [], settings = null }) {
+  async _saveAllNow({ items = [], outfits = [], calendar_logs = [], settings = null }, options = {}) {
     const content = JSON.stringify({
       version: CURRENT_SCHEMA_VERSION,
       updated_at: new Date().toISOString(),
@@ -503,10 +599,11 @@ export class GoogleDriveStore {
       ? `https://www.googleapis.com/upload/drive/v3/files/${this.fileId}?uploadType=multipart`
       : "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart";
 
-    const res = await this._driveFetch(url, {
+    const res = await this._driveUploadWithProgress(url, {
       method: this.fileId ? "PATCH" : "POST",
       headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
       body: multipartBody,
+      onProgress: typeof options?.onProgress === "function" ? options.onProgress : null,
     });
     const saved = await res.json();
     this.fileId = saved.id;

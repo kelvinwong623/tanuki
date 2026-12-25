@@ -996,11 +996,51 @@ function pickNewColor(anchorEl, onPicked) {
 
 /* ---------- BLOCKING SAVE OVERLAY ---------- */
 
+function formatBytesLabel(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${Math.round(n)} B`;
+}
+
+function createDriveProgressReporter(basePct, spanPct, labelPrefix = "Uploading to Google Drive") {
+  return ({ phase, loaded = 0, total = 0, percent = 0, attempt = 0 } = {}) => {
+    if (phase === "retrying") {
+      updateBlockingSaveOverlay({
+        status: `Connection hiccup — retrying Google Drive (${attempt})…`,
+        progress: basePct,
+        confirming: true,
+      });
+      return;
+    }
+    if (phase === "confirming") {
+      const sizeText = total > 0 ? ` (${formatBytesLabel(total)})` : "";
+      updateBlockingSaveOverlay({
+        status: `Uploaded${sizeText} — waiting for Google Drive to confirm…`,
+        progress: Math.min(97, Math.round(basePct + spanPct)),
+        confirming: true,
+      });
+      return;
+    }
+    const ratio = total > 0 ? Math.min(1, loaded / total) : Math.min(1, percent / 100);
+    const mapped = Math.min(95, Math.round(basePct + ratio * spanPct));
+    const detail = total > 0
+      ? `${formatBytesLabel(loaded)} / ${formatBytesLabel(total)}`
+      : `${Math.round(ratio * 100)}%`;
+    updateBlockingSaveOverlay({
+      status: `${labelPrefix}… ${detail}`,
+      progress: mapped,
+      confirming: false,
+    });
+  };
+}
+
 function showBlockingSaveOverlay({
   title = "Saving to your wardrobe now…",
   status = "Preparing pieces…",
   note = "Please wait — don't close this tab or click anything until saving finishes.",
   progress = 0,
+  confirming = false,
 } = {}) {
   state.blockingSaveActive = true;
   document.body?.setAttribute("aria-busy", "true");
@@ -1008,18 +1048,21 @@ function showBlockingSaveOverlay({
   const titleEl = $("#blocking-save-title");
   const statusEl = $("#blocking-save-status");
   const noteEl = $("#blocking-save-note");
+  const pctEl = $("#blocking-save-pct");
   const barEl = $("#blocking-save-bar-fill");
+  const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
   if (titleEl) titleEl.textContent = title;
   if (statusEl) statusEl.textContent = status;
   if (noteEl) noteEl.textContent = note;
+  if (pctEl) pctEl.textContent = `${pct}%`;
   if (barEl) {
-    const pct = Math.max(0, Math.min(100, Number(progress) || 0));
     barEl.style.width = `${pct}%`;
+    barEl.classList.toggle("is-confirming", Boolean(confirming));
   }
   overlay?.classList.remove("hidden");
 }
 
-function updateBlockingSaveOverlay({ title, status, note, progress } = {}) {
+function updateBlockingSaveOverlay({ title, status, note, progress, confirming } = {}) {
   if (title !== undefined) {
     const titleEl = $("#blocking-save-title");
     if (titleEl) titleEl.textContent = title;
@@ -1033,30 +1076,41 @@ function updateBlockingSaveOverlay({ title, status, note, progress } = {}) {
     if (noteEl) noteEl.textContent = note;
   }
   if (progress !== undefined) {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
+    const pctEl = $("#blocking-save-pct");
+    if (pctEl) pctEl.textContent = `${pct}%`;
     const barEl = $("#blocking-save-bar-fill");
-    if (barEl) {
-      const pct = Math.max(0, Math.min(100, Number(progress) || 0));
-      barEl.style.width = `${pct}%`;
-    }
+    if (barEl) barEl.style.width = `${pct}%`;
+  }
+  if (confirming !== undefined) {
+    const barEl = $("#blocking-save-bar-fill");
+    if (barEl) barEl.classList.toggle("is-confirming", Boolean(confirming));
   }
 }
 
 function hideBlockingSaveOverlay() {
   state.blockingSaveActive = false;
   document.body?.removeAttribute("aria-busy");
+  const barEl = $("#blocking-save-bar-fill");
+  if (barEl) barEl.classList.remove("is-confirming");
   $("#blocking-save-overlay")?.classList.add("hidden");
 }
 
 /* ---------- STORAGE PERSISTENCE ABSTRACTION ---------- */
 
-async function persistAll() {
+async function persistAll(options = {}) {
   if (state.storageMode === "gdrive" && state.gdrive) {
-    await state.gdrive.saveAll({
-      items: state.wardrobe,
-      outfits: state.outfits,
-      calendar_logs: state.calendarLogs,
-      settings: state.settings,
-    });
+    await state.gdrive.saveAll(
+      {
+        items: state.wardrobe,
+        outfits: state.outfits,
+        calendar_logs: state.calendarLogs,
+        settings: state.settings,
+      },
+      {
+        onProgress: typeof options?.onUploadProgress === "function" ? options.onUploadProgress : null,
+      }
+    );
     updateStorageIndicators();
   } else {
     await LocalBrowserStore.replaceAll({
@@ -1100,7 +1154,7 @@ async function persistSettingsOnly() {
   }
 }
 
-async function persistItem(item) {
+async function persistItem(item, options = {}) {
   const normalized = upgradeWardrobeItem(item);
   const prevWardrobe = [...state.wardrobe];
   const idx = state.wardrobe.findIndex((i) => i.id === normalized.id);
@@ -1111,7 +1165,7 @@ async function persistItem(item) {
   }
   try {
     if (state.storageMode === "gdrive") {
-      await persistAll();
+      await persistAll({ onUploadProgress: options?.onUploadProgress });
     } else {
       await LocalBrowserStore.saveItem(normalized);
     }
@@ -1121,7 +1175,7 @@ async function persistItem(item) {
   }
 }
 
-async function persistItemsBatch(items) {
+async function persistItemsBatch(items, options = {}) {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return [];
   const normalizedList = list.map((item) => upgradeWardrobeItem(item));
@@ -1148,10 +1202,15 @@ async function persistItemsBatch(items) {
 
   try {
     if (state.storageMode === "gdrive" && state.gdrive) {
-      await persistAll();
+      await persistAll({ onUploadProgress: options?.onUploadProgress });
     } else {
-      for (const normalized of normalizedList) {
+      for (let i = 0; i < normalizedList.length; i += 1) {
+        const normalized = normalizedList[i];
         await LocalBrowserStore.saveItem(normalized);
+        if (typeof options?.onLocalProgress === "function") {
+          options.onLocalProgress(i + 1, normalizedList.length, normalized);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
       }
     }
     return normalizedList;
@@ -1161,12 +1220,12 @@ async function persistItemsBatch(items) {
   }
 }
 
-async function removeItem(itemId) {
+async function removeItem(itemId, options = {}) {
   const prevWardrobe = [...state.wardrobe];
   state.wardrobe = state.wardrobe.filter((i) => i.id !== itemId);
   try {
     if (state.storageMode === "gdrive") {
-      await persistAll();
+      await persistAll({ onUploadProgress: options?.onUploadProgress });
     } else {
       await LocalBrowserStore.deleteItem(itemId);
     }
@@ -2766,24 +2825,16 @@ function renderQuotaMeters() {
 
   let html = "";
   if (unlimited) {
-    const countText = q
-      ? `${scansUsed} scan${scansUsed === 1 ? "" : "s"} · ${imagesUsed} studio photo${imagesUsed === 1 ? "" : "s"} used this week`
-      : "Loading live weekly usage...";
     html = `
       <div class="quota-meter-head">
-        <span class="quota-meter-title">✓ Unlimited AI Quota (Admin · No Throttling)</span>
-        <span class="quota-meter-reset">${esc(q?.week_key ? `Week ${q.week_key}` : "Current Week")}${esc(kvTag)}</span>
+        <span class="quota-meter-title">✓ Admin Account — No Quotas</span>
+        <span class="quota-meter-reset">Tier 3 · Admin</span>
       </div>
       <div class="quota-meter-row">
-        <strong>${esc(countText)}</strong>
-        <span>${esc(formatQuotaResetUtc(q?.resets_at_utc))}</span>
-      </div>
-      <div class="quota-meter-row">
-        <strong>Est. owner spend: $${esc(paidSpendUsd)}</strong>
-        <span>Uncapped on Admin</span>
+        <strong>Unlimited AI scans &amp; studio photos</strong>
+        <span>No weekly limits</span>
       </div>
       ${keyPillsHtml}
-      <p class="quota-meter-note">Owner keys run unthrottled on Tier 3 Admin. Google Cloud Billing balances can't be read directly from an API key, so this counter tracks estimated server-side spend (~$0.04 Gemini 1K / ~$0.02–$0.05 OpenAI). Switch preview to <strong>Tier 2 (Paid · 100/wk)</strong> in Settings to test the real throttle and $${esc(paidSpendLimitUsd)} cap.</p>
     `;
   } else if (effectiveTier === 2) {
     const scanPct = Math.min(100, scanLimit > 0 ? Math.round((scansUsed / scanLimit) * 100) : 0);
@@ -5910,24 +5961,26 @@ async function saveQueueItem(idx) {
   $$("[data-q-save]").forEach((btn) => { btn.disabled = true; });
   showBlockingSaveOverlay({
     title: "Saving to your wardrobe now…",
-    status: `Saving "${currentQ.name || "piece"}"…`,
+    status: `Preparing "${currentQ.name || "piece"}"…`,
     note: state.storageMode === "gdrive"
       ? "Syncing to Google Drive — please don't click anything until saving finishes."
       : "Saving to browser storage — please wait.",
-    progress: 35,
+    progress: 10,
   });
 
   try {
     const newItem = await buildWardrobeItemFromQueueEntry(idx);
     updateBlockingSaveOverlay({
       status: state.storageMode === "gdrive"
-        ? `Syncing "${newItem.name}" to Google Drive…`
+        ? `Uploading "${newItem.name}" to Google Drive…`
         : `Saving "${newItem.name}" to browser storage…`,
-      progress: 65,
+      progress: 20,
     });
-    await persistItem(newItem);
+    await persistItem(newItem, {
+      onUploadProgress: createDriveProgressReporter(20, 76, `Uploading "${newItem.name}"`),
+    });
     state.scanQueue.splice(idx, 1);
-    updateBlockingSaveOverlay({ status: `Saved "${newItem.name}"!`, progress: 100 });
+    updateBlockingSaveOverlay({ status: `Saved "${newItem.name}"!`, progress: 100, confirming: false });
     renderScanQueue();
     renderWardrobe();
     renderStats();
@@ -5984,13 +6037,15 @@ async function saveAllQueueItems() {
   state.isSavingQueue = true;
   syncQueueHeaderButtons();
   $$("[data-q-save]").forEach((btn) => { btn.disabled = true; });
+  const isDriveMode = state.storageMode === "gdrive" && Boolean(state.gdrive);
+  const prepCapPct = isDriveMode ? 15 : 25;
   showBlockingSaveOverlay({
     title: "Saving to your wardrobe now…",
     status: `Preparing 1 of ${targetIndices.length}…`,
-    note: state.storageMode === "gdrive"
-      ? "Saving all pieces in one Google Drive sync — please don't close this tab or click anything."
+    note: isDriveMode
+      ? "Uploading all pieces in one Google Drive sync — please don't close this tab or click anything."
       : "Saving all pieces to browser storage — please wait.",
-    progress: 8,
+    progress: 2,
   });
 
   try {
@@ -5998,31 +6053,48 @@ async function saveAllQueueItems() {
     for (let k = 0; k < targetIndices.length; k += 1) {
       const qIdx = targetIndices[k];
       const previewName = state.scanQueue[qIdx]?.name || `piece ${k + 1}`;
-      const prepPct = Math.round(10 + ((k + 1) / targetIndices.length) * 50);
+      const prepPct = Math.round(((k + 1) / targetIndices.length) * prepCapPct);
       updateBlockingSaveOverlay({
         status: `Preparing ${k + 1} of ${targetIndices.length}: ${previewName}…`,
         progress: prepPct,
+        confirming: false,
       });
       const built = await buildWardrobeItemFromQueueEntry(qIdx, { skipSubcatPersist: true });
       newItems.push(built);
-      if ((k + 1) % 5 === 0) {
+      if ((k + 1) % 3 === 0 || k === targetIndices.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
     }
 
     const pieceWord = newItems.length === 1 ? "piece" : "pieces";
     updateBlockingSaveOverlay({
-      status: state.storageMode === "gdrive"
-        ? `Syncing ${newItems.length} ${pieceWord} to Google Drive…`
-        : `Saving ${newItems.length} ${pieceWord} to browser storage…`,
-      progress: 78,
+      status: isDriveMode
+        ? `Uploading ${newItems.length} ${pieceWord} to Google Drive…`
+        : `Saving 1 of ${newItems.length} ${pieceWord}…`,
+      progress: prepCapPct,
+      confirming: false,
     });
 
-    await persistItemsBatch(newItems);
+    await persistItemsBatch(newItems, {
+      onUploadProgress: createDriveProgressReporter(
+        prepCapPct,
+        81,
+        `Uploading ${newItems.length} ${pieceWord} to Google Drive`
+      ),
+      onLocalProgress: (done, total, savedItem) => {
+        const localPct = Math.round(prepCapPct + (done / total) * (98 - prepCapPct));
+        updateBlockingSaveOverlay({
+          status: `Saving ${done} of ${total}: ${savedItem?.name || "piece"}…`,
+          progress: localPct,
+          confirming: false,
+        });
+      },
+    });
 
     updateBlockingSaveOverlay({
       status: `Saved ${newItems.length} ${pieceWord}!`,
       progress: 100,
+      confirming: false,
     });
 
     const savedSet = new Set(targetIndices);
@@ -10150,7 +10222,7 @@ function bindEvents() {
         ? "Syncing deletion to Google Drive…"
         : "Updating browser storage…",
       note: "Please wait — don't close this tab or click anything until deletion finishes.",
-      progress: 55,
+      progress: 10,
     });
     try {
       const result = applyBatchDelete(ids, state.wardrobe, state.outfits, { outfitMode });
@@ -10165,11 +10237,13 @@ function bindEvents() {
           (r) => !(r.item_ids || []).some((oid) => deletedSet.has(String(oid)))
         );
       }
-      await persistAll();
+      await persistAll({
+        onUploadProgress: createDriveProgressReporter(10, 86, "Syncing deletion to Google Drive"),
+      });
       state.wardrobeSelectMode = false;
       state.selectedWardrobeIds = new Set();
       state.pendingBulkDeleteImpact = null;
-      updateBlockingSaveOverlay({ status: "Deletion synced!", progress: 100 });
+      updateBlockingSaveOverlay({ status: "Deletion synced!", progress: 100, confirming: false });
       closeModal("bulk-delete-modal");
       renderWardrobe();
       renderSavedOutfits();
@@ -10695,17 +10769,19 @@ function bindEvents() {
         ? "Syncing deletion to Google Drive…"
         : "Updating browser storage…",
       note: "Please wait — don't close this tab or click anything until deletion finishes.",
-      progress: 55,
+      progress: 10,
     });
     try {
       if (affectedIds.size > 0) {
         state.outfits = state.outfits.filter((o) => !affectedIds.has(o.id));
       }
-      await removeItem(id);
+      await removeItem(id, {
+        onUploadProgress: createDriveProgressReporter(10, 86, "Syncing deletion to Google Drive"),
+      });
       if (affectedIds.size > 0 && state.storageMode !== "gdrive") {
         await Promise.all(affected.map((o) => LocalBrowserStore.deleteOutfit(o.id)));
       }
-      updateBlockingSaveOverlay({ status: "Piece removed!", progress: 100 });
+      updateBlockingSaveOverlay({ status: "Piece removed!", progress: 100, confirming: false });
       closeModal("item-modal");
       renderWardrobe();
       renderSavedOutfits();
