@@ -1,0 +1,9 @@
+{
+  "install": "git config core.hooksPath .githooks && ([ -x .githooks/pre-commit ] || chmod +x .githooks/pre-commit) && (command -v python >/dev/null 2>&1 && python --version || python3 --version) && node --version",
+  "terminals": [
+    {
+      "name": "Tanuki Dev Server",
+      "command": "python3 server.py"
+    }
+  ]
+}
