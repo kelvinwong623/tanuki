@@ -1602,6 +1602,101 @@ function buildScoredOutfitCandidates({
   return { scored, byCat };
 }
 
+const ABOUT_ME_SKIN_DEPTH_LABELS = {
+  fair: "Fair",
+  light: "Light",
+  medium: "Medium",
+  tan: "Tan",
+  deep: "Deep",
+};
+const ABOUT_ME_UNDERTONE_LABELS = {
+  warm: "Warm",
+  cool: "Cool",
+  neutral: "Neutral",
+  olive: "Olive",
+};
+const ABOUT_ME_FACE_SHAPE_LABELS = {
+  oval: "Oval",
+  round: "Round",
+  square: "Square",
+  heart: "Heart",
+  long: "Long",
+};
+const ABOUT_ME_BODY_BUILD_LABELS = {
+  slim: "Slim",
+  athletic: "Athletic",
+  average: "Average",
+  broad: "Broad",
+  fuller: "Fuller / Plus",
+};
+const ABOUT_ME_SILHOUETTE_LABELS = {
+  streamline: "Streamline / Slimming",
+  elongate: "Elongate / Look Taller",
+  structure: "Add Structure",
+  balanced: "Balanced",
+  relaxed: "Relaxed / Oversized",
+};
+
+export function normalizeAboutMe(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      skin_depth: "",
+      skin_undertone: "",
+      face_shape: "",
+      height: "",
+      weight: "",
+      body_build: "",
+      silhouette_goal: "",
+      style_notes: "",
+      use_photo_for_stylist: true,
+    };
+  }
+  const normEnum = (val, allowed) => {
+    const s = val == null ? "" : String(val).trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(allowed, s) ? s : "";
+  };
+  const normStr = (val, maxLen) => (val == null ? "" : String(val).trim().slice(0, maxLen));
+  const usePhoto =
+    raw.use_photo_for_stylist === undefined || raw.use_photo_for_stylist === null
+      ? true
+      : Boolean(raw.use_photo_for_stylist);
+  return {
+    skin_depth: normEnum(raw.skin_depth, ABOUT_ME_SKIN_DEPTH_LABELS),
+    skin_undertone: normEnum(raw.skin_undertone, ABOUT_ME_UNDERTONE_LABELS),
+    face_shape: normEnum(raw.face_shape, ABOUT_ME_FACE_SHAPE_LABELS),
+    height: normStr(raw.height, 24),
+    weight: normStr(raw.weight, 24),
+    body_build: normEnum(raw.body_build, ABOUT_ME_BODY_BUILD_LABELS),
+    silhouette_goal: normEnum(raw.silhouette_goal, ABOUT_ME_SILHOUETTE_LABELS),
+    style_notes: normStr(raw.style_notes, 160),
+    use_photo_for_stylist: usePhoto,
+  };
+}
+
+function aboutMeProfileParts(raw) {
+  const norm = normalizeAboutMe(raw);
+  const parts = [];
+  if (norm.skin_depth) parts.push(`Skin depth: ${ABOUT_ME_SKIN_DEPTH_LABELS[norm.skin_depth]}`);
+  if (norm.skin_undertone) parts.push(`Undertone: ${ABOUT_ME_UNDERTONE_LABELS[norm.skin_undertone]}`);
+  if (norm.face_shape) parts.push(`Face shape: ${ABOUT_ME_FACE_SHAPE_LABELS[norm.face_shape]}`);
+  if (norm.body_build) parts.push(`Build: ${ABOUT_ME_BODY_BUILD_LABELS[norm.body_build]}`);
+  if (norm.height) parts.push(`Height: ${norm.height}`);
+  if (norm.weight) parts.push(`Weight: ${norm.weight}`);
+  if (norm.silhouette_goal) parts.push(`Silhouette goal: ${ABOUT_ME_SILHOUETTE_LABELS[norm.silhouette_goal]}`);
+  if (norm.style_notes) parts.push(`Style notes: ${norm.style_notes}`);
+  return parts;
+}
+
+export function formatAboutMePromptBlock(raw) {
+  const parts = aboutMeProfileParts(raw);
+  if (!parts.length) return "";
+  return (
+    `User Styling Profile (About Me): ${parts.join("; ")}. ` +
+    "Tailor recommendations constructively for flattering color harmony near the face, " +
+    "necklines/collars, and proportion/drape (never comment negatively on appearance)."
+  );
+}
+
 export async function recommendOutfits({
   wardrobe = [],
   occasion = "",
@@ -1615,6 +1710,8 @@ export async function recommendOutfits({
   openaiApiKey = "",
   claudeApiKey = "",
   timeOfDay = "all_day",
+  aboutMe = null,
+  userPhotoData = "",
   env = {},
 }) {
   if (!wardrobe.length) {
@@ -1622,6 +1719,8 @@ export async function recommendOutfits({
       outfits: [],
       missing_categories: [...CATEGORIES],
       trend_info: TREND_PROFILES[trend] || TREND_PROFILES.balanced,
+      about_me_applied: false,
+      used_profile_photo_vision: false,
     };
   }
 
@@ -1677,12 +1776,22 @@ export async function recommendOutfits({
     }
   }
 
+  const normalizedAbout = normalizeAboutMe(aboutMe);
+  const aboutMeText = formatAboutMePromptBlock(normalizedAbout);
+  const parsedUserPhoto =
+    normalizedAbout.use_photo_for_stylist !== false ? parseDataUrl(userPhotoData) : null;
   const { provider, apiKey } = resolveTextProvider({
     aiProvider,
     geminiApiKey,
     openaiApiKey,
     claudeApiKey,
   });
+  const hasPhotoVision = Boolean(
+    apiKey &&
+      picked.length &&
+      parsedUserPhoto?.data &&
+      normalizedAbout.use_photo_for_stylist !== false
+  );
   let aiWarning = null;
   let aiSourceUsed = null;
   if (apiKey && picked.length) {
@@ -1695,9 +1804,24 @@ export async function recommendOutfits({
       "You are a modern personal fashion stylist. Write one crisp, practical 2-sentence styling insight " +
       `for each outfit below tailored to: Occasion='${effectiveOccasion || "Everyday"}', TimeOfDay='${todLabel}', Temp=${tempF}F, ` +
       `Weather=${condition}, Trend='${(TREND_PROFILES[trend] || TREND_PROFILES.balanced).label}'.\n` +
+      (aboutMeText ? `${aboutMeText}\n` : "") +
+      (hasPhotoVision
+        ? "An optional reference photo of the user is attached — use it strictly as constructive visual context " +
+          "for flattering skin-tone harmony, collar/neckline balance, and silhouette/drape advice in each note " +
+          "(never comment negatively on appearance).\n"
+        : "") +
       `Outfits: ${JSON.stringify(summaryPayload)}\n` +
       'Return ONLY JSON: {"notes": ["note 0", "note 1", "note 2"]}';
-    const aiNotesRes = await callAiWithError(provider, apiKey, prompt);
+    const aiNotesRes = hasPhotoVision
+      ? await callAiWithError(
+          provider,
+          apiKey,
+          prompt,
+          parsedUserPhoto.data,
+          normalizeImageMime(parsedUserPhoto.mimeType),
+          { timeoutMs: 18000 }
+        )
+      : await callAiWithError(provider, apiKey, prompt);
     if (aiNotesRes.data && Array.isArray(aiNotesRes.data.notes)) {
       aiSourceUsed = provider;
       aiNotesRes.data.notes.slice(0, picked.length).forEach((note, idx) => {
@@ -1721,6 +1845,8 @@ export async function recommendOutfits({
     outfits: picked,
     missing_categories: missing,
     trend_info: TREND_PROFILES[trend] || TREND_PROFILES["balanced"],
+    about_me_applied: Boolean(aboutMeText || hasPhotoVision),
+    used_profile_photo_vision: Boolean(hasPhotoVision && aiSourceUsed),
     ...(aiSourceUsed ? { ai_source: aiSourceUsed } : {}),
     ...(aiWarning ? { ai_warning: aiWarning } : {}),
   };
@@ -1861,6 +1987,7 @@ export async function generateExploreLook({
   openaiApiKey = "",
   claudeApiKey = "",
   geminiImageApiKey = undefined,
+  aboutMe = null,
 }) {
   const { provider: txtProvider, apiKey: txtKey } = resolveTextProvider({
     aiProvider,
@@ -1874,10 +2001,13 @@ export async function generateExploreLook({
 
   const cleanGender = gender === "male" ? "male" : "female";
   const trendKeys = Object.keys(TREND_PROFILES);
+  const aboutParts = aboutMeProfileParts(aboutMe);
+  const aboutMeText = formatAboutMePromptBlock(aboutMe);
   const prompt =
     "You are an editorial fashion director. Invent ONE fresh, cohesive outfit lookbook concept for a " +
     `${cleanGender} model${stylePrompt ? ` inspired by "${stylePrompt}"` : ""}${category && category !== "all" ? ` in the "${category}" aesthetic` : ""}.\n` +
     `Use one of these trendKey values: ${trendKeys.join(", ")}.\n` +
+    (aboutMeText ? `${aboutMeText}\n` : "") +
     "Return ONLY valid JSON with these exact keys:\n" +
     "{\n" +
     '  "title": "concise editorial look title",\n' +
@@ -1916,9 +2046,12 @@ export async function generateExploreLook({
     .join(", ");
 
   const hasRefPhoto = Boolean(String(modelPhotoData || "").trim());
+  const aboutImgCue = aboutParts.length
+    ? ` Keep flattering fit, drape, and color harmony without overriding likeness (${aboutParts.join("; ")}).`
+    : "";
   const imgPrompt = hasRefPhoto
-    ? `Using the person in the provided reference photo as the model (preserving their face, likeness, hair, and build), generate a full-body editorial fashion lookbook photograph of this exact person wearing: ${piecesDesc}. Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.`
-    : `Full-body editorial fashion lookbook photograph of a stylish ${cleanGender} model wearing: ${piecesDesc}. Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.`;
+    ? `Using the person in the provided reference photo as the model (preserving their face, likeness, hair, and build), generate a full-body editorial fashion lookbook photograph of this exact person wearing: ${piecesDesc}.${aboutImgCue} Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.`
+    : `Full-body editorial fashion lookbook photograph of a stylish ${cleanGender} model wearing: ${piecesDesc}.${aboutImgCue} Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.`;
   const effImgGeminiKey = geminiImageApiKey === undefined ? geminiApiKey : geminiImageApiKey;
   const { provider: imgProvider, apiKey: imgKey } = resolveImageProvider({
     imageProvider,
@@ -2122,6 +2255,71 @@ export async function generateTrendTryOn({
     `Using the person in the provided reference photo as the model (preserving their face, likeness, hair, and build), ` +
     `generate a full-body editorial fashion lookbook photograph of this exact person wearing the "${title}" outfit: ${piecesDesc}. ` +
     "Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks.";
+  const imgRes = await callAiImageWithError(imgProvider, imgKey, prompt, modelPhotoData, 45000);
+  if (!imgRes.imageUrl) {
+    throw new Error(imgRes.error || "Could not generate try-on image with your API key. Make sure your key has image generation enabled.");
+  }
+  return { imageUrl: imgRes.imageUrl, provider: imgProvider };
+}
+
+function formatTryOnPiece(piece) {
+  const name = String(piece?.name || "").trim();
+  const color = String(piece?.primary_color || piece?.colorName || "").trim();
+  const fit = String(piece?.fit || "").trim();
+  const fabric = String(piece?.fabric || "").trim();
+  const cat = String(piece?.subcategory || piece?.category || piece?.slot || "").trim();
+  const nameLow = name.toLowerCase();
+  const headParts = [];
+  for (const part of [color, fit, fabric]) {
+    if (part && !nameLow.includes(part.toLowerCase())) headParts.push(part);
+  }
+  if (name) headParts.push(name);
+  const desc = headParts.join(" ").trim();
+  if (cat) return desc ? `${desc} (${cat})` : cat;
+  return desc;
+}
+
+export async function generateOutfitTryOn({
+  title = "",
+  pieces = [],
+  modelPhotoData = "",
+  aboutMe = null,
+  geminiApiKey = "",
+  aiProvider = "",
+  imageProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
+} = {}) {
+  const { provider: imgProvider, apiKey: imgKey } = resolveImageProvider({
+    imageProvider,
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+  });
+  if (!imgKey) {
+    if (String(claudeApiKey || "").trim()) throw new Error(CLAUDE_NO_IMAGE_ERROR);
+    throw new Error("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate a try-on image with your photo.");
+  }
+  if (!String(modelPhotoData || "").trim()) {
+    throw new Error("Upload a photo of yourself first in Settings → About Me (or '+ My Model Photo' in Explore).");
+  }
+  const piecesDesc = (Array.isArray(pieces) ? pieces : [])
+    .filter((p) => p && typeof p === "object")
+    .map((p) => formatTryOnPiece(p))
+    .filter(Boolean)
+    .join(", ");
+  const aboutParts = aboutMeProfileParts(aboutMe);
+  const aboutCue = aboutParts.length
+    ? ` Flattering fit & proportion guidance (never alter likeness or skin tone): ${aboutParts.join("; ")}.`
+    : "";
+  const cleanTitle = String(title || "").trim();
+  const titleClause = cleanTitle ? ` ("${cleanTitle}")` : "";
+  const prompt =
+    "Using the person in the provided reference photo as the model " +
+    "(preserving their exact face, likeness, skin tone, hair, and natural build), " +
+    `generate a full-body editorial fashion photograph of this exact person wearing the following outfit${titleClause}: ` +
+    `${piecesDesc}.${aboutCue} ` +
+    "Minimalist clean studio/architectural background, natural soft lighting, crisp garment drape and fabric accuracy, sharp focus, no text or watermarks.";
   const imgRes = await callAiImageWithError(imgProvider, imgKey, prompt, modelPhotoData, 45000);
   if (!imgRes.imageUrl) {
     throw new Error(imgRes.error || "Could not generate try-on image with your API key. Make sure your key has image generation enabled.");
@@ -2535,6 +2733,7 @@ export async function planTripPacking({
   aiProvider = "",
   openaiApiKey = "",
   claudeApiKey = "",
+  aboutMe = null,
 }) {
   const numDays = Math.max(1, Math.min(14, Number(days) || 4));
   const cleanStrategy = PACKING_STRATEGIES[strategy] ? strategy : "minimalist";
@@ -2651,10 +2850,12 @@ export async function planTripPacking({
     claudeApiKey,
   });
   if (apiKey && daysPlan.length) {
+    const aboutMeText = formatAboutMePromptBlock(aboutMe);
     const prompt =
       `You are a travel wardrobe stylist. Give 2 concise, practical packing tips for a ${numDays}-day trip to "${destination || "the destination"}" ` +
       `(${tempF}°F, ${condition}, strategy: ${PACKING_STRATEGIES[cleanStrategy].label}). ` +
       `Packed items: ${packingList.slice(0, 14).map((p) => `${p.name} (${p.pack_uses}x)`).join(", ")}.\n` +
+      (aboutMeText ? `${aboutMeText}\n` : "") +
       'Return ONLY JSON: {"tips": ["tip 1", "tip 2"]}';
     const aiRes = await callAiWithError(provider, apiKey, prompt);
     if (aiRes.data && Array.isArray(aiRes.data.tips)) {
@@ -2712,6 +2913,7 @@ export async function suggestWardrobeAdditions({
   aiProvider = "",
   openaiApiKey = "",
   claudeApiKey = "",
+  aboutMe = null,
 }) {
   const byCat = Object.fromEntries(CATEGORIES.map((c) => [c, []]));
   const subcatSet = new Set();
@@ -2758,6 +2960,7 @@ export async function suggestWardrobeAdditions({
   let aiWarning = null;
 
   if (apiKey) {
+    const aboutMeText = formatAboutMePromptBlock(aboutMe);
     const closetSummary = {
       total_pieces: total,
       by_category: Object.fromEntries(CATEGORIES.map((c) => [c, byCat[c].length])),
@@ -2772,6 +2975,7 @@ export async function suggestWardrobeAdditions({
       (cleanCat !== "all" ? `Requested category: ${cleanCat}\n` : "") +
       `Deal preference: ${dealPref}${maxBudget ? `, Max budget: ${maxBudget}` : ""}\n` +
       (styleNote ? `User request/context: "${styleNote}"\n` : "") +
+      (aboutMeText ? `${aboutMeText}\n` : "") +
       `Current closet: ${JSON.stringify(closetSummary)}\n` +
       "Return ONLY valid JSON with 4 specific piece suggestions:\n" +
       '{"suggestions":[{"name":"piece name","category":"tops|bottoms|outerwear|dresses|shoes|accessories","subcategory":"specific type","color_name":"Color","color_hex":"#HEX","est_price":"e.g. $65-$110","deal_tip":"short tip on finding deals or quality value","search_query":"concise shopping search query","why_it_fits":"2 sentences explaining why it looks great and fits their request","pairs_with":["exact item name from sample_items"],"outfits_unlocked":5,"trend_tag":"trend label"}]}';
@@ -3385,6 +3589,7 @@ export async function shopFitCheck({
   aiProvider = "",
   openaiApiKey = "",
   claudeApiKey = "",
+  aboutMe = null,
   env = {},
 } = {}) {
   const cleanWardrobe = (Array.isArray(wardrobe) ? wardrobe : []).filter(
@@ -3574,10 +3779,40 @@ export async function shopFitCheck({
     }
   }
 
+  const aboutMeText = formatAboutMePromptBlock(aboutMe);
+  let aboutMeNote = "";
+  const { provider: txtProvider, apiKey: txtKey } = resolveTextProvider({
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+    claudeApiKey,
+  });
+  if (txtKey && aboutMeText) {
+    const fitPrompt =
+      "You are a personal fashion stylist giving a concise, constructive buy/skip fit check for a store garment.\n" +
+      `Store piece: ${candidate.name} (category: ${candidate.category}, color: ${candidate.primary_color}, ` +
+      `pattern: ${candidate.pattern || "Solid"}, fabric: ${candidate.fabric || "unknown"}, ` +
+      `fit: ${candidate.fit || "standard"}).\n` +
+      `Context: Occasion='${occasion || "Everyday"}', Temp=${tempF}F, Weather=${condition}, ` +
+      `Closet verdict='${title}' (${compatScore}/100, ${outfitCount} outfits).\n` +
+      `${aboutMeText}\n` +
+      "In 2 crisp, encouraging sentences, explain whether this store piece flatters the user's undertone, " +
+      "face shape/neckline, build, and silhouette goal, plus one quick styling tip (never comment negatively on appearance).\n" +
+      'Return ONLY JSON: {"about_me_note": "2-sentence flattering fit note"}';
+    const fitRes = await callAiWithError(txtProvider, txtKey, fitPrompt, null, "image/jpeg", { timeoutMs: 14000 });
+    if (fitRes.data && typeof fitRes.data.about_me_note === "string" && fitRes.data.about_me_note.trim()) {
+      aboutMeNote = fitRes.data.about_me_note.trim();
+    } else if (fitRes.error && !aiWarning) {
+      aiWarning = fitRes.error;
+    }
+  }
+
   return {
     candidate,
     ai_source: aiSource,
     ai_warning: aiWarning,
+    about_me_applied: Boolean(aboutMeText),
+    about_me_note: aboutMeNote,
     verdict: {
       level,
       score: compatScore,

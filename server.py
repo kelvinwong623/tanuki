@@ -42,12 +42,14 @@ from app.ai_stylist import (
     DEFAULT_SUBCATEGORIES,
     TEXT_VISION_FEATURES,
     TREND_PROFILES,
+    _format_about_me_prompt_block,
     _infer_color_hex_from_product_text,
     analyze_garment,
     check_ai_features,
     check_gemini_features,
     fetch_product_from_url,
     generate_explore_look,
+    generate_outfit_tryon,
     generate_studio_garment_photo,
     generate_trend_tryon,
     generate_weekly_explore_looks,
@@ -640,6 +642,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 "/api/explore-weekly",
                 "/api/validate-person-photo",
                 "/api/explore-tryon",
+                "/api/outfit-tryon",
             ):
                 user_email = str(
                     self.headers.get("X-Atelier-User-Email")
@@ -676,6 +679,16 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         403,
                         {
                             "error": "Fashion Trends is available on Tier 1 (Free), Tier 2 (Paid), and Tier 3 (Admin) accounts. Sign in with an allowlisted Google account to unlock it.",
+                            "required_tier": 1,
+                            "current_tier": access.get("tier", 0),
+                        },
+                    )
+                    return
+                if path == "/api/outfit-tryon" and access.get("is_guest"):
+                    self._send_json(
+                        403,
+                        {
+                            "error": "Virtual Try-On is available on Tier 1+ signed-in accounts with Paid Gemini or OpenAI image credits (or Paid/Admin Owner Paid Image Key).",
                             "required_tier": 1,
                             "current_tier": access.get("tier", 0),
                         },
@@ -935,6 +948,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     ai_provider=str(body.get("ai_provider", "")),
                     openai_api_key=eff_keys["openai_api_key"],
                     claude_api_key=eff_keys["claude_api_key"],
+                    about_me=body.get("about_me") if isinstance(body.get("about_me"), dict) else None,
                 )
                 if eff_keys["using_owner_key"]:
                     result = _redact_secrets(result, server_secret_list)
@@ -965,6 +979,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     ai_provider=str(body.get("ai_provider", "")),
                     openai_api_key=eff_keys["openai_api_key"],
                     claude_api_key=eff_keys["claude_api_key"],
+                    about_me=body.get("about_me") if isinstance(body.get("about_me"), dict) else None,
                 )
                 if eff_keys["using_owner_key"]:
                     result = _redact_secrets(result, server_secret_list)
@@ -1077,7 +1092,21 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     temp_f = 68
 
+                raw_about_me = body.get("about_me") if isinstance(body.get("about_me"), dict) else None
                 if has_valid_override:
+                    has_about_me_text = bool(_format_about_me_prompt_block(raw_about_me))
+                    eff_keys = (
+                        _resolve_effective_ai_keys(body, access, self.headers, purpose="vision")
+                        if has_about_me_text
+                        else {
+                            "gemini_api_key": "",
+                            "openai_api_key": "",
+                            "claude_api_key": "",
+                            "using_owner_key": False,
+                            "used_owner_free_vision": False,
+                            "quota_exceeded": False,
+                        }
+                    )
                     result = shop_fit_check(
                         image_data=image_data,
                         wardrobe=wardrobe,
@@ -1092,8 +1121,21 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         condition=str(body.get("condition") or "mild"),
                         trend=str(body.get("trend") or "balanced"),
                         candidate_override=raw_override,
+                        gemini_api_key=eff_keys["gemini_api_key"],
+                        ai_provider=str(body.get("ai_provider") or ""),
+                        openai_api_key=eff_keys["openai_api_key"],
+                        claude_api_key=eff_keys["claude_api_key"],
+                        about_me=raw_about_me,
                     )
-                    quota = get_user_usage(access["email"], access)
+                    if eff_keys["using_owner_key"]:
+                        result = _redact_secrets(result, server_secret_list)
+                    quota = (
+                        _apply_vision_usage_tracking(
+                            result, eff_keys, access, source_key="ai_source", charge_when_no_warning=False
+                        )
+                        if has_about_me_text
+                        else get_user_usage(access["email"], access)
+                    )
                     self._send_json(200, {**result, "quota": quota})
                     return
 
@@ -1170,6 +1212,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     ai_provider=str(body.get("ai_provider") or ""),
                     openai_api_key=eff_keys["openai_api_key"],
                     claude_api_key=eff_keys["claude_api_key"],
+                    about_me=raw_about_me,
                 )
                 if product_meta and product_meta.get("brand") and not result.get("candidate", {}).get("brand"):
                     result["candidate"]["brand"] = str(product_meta["brand"])[:50]
@@ -1205,6 +1248,8 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                     ai_provider=str(body.get("ai_provider", "")),
                     openai_api_key=eff_keys["openai_api_key"],
                     claude_api_key=eff_keys["claude_api_key"],
+                    about_me=body.get("about_me") if isinstance(body.get("about_me"), dict) else None,
+                    user_photo_data=str(body.get("user_photo_data") or ""),
                 )
                 if eff_keys["using_owner_key"]:
                     result = _redact_secrets(result, server_secret_list)
@@ -1238,6 +1283,7 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         image_provider=str(body.get("image_provider", "")),
                         openai_api_key=eff_keys["openai_api_key"],
                         claude_api_key=eff_keys["claude_api_key"],
+                        about_me=body.get("about_me") if isinstance(body.get("about_me"), dict) else None,
                     )
                     if eff_keys["using_owner_key"]:
                         look = _redact_secrets(look, server_secret_list)
@@ -1344,6 +1390,50 @@ class AtelierStatelessHandler(BaseHTTPRequestHandler):
                         title=str(body.get("title", "")),
                         pieces=body.get("pieces") if isinstance(body.get("pieces"), list) else [],
                         model_photo_data=str(body.get("model_photo_data", "")),
+                        gemini_api_key=eff_keys["gemini_api_key"],
+                        ai_provider=str(body.get("ai_provider", "")),
+                        image_provider=str(body.get("image_provider", "")),
+                        openai_api_key=eff_keys["openai_api_key"],
+                        claude_api_key=eff_keys["claude_api_key"],
+                    )
+                    if eff_keys["using_owner_key"]:
+                        res = _redact_secrets(res, server_secret_list)
+                    if eff_keys["used_owner_paid_image"] and bool(res.get("imageUrl")):
+                        provider_used = str(res.get("provider") or res.get("imageProvider") or "gemini").strip().lower()
+                        spend_delta = estimate_paid_image_cost_cents(provider_used)
+                        quota = record_user_usage(
+                            access["email"], access, images_delta=1, spend_cents_delta=spend_delta
+                        )
+                    else:
+                        quota = get_user_usage(access["email"], access)
+                    res["quota"] = quota
+                    self._send_json(200, res)
+                except ValueError as exc:
+                    msg = _redact_secrets(str(exc), server_secret_list)
+                    self._send_json(400, {"error": msg})
+                return
+
+            if path == "/api/outfit-tryon":
+                eff_keys = _resolve_effective_ai_keys(body, access, self.headers, purpose="image")
+                if eff_keys.get("quota_exceeded"):
+                    usage = eff_keys.get("quota") or get_user_usage(access["email"], access)
+                    spend_cap = bool(eff_keys.get("spend_cap_exceeded"))
+                    self._send_json(
+                        429,
+                        {
+                            "error": eff_keys.get("quota_warning") if spend_cap else _tryon_quota_warning(usage),
+                            "quota_exceeded": True,
+                            "spend_cap_exceeded": spend_cap,
+                            "quota": usage,
+                        },
+                    )
+                    return
+                try:
+                    res = generate_outfit_tryon(
+                        title=str(body.get("title", "")),
+                        pieces=body.get("pieces") if isinstance(body.get("pieces"), list) else [],
+                        model_photo_data=str(body.get("model_photo_data", "")),
+                        about_me=body.get("about_me") if isinstance(body.get("about_me"), dict) else None,
                         gemini_api_key=eff_keys["gemini_api_key"],
                         ai_provider=str(body.get("ai_provider", "")),
                         image_provider=str(body.get("image_provider", "")),

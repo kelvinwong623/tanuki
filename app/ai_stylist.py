@@ -1774,6 +1774,126 @@ def _build_scored_outfit_candidates(
     return scored, by_cat
 
 
+ABOUT_ME_SKIN_DEPTH_LABELS: Dict[str, str] = {
+    "fair": "Fair",
+    "light": "Light",
+    "medium": "Medium",
+    "tan": "Tan",
+    "deep": "Deep",
+}
+ABOUT_ME_UNDERTONE_LABELS: Dict[str, str] = {
+    "warm": "Warm",
+    "cool": "Cool",
+    "neutral": "Neutral",
+    "olive": "Olive",
+}
+ABOUT_ME_FACE_SHAPE_LABELS: Dict[str, str] = {
+    "oval": "Oval",
+    "round": "Round",
+    "square": "Square",
+    "heart": "Heart",
+    "long": "Long",
+}
+ABOUT_ME_BODY_BUILD_LABELS: Dict[str, str] = {
+    "slim": "Slim",
+    "athletic": "Athletic",
+    "average": "Average",
+    "broad": "Broad",
+    "fuller": "Fuller / Plus",
+}
+ABOUT_ME_SILHOUETTE_LABELS: Dict[str, str] = {
+    "streamline": "Streamline / Slimming",
+    "elongate": "Elongate / Look Taller",
+    "structure": "Add Structure",
+    "balanced": "Balanced",
+    "relaxed": "Relaxed / Oversized",
+}
+
+
+def _normalize_about_me(raw: Any) -> Dict[str, Any]:
+    """Normalize optional user About Me styling profile fields."""
+    if not isinstance(raw, dict):
+        return {
+            "skin_depth": "",
+            "skin_undertone": "",
+            "face_shape": "",
+            "height": "",
+            "weight": "",
+            "body_build": "",
+            "silhouette_goal": "",
+            "style_notes": "",
+            "use_photo_for_stylist": True,
+        }
+
+    def _norm_enum(val: Any, allowed: Dict[str, str]) -> str:
+        s = "" if val is None else str(val).strip().lower()
+        return s if s in allowed else ""
+
+    def _norm_str(val: Any, max_len: int) -> str:
+        return "" if val is None else str(val).strip()[:max_len]
+
+    raw_use_photo = raw.get("use_photo_for_stylist")
+    use_photo = True if raw_use_photo is None else bool(raw_use_photo)
+    return {
+        "skin_depth": _norm_enum(raw.get("skin_depth"), ABOUT_ME_SKIN_DEPTH_LABELS),
+        "skin_undertone": _norm_enum(raw.get("skin_undertone"), ABOUT_ME_UNDERTONE_LABELS),
+        "face_shape": _norm_enum(raw.get("face_shape"), ABOUT_ME_FACE_SHAPE_LABELS),
+        "height": _norm_str(raw.get("height"), 24),
+        "weight": _norm_str(raw.get("weight"), 24),
+        "body_build": _norm_enum(raw.get("body_build"), ABOUT_ME_BODY_BUILD_LABELS),
+        "silhouette_goal": _norm_enum(raw.get("silhouette_goal"), ABOUT_ME_SILHOUETTE_LABELS),
+        "style_notes": _norm_str(raw.get("style_notes"), 160),
+        "use_photo_for_stylist": use_photo,
+    }
+
+
+def _about_me_profile_parts(raw: Any) -> List[str]:
+    norm = _normalize_about_me(raw)
+    parts: List[str] = []
+    if norm["skin_depth"]:
+        parts.append(f"Skin depth: {ABOUT_ME_SKIN_DEPTH_LABELS[norm['skin_depth']]}")
+    if norm["skin_undertone"]:
+        parts.append(f"Undertone: {ABOUT_ME_UNDERTONE_LABELS[norm['skin_undertone']]}")
+    if norm["face_shape"]:
+        parts.append(f"Face shape: {ABOUT_ME_FACE_SHAPE_LABELS[norm['face_shape']]}")
+    if norm["body_build"]:
+        parts.append(f"Build: {ABOUT_ME_BODY_BUILD_LABELS[norm['body_build']]}")
+    if norm["height"]:
+        parts.append(f"Height: {norm['height']}")
+    if norm["weight"]:
+        parts.append(f"Weight: {norm['weight']}")
+    if norm["silhouette_goal"]:
+        parts.append(f"Silhouette goal: {ABOUT_ME_SILHOUETTE_LABELS[norm['silhouette_goal']]}")
+    if norm["style_notes"]:
+        parts.append(f"Style notes: {norm['style_notes']}")
+    return parts
+
+
+def _format_about_me_prompt_block(raw: Any) -> str:
+    """Format a concise, respectful About Me styling-context block for AI prompts."""
+    parts = _about_me_profile_parts(raw)
+    if not parts:
+        return ""
+    return (
+        f"User Styling Profile (About Me): {'; '.join(parts)}. "
+        "Tailor recommendations constructively for flattering color harmony near the face, "
+        "necklines/collars, and proportion/drape (never comment negatively on appearance)."
+    )
+
+
+def _parse_data_url(data_url: str) -> Optional[Tuple[str, str]]:
+    """Parse a data URL (or raw base64) into (mime_type, base64_data), or None if empty/malformed."""
+    s = (data_url or "").strip()
+    if not s:
+        return None
+    if s.startswith("data:") and "," not in s:
+        return None
+    enc, mime = _parse_data_url_parts(s)
+    if not enc:
+        return None
+    return mime, enc
+
+
 def recommend_outfits(
     wardrobe: List[Dict[str, Any]],
     occasion: str = "",
@@ -1787,6 +1907,8 @@ def recommend_outfits(
     ai_provider: str = "",
     openai_api_key: str = "",
     claude_api_key: str = "",
+    about_me: Optional[Dict[str, Any]] = None,
+    user_photo_data: str = "",
 ) -> Dict[str, Any]:
     """
     Generate ranked outfit recommendations from the user's wardrobe.
@@ -1795,7 +1917,13 @@ def recommend_outfits(
     silhouette proportion, and current fashion trends.
     """
     if not wardrobe:
-        return {"outfits": [], "missing_categories": list(CATEGORIES), "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"])}
+        return {
+            "outfits": [],
+            "missing_categories": list(CATEGORIES),
+            "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
+            "about_me_applied": False,
+            "used_profile_photo_vision": False,
+        }
 
     tod_labels = {
         "all_day": "All Day",
@@ -1852,11 +1980,21 @@ def recommend_outfits(
                 break
 
     # Optional AI editorial polish on top outfits
+    normalized_about = _normalize_about_me(about_me)
+    about_me_text = _format_about_me_prompt_block(normalized_about)
+    parsed_user_photo = _parse_data_url(user_photo_data) if normalized_about["use_photo_for_stylist"] is not False else None
     provider, api_key = _resolve_text_provider(
         ai_provider=ai_provider,
         gemini_api_key=gemini_api_key,
         openai_api_key=openai_api_key,
         claude_api_key=claude_api_key,
+    )
+    has_photo_vision = bool(
+        api_key
+        and picked
+        and parsed_user_photo
+        and parsed_user_photo[1]
+        and normalized_about["use_photo_for_stylist"] is not False
     )
     ai_warning: Optional[str] = None
     ai_source_used: Optional[str] = None
@@ -1876,10 +2014,29 @@ def recommend_outfits(
             "You are a modern personal fashion stylist. Write one crisp, practical 2-sentence styling insight "
             f"for each outfit below tailored to: Occasion='{effective_occasion or 'Everyday'}', TimeOfDay='{tod_label}', Temp={temp_f}F, "
             f"Weather={condition}, Trend='{TREND_PROFILES.get(trend, TREND_PROFILES['balanced'])['label']}'.\n"
-            f"Outfits: {json.dumps(summary_payload)}\n"
+            + (f"{about_me_text}\n" if about_me_text else "")
+            + (
+                "An optional reference photo of the user is attached — use it strictly as constructive visual context "
+                "for flattering skin-tone harmony, collar/neckline balance, and silhouette/drape advice in each note "
+                "(never comment negatively on appearance).\n"
+                if has_photo_vision
+                else ""
+            )
+            + f"Outfits: {json.dumps(summary_payload)}\n"
             'Return ONLY JSON: {"notes": ["note 0", "note 1", "note 2"]}'
         )
-        ai_notes, ai_err = _call_ai_with_error(provider, api_key, prompt, timeout=14)
+        if has_photo_vision and parsed_user_photo is not None:
+            photo_mime, photo_b64 = parsed_user_photo
+            ai_notes, ai_err = _call_ai_with_error(
+                provider,
+                api_key,
+                prompt,
+                image_b64=photo_b64,
+                mime_type=photo_mime,
+                timeout=18,
+            )
+        else:
+            ai_notes, ai_err = _call_ai_with_error(provider, api_key, prompt, timeout=14)
         if ai_notes and isinstance(ai_notes.get("notes"), list):
             ai_source_used = provider
             for idx, note in enumerate(ai_notes["notes"][: len(picked)]):
@@ -1902,6 +2059,8 @@ def recommend_outfits(
         "outfits": picked,
         "missing_categories": missing,
         "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
+        "about_me_applied": bool(about_me_text or has_photo_vision),
+        "used_profile_photo_vision": bool(has_photo_vision and ai_source_used),
     }
     if ai_source_used:
         out_res["ai_source"] = ai_source_used
@@ -2127,6 +2286,7 @@ def generate_explore_look(
     openai_api_key: str = "",
     claude_api_key: str = "",
     gemini_image_api_key: Optional[str] = None,
+    about_me: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Generate a new Explore lookbook card using the user's configured AI key(s)."""
     txt_provider, txt_key = _resolve_text_provider(
@@ -2140,12 +2300,15 @@ def generate_explore_look(
 
     clean_gender = "male" if gender == "male" else "female"
     trend_keys = list(TREND_PROFILES.keys())
+    about_parts = _about_me_profile_parts(about_me)
+    about_me_text = _format_about_me_prompt_block(about_me)
     prompt = (
         f"You are an editorial fashion director. Invent ONE fresh, cohesive outfit lookbook concept for a {clean_gender} model"
         + (f' inspired by "{style_prompt}"' if style_prompt else "")
         + (f' in the "{category}" aesthetic' if category and category != "all" else "")
         + f".\nUse one of these trendKey values: {', '.join(trend_keys)}.\n"
-        "Return ONLY valid JSON with keys: title, category (minimal|casual|editorial|utility), trendKey, occasion, "
+        + (f"{about_me_text}\n" if about_me_text else "")
+        + "Return ONLY valid JSON with keys: title, category (minimal|casual|editorial|utility), trendKey, occasion, "
         "weatherLabel, pieces (list of 4 objects with slot, type, name, colorName, hex), "
         "palette (list of 3 objects with name, hex, pct summing to 100), "
         "explanation (object with aesthetic, proportion, colorTheory)."
@@ -2158,13 +2321,20 @@ def generate_explore_look(
     pieces = concept.get("pieces") if isinstance(concept.get("pieces"), list) else []
     pieces_desc = ", ".join(f"{p.get('colorName', '')} {p.get('name', '')}".strip() for p in pieces if isinstance(p, dict))
     has_ref = bool((model_photo_data or "").strip())
+    about_img_cue = (
+        f" Keep flattering fit, drape, and color harmony without overriding likeness ({'; '.join(about_parts)})."
+        if about_parts
+        else ""
+    )
     img_prompt = (
         f"Using the person in the provided reference photo as the model (preserving their face, likeness, hair, and build), "
-        f"generate a full-body editorial fashion lookbook photograph of this exact person wearing: {pieces_desc}. "
+        f"generate a full-body editorial fashion lookbook photograph of this exact person wearing: {pieces_desc}."
+        f"{about_img_cue} "
         "Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks."
         if has_ref
         else (
-            f"Full-body editorial fashion lookbook photograph of a stylish {clean_gender} model wearing: {pieces_desc}. "
+            f"Full-body editorial fashion lookbook photograph of a stylish {clean_gender} model wearing: {pieces_desc}."
+            f"{about_img_cue} "
             "Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks."
         )
     )
@@ -2400,6 +2570,75 @@ def generate_trend_tryon(
         f"Using the person in the provided reference photo as the model (preserving their face, likeness, hair, and build), "
         f'generate a full-body editorial fashion lookbook photograph of this exact person wearing the "{title}" outfit: {pieces_desc}. '
         "Minimalist architectural background, natural editorial lighting, sharp focus, no text or watermarks."
+    )
+    img, _model, img_err = _call_ai_image_detailed(img_provider, img_key, prompt, model_photo_data, timeout=45)
+    if not img:
+        raise ValueError(img_err or "Could not generate try-on image with your API key. Make sure your key has image generation enabled.")
+    return {"imageUrl": img, "provider": img_provider}
+
+
+def _format_tryon_piece(piece: Dict[str, Any]) -> str:
+    name = str(piece.get("name") or "").strip()
+    color = str(piece.get("primary_color") or piece.get("colorName") or "").strip()
+    fit = str(piece.get("fit") or "").strip()
+    fabric = str(piece.get("fabric") or "").strip()
+    cat = str(piece.get("subcategory") or piece.get("category") or piece.get("slot") or "").strip()
+    name_low = name.lower()
+    head_parts: List[str] = []
+    for part in (color, fit, fabric):
+        if part and part.lower() not in name_low:
+            head_parts.append(part)
+    if name:
+        head_parts.append(name)
+    desc = " ".join(head_parts).strip()
+    if cat:
+        return f"{desc} ({cat})" if desc else cat
+    return desc
+
+
+def generate_outfit_tryon(
+    title: str = "",
+    pieces: Optional[List[Dict[str, Any]]] = None,
+    model_photo_data: str = "",
+    about_me: Optional[Dict[str, Any]] = None,
+    gemini_api_key: str = "",
+    ai_provider: str = "",
+    image_provider: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
+) -> Dict[str, str]:
+    """Generate a full-body virtual try-on photograph wearing a recommended outfit."""
+    img_provider, img_key = _resolve_image_provider(
+        image_provider=image_provider,
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+    )
+    if not img_key:
+        if (claude_api_key or "").strip():
+            raise ValueError(CLAUDE_NO_IMAGE_ERROR)
+        raise ValueError("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate a try-on image with your photo.")
+    if not (model_photo_data or "").strip():
+        raise ValueError("Upload a photo of yourself first in Settings → About Me (or '+ My Model Photo' in Explore).")
+    pieces_desc = ", ".join(
+        desc
+        for desc in (_format_tryon_piece(p) for p in (pieces or []) if isinstance(p, dict))
+        if desc
+    )
+    about_parts = _about_me_profile_parts(about_me)
+    about_cue = (
+        f" Flattering fit & proportion guidance (never alter likeness or skin tone): {'; '.join(about_parts)}."
+        if about_parts
+        else ""
+    )
+    clean_title = (title or "").strip()
+    title_clause = f' ("{clean_title}")' if clean_title else ""
+    prompt = (
+        "Using the person in the provided reference photo as the model "
+        "(preserving their exact face, likeness, skin tone, hair, and natural build), "
+        f"generate a full-body editorial fashion photograph of this exact person wearing the following outfit{title_clause}: "
+        f"{pieces_desc}.{about_cue} "
+        "Minimalist clean studio/architectural background, natural soft lighting, crisp garment drape and fabric accuracy, sharp focus, no text or watermarks."
     )
     img, _model, img_err = _call_ai_image_detailed(img_provider, img_key, prompt, model_photo_data, timeout=45)
     if not img:
@@ -2875,6 +3114,7 @@ def plan_trip_packing(
     ai_provider: str = "",
     openai_api_key: str = "",
     claude_api_key: str = "",
+    about_me: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Generate a multi-day trip outfit plan and deduplicated packing list."""
     num_days = max(1, min(14, int(days or 4)))
@@ -2982,12 +3222,14 @@ def plan_trip_packing(
         claude_api_key=claude_api_key,
     )
     if api_key and days_plan:
+        about_me_text = _format_about_me_prompt_block(about_me)
         packed_summary = ", ".join(f"{p.get('name', '')} ({p.get('pack_uses', 1)}x)" for p in packing_list[:14])
         prompt = (
             f'You are a travel wardrobe stylist. Give 2 concise, practical packing tips for a {num_days}-day trip to "{destination or "the destination"}" '
             f"({temp_f}°F, {condition}, strategy: {PACKING_STRATEGIES[clean_strategy]['label']}). "
             f"Packed items: {packed_summary}.\n"
-            'Return ONLY JSON: {"tips": ["tip 1", "tip 2"]}'
+            + (f"{about_me_text}\n" if about_me_text else "")
+            + 'Return ONLY JSON: {"tips": ["tip 1", "tip 2"]}'
         )
         ai_res, ai_err = _call_ai_with_error(provider, api_key, prompt, timeout=14)
         if ai_res and isinstance(ai_res.get("tips"), list):
@@ -3048,6 +3290,7 @@ def suggest_wardrobe_additions(
     ai_provider: str = "",
     openai_api_key: str = "",
     claude_api_key: str = "",
+    about_me: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Suggest new pieces to expand the user's wardrobe and style (Tier 2)."""
     by_cat: Dict[str, List[Dict[str, Any]]] = {c: [] for c in CATEGORIES}
@@ -3098,6 +3341,7 @@ def suggest_wardrobe_additions(
     ai_warning = None
 
     if api_key:
+        about_me_text = _format_about_me_prompt_block(about_me)
         closet_summary = {
             "total_pieces": total,
             "by_category": {c: len(by_cat[c]) for c in CATEGORIES},
@@ -3115,6 +3359,7 @@ def suggest_wardrobe_additions(
             + (f"Requested category: {clean_cat}\n" if clean_cat != "all" else "")
             + f"Deal preference: {deal_pref}" + (f", Max budget: {max_budget}" if max_budget else "") + "\n"
             + (f'User request/context: "{style_note}"\n' if style_note else "")
+            + (f"{about_me_text}\n" if about_me_text else "")
             + f"Current closet: {json.dumps(closet_summary)}\n"
             "Return ONLY valid JSON with 4 specific piece suggestions:\n"
             '{"suggestions":[{"name":"piece name","category":"tops|bottoms|outerwear|dresses|shoes|accessories","subcategory":"specific type","color_name":"Color","color_hex":"#HEX","est_price":"e.g. $65-$110","deal_tip":"short tip on finding deals or quality value","search_query":"concise shopping search query","why_it_fits":"2 sentences explaining why it looks great and fits their request","pairs_with":["exact item name from sample_items"],"outfits_unlocked":5,"trend_tag":"trend label"}]}'
@@ -3719,6 +3964,7 @@ def shop_fit_check(
     ai_provider: str = "",
     openai_api_key: str = "",
     claude_api_key: str = "",
+    about_me: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Evaluate how a prospective store garment pairs with the user's existing wardrobe."""
     clean_wardrobe = [
@@ -3890,10 +4136,39 @@ def shop_fit_check(
             else:
                 summary = f"{cand_name} only forms {outfit_count} low-scoring {outfit_word} with {compatible_piece_count} closet {piece_word} and may be hard to style regularly."
 
+    about_me_text = _format_about_me_prompt_block(about_me)
+    about_me_note = ""
+    txt_provider, txt_key = _resolve_text_provider(
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+        claude_api_key=claude_api_key,
+    )
+    if txt_key and about_me_text:
+        fit_prompt = (
+            "You are a personal fashion stylist giving a concise, constructive buy/skip fit check for a store garment.\n"
+            f"Store piece: {candidate['name']} (category: {candidate['category']}, color: {candidate['primary_color']}, "
+            f"pattern: {candidate.get('pattern') or 'Solid'}, fabric: {candidate.get('fabric') or 'unknown'}, "
+            f"fit: {candidate.get('fit') or 'standard'}).\n"
+            f"Context: Occasion='{occasion or 'Everyday'}', Temp={temp_f}F, Weather={condition}, "
+            f"Closet verdict='{title}' ({compat_score}/100, {outfit_count} outfits).\n"
+            f"{about_me_text}\n"
+            "In 2 crisp, encouraging sentences, explain whether this store piece flatters the user's undertone, "
+            "face shape/neckline, build, and silhouette goal, plus one quick styling tip (never comment negatively on appearance).\n"
+            'Return ONLY JSON: {"about_me_note": "2-sentence flattering fit note"}'
+        )
+        fit_res, fit_err = _call_ai_with_error(txt_provider, txt_key, fit_prompt, timeout=14)
+        if fit_res and isinstance(fit_res.get("about_me_note"), str) and fit_res["about_me_note"].strip():
+            about_me_note = fit_res["about_me_note"].strip()
+        elif fit_err and not ai_warning:
+            ai_warning = fit_err
+
     return {
         "candidate": candidate,
         "ai_source": ai_source,
         "ai_warning": ai_warning,
+        "about_me_applied": bool(about_me_text),
+        "about_me_note": about_me_note,
         "verdict": {
             "level": level,
             "score": compat_score,

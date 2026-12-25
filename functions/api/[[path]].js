@@ -6,7 +6,9 @@ import {
   checkAiFeatures,
   DEFAULT_SUBCATEGORIES,
   fetchProductFromUrl,
+  formatAboutMePromptBlock,
   generateExploreLook,
+  generateOutfitTryOn,
   generateStudioGarmentPhoto,
   generateTrendTryOn,
   generateWeeklyExploreLooks,
@@ -515,7 +517,7 @@ export async function onRequest(context) {
       }
 
       let access = null;
-      if (path === "/api/ai/verify-key" || path === "/api/ai/check-features" || path === "/api/analyze" || path === "/api/match-outfit-photo" || path === "/api/shop-fit-check" || path === "/api/studio-photo" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon") {
+      if (path === "/api/ai/verify-key" || path === "/api/ai/check-features" || path === "/api/analyze" || path === "/api/match-outfit-photo" || path === "/api/shop-fit-check" || path === "/api/studio-photo" || path === "/api/recommend" || path === "/api/trip-plan" || path === "/api/suggest-pieces" || path === "/api/explore-generate" || path === "/api/explore-weekly" || path === "/api/validate-person-photo" || path === "/api/explore-tryon" || path === "/api/outfit-tryon") {
         const userEmail = String(
           request.headers.get("X-Atelier-User-Email") || body.user_email || ""
         );
@@ -544,6 +546,13 @@ export async function onRequest(context) {
         ) {
           return jsonResponse(403, {
             error: "Fashion Trends is available on Tier 1 (Free), Tier 2 (Paid), and Tier 3 (Admin) accounts. Sign in with an allowlisted Google account to unlock it.",
+            required_tier: 1,
+            current_tier: access.tier ?? 0,
+          });
+        }
+        if (path === "/api/outfit-tryon" && access.is_guest) {
+          return jsonResponse(403, {
+            error: "Virtual Try-On is available on Tier 1+ signed-in accounts with Paid Gemini or OpenAI image credits (or Paid/Admin Owner Paid Image Key).",
             required_tier: 1,
             current_tier: access.tier ?? 0,
           });
@@ -885,8 +894,23 @@ export async function onRequest(context) {
         const parsedTemp = rawTemp === undefined || rawTemp === null || rawTemp === "" ? 68 : Number(rawTemp);
         const tempF = Number.isFinite(parsedTemp) ? Math.round(parsedTemp) : 68;
 
+        const rawAboutMe =
+          body.about_me && typeof body.about_me === "object" && !Array.isArray(body.about_me)
+            ? body.about_me
+            : null;
         if (hasValidOverride) {
-          const result = await shopFitCheck({
+          const hasAboutMeText = Boolean(formatAboutMePromptBlock(rawAboutMe));
+          const effKeys = hasAboutMeText
+            ? await resolveEffectiveAiKeys(body, access, request, env, "vision")
+            : {
+                gemini_api_key: "",
+                openai_api_key: "",
+                claude_api_key: "",
+                using_owner_key: false,
+                used_owner_free_vision: false,
+                quota_exceeded: false,
+              };
+          let result = await shopFitCheck({
             imageData,
             wardrobe,
             userCategory: String(body.user_category || ""),
@@ -900,9 +924,20 @@ export async function onRequest(context) {
             condition: String(body.condition || "mild"),
             trend: String(body.trend || "balanced"),
             candidateOverride: rawOverride,
+            geminiApiKey: effKeys.gemini_api_key,
+            aiProvider: String(body.ai_provider || ""),
+            openaiApiKey: effKeys.openai_api_key,
+            claudeApiKey: effKeys.claude_api_key,
+            aboutMe: rawAboutMe,
             env,
           });
-          const quota = await getUserUsage(access.email, access, env);
+          if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
+          const quota = hasAboutMeText
+            ? await applyVisionUsageTracking(result, effKeys, access, env, {
+                sourceKey: "ai_source",
+                chargeWhenNoWarning: false,
+              })
+            : await getUserUsage(access.email, access, env);
           return jsonResponse(200, { ...result, quota });
         }
 
@@ -979,6 +1014,7 @@ export async function onRequest(context) {
           aiProvider: String(body.ai_provider || ""),
           openaiApiKey: effKeys.openai_api_key,
           claudeApiKey: effKeys.claude_api_key,
+          aboutMe: rawAboutMe,
           env,
         });
         if (productMeta?.brand && result?.candidate && !result.candidate.brand) {
@@ -1014,6 +1050,11 @@ export async function onRequest(context) {
           openaiApiKey: effKeys.openai_api_key,
           claudeApiKey: effKeys.claude_api_key,
           timeOfDay: String(body.time_of_day || "all_day"),
+          aboutMe:
+            body.about_me && typeof body.about_me === "object" && !Array.isArray(body.about_me)
+              ? body.about_me
+              : null,
+          userPhotoData: String(body.user_photo_data || ""),
           env,
         });
         if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
@@ -1043,6 +1084,10 @@ export async function onRequest(context) {
           aiProvider: String(body.ai_provider || ""),
           openaiApiKey: effKeys.openai_api_key,
           claudeApiKey: effKeys.claude_api_key,
+          aboutMe:
+            body.about_me && typeof body.about_me === "object" && !Array.isArray(body.about_me)
+              ? body.about_me
+              : null,
         });
         if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
         result.quota = await applyVisionUsageTracking(result, effKeys, access, env, {
@@ -1070,6 +1115,10 @@ export async function onRequest(context) {
           aiProvider: String(body.ai_provider || ""),
           openaiApiKey: effKeys.openai_api_key,
           claudeApiKey: effKeys.claude_api_key,
+          aboutMe:
+            body.about_me && typeof body.about_me === "object" && !Array.isArray(body.about_me)
+              ? body.about_me
+              : null,
         });
         if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
         result.quota = await applyVisionUsageTracking(result, effKeys, access, env, {
@@ -1100,6 +1149,10 @@ export async function onRequest(context) {
             imageProvider: String(body.image_provider || ""),
             openaiApiKey: effKeys.openai_api_key,
             claudeApiKey: effKeys.claude_api_key,
+            aboutMe:
+              body.about_me && typeof body.about_me === "object" && !Array.isArray(body.about_me)
+                ? body.about_me
+                : null,
           });
           if (effKeys.using_owner_key) look = redactSecrets(look, serverKeyList);
           if (effKeys.image_quota_exceeded) {
@@ -1196,6 +1249,54 @@ export async function onRequest(context) {
             title: String(body.title || ""),
             pieces: Array.isArray(body.pieces) ? body.pieces : [],
             modelPhotoData: String(body.model_photo_data || ""),
+            geminiApiKey: effKeys.gemini_api_key,
+            aiProvider: String(body.ai_provider || ""),
+            imageProvider: String(body.image_provider || ""),
+            openaiApiKey: effKeys.openai_api_key,
+            claudeApiKey: effKeys.claude_api_key,
+          });
+          if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
+          let tryonQuota;
+          if (effKeys.used_owner_paid_image && Boolean(result.imageUrl)) {
+            const providerUsed = String(result.provider || result.imageProvider || "gemini").trim().toLowerCase();
+            const spendCentsDelta = estimatePaidImageCostCents(providerUsed);
+            tryonQuota = await recordUserUsage(
+              access.email,
+              access,
+              { imagesDelta: 1, spendCentsDelta },
+              env
+            );
+          } else {
+            tryonQuota = await getUserUsage(access.email, access, env);
+          }
+          result.quota = tryonQuota;
+          return jsonResponse(200, result);
+        } catch (err) {
+          return jsonResponse(400, { error: redactSecrets(err.message || "Try-on generation failed.", serverKeyList) });
+        }
+      }
+
+      if (path === "/api/outfit-tryon") {
+        const effKeys = await resolveEffectiveAiKeys(body, access, request, env, "image");
+        if (effKeys.quota_exceeded) {
+          const usage = effKeys.quota || (await getUserUsage(access.email, access, env));
+          const spendCap = Boolean(effKeys.spend_cap_exceeded);
+          return jsonResponse(429, {
+            error: spendCap ? effKeys.quota_warning : tryonQuotaWarning(usage),
+            quota_exceeded: true,
+            spend_cap_exceeded: spendCap,
+            quota: usage,
+          });
+        }
+        try {
+          let result = await generateOutfitTryOn({
+            title: String(body.title || ""),
+            pieces: Array.isArray(body.pieces) ? body.pieces : [],
+            modelPhotoData: String(body.model_photo_data || ""),
+            aboutMe:
+              body.about_me && typeof body.about_me === "object" && !Array.isArray(body.about_me)
+                ? body.about_me
+                : null,
             geminiApiKey: effKeys.gemini_api_key,
             aiProvider: String(body.ai_provider || ""),
             imageProvider: String(body.image_provider || ""),

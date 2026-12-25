@@ -836,6 +836,11 @@
           <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
         </div>
 
+        <div id="stylist-about-me-bar" class="stylist-about-bar hidden" aria-live="polite">
+          <div class="stylist-about-tags" id="stylist-about-tags"></div>
+          <button type="button" id="stylist-edit-about-me-btn" class="btn btn-sm btn-ghost">Edit About Me →</button>
+        </div>
+
         <div id="stylist-results" class="stylist-results"></div>
       </section>
 
@@ -1315,7 +1320,7 @@
                 <button type="button" class="pill" data-explore-gender="male">Male</button>
               </div>
               <input type="file" id="explore-model-photo-input" accept="image/*" class="hidden" />
-              <button type="button" id="explore-upload-photo-btn" class="btn btn-sm btn-secondary" title="Upload a person photo to verify (Free Vision AI) and use with Virtual Try-On (uses Paid/Admin Owner Image Key or a personal Paid Gemini / OpenAI key)">
+              <button type="button" id="explore-upload-photo-btn" class="btn btn-sm btn-secondary" title="Upload a person photo to verify (Free Vision AI, $0) for optional AI Stylist visual context and Virtual Try-On (Paid AI — Owner Image Key or a personal Paid Gemini / OpenAI key)">
                 + My Model Photo
               </button>
               <div id="explore-custom-model-chip" class="explore-custom-model-chip hidden">
@@ -1669,17 +1674,6 @@
                       <button type="button" class="pill" data-explore-gender="male">Male Models</button>
                     </div>
                   </div>
-                  <div id="setting-custom-model-wrap" class="field">
-                    <span>Custom Fashion Trends Model Photo (Optional)</span>
-                    <div class="custom-model-setting-row">
-                      <img id="setting-model-photo-thumb" class="setting-model-photo-thumb hidden" src="" alt="Custom model reference" />
-                      <div class="custom-model-setting-actions">
-                        <button type="button" id="setting-upload-model-btn" class="btn btn-sm btn-secondary">Upload Person Photo</button>
-                        <button type="button" id="setting-remove-model-btn" class="btn btn-sm btn-danger hidden">Remove Photo</button>
-                      </div>
-                    </div>
-                    <small id="setting-model-photo-hint" class="field-hint">Stored only in your own browser or Google Drive. Photo verification uses Free Vision AI ($0); Virtual Try-On uses your Paid/Admin Owner Image Key or a personal Paid Gemini / OpenAI key.</small>
-                  </div>
                 </section>
               </div>
 
@@ -1752,9 +1746,131 @@
                   </div>
                 </section>
               </div>
+
+              <section id="about-me-section" class="settings-section settings-span-full" aria-labelledby="about-me-heading">
+                <div class="settings-about-head">
+                  <div>
+                    <h3 id="about-me-heading" class="settings-section-label">ABOUT ME <span class="source-pill">Optional · AI Stylist</span></h3>
+                    <p class="view-sub" style="margin:4px 0 0;">Optional personal details to tailor <strong>AI Stylist</strong>, <strong>Shop Check</strong>, <strong>Piece Suggester</strong>, <strong>Trip Planner</strong>, and <strong>Explore</strong> advice to your skin tone, face shape, and proportions. Stored privately in your browser or Google Drive only (non-AI Basic Rules stay wardrobe-only).</p>
+                  </div>
+                </div>
+                <div class="settings-about-grid">
+                  <div class="settings-about-fields">
+                    <div class="two-col">
+                      <label class="field">
+                        <span>Skin Depth</span>
+                        <div class="about-skin-depth-row">
+                          <span id="skin-depth-swatch" class="skin-depth-swatch" aria-hidden="true"></span>
+                          <select id="set-skin-depth">
+                            <option value="">Not specified</option>
+                            <option value="fair">Fair</option>
+                            <option value="light">Light</option>
+                            <option value="medium">Medium</option>
+                            <option value="tan">Tan</option>
+                            <option value="deep">Deep</option>
+                          </select>
+                        </div>
+                      </label>
+                      <label class="field">
+                        <span>Skin Undertone</span>
+                        <select id="set-skin-undertone">
+                          <option value="">Not specified / Unsure</option>
+                          <option value="warm">Warm</option>
+                          <option value="cool">Cool</option>
+                          <option value="neutral">Neutral</option>
+                          <option value="olive">Olive</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="two-col">
+                      <label class="field">
+                        <span>Face Shape</span>
+                        <select id="set-face-shape">
+                          <option value="">Not specified</option>
+                          <option value="oval">Oval</option>
+                          <option value="round">Round</option>
+                          <option value="square">Square</option>
+                          <option value="heart">Heart</option>
+                          <option value="long">Long / Oblong</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span>Build</span>
+                        <select id="set-body-build">
+                          <option value="">Not specified</option>
+                          <option value="slim">Slim</option>
+                          <option value="athletic">Athletic</option>
+                          <option value="average">Average</option>
+                          <option value="broad">Broad</option>
+                          <option value="fuller">Fuller / Plus</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="two-col">
+                      <label class="field">
+                        <span>Height <small class="muted">(optional)</small></span>
+                        <input type="text" id="set-height" maxlength="24" placeholder="e.g. 5'9&quot; / 175 cm" />
+                      </label>
+                      <label class="field">
+                        <span>Weight <small class="muted">(optional)</small></span>
+                        <input type="text" id="set-weight" maxlength="24" placeholder="e.g. 165 lbs" />
+                      </label>
+                    </div>
+                    <label class="field">
+                      <span>Silhouette Goal</span>
+                      <select id="set-silhouette-goal">
+                        <option value="">Not specified</option>
+                        <option value="streamline">Streamline / Slimming</option>
+                        <option value="elongate">Elongate / Look Taller</option>
+                        <option value="structure">Add Structure</option>
+                        <option value="balanced">Balanced</option>
+                        <option value="relaxed">Relaxed / Oversized</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Personal Fit &amp; Style Notes <small class="muted">(optional)</small></span>
+                      <input type="text" id="set-style-notes" maxlength="160" placeholder="e.g. Prefer mid-rise pants, avoid stiff collars, love earthy layers" />
+                    </label>
+                    <div class="about-actions-row">
+                      <button type="button" id="clear-about-me-btn" class="btn btn-sm btn-secondary">Clear About Me</button>
+                      <small class="muted">Private — never uploaded to Tanuki servers.</small>
+                    </div>
+                  </div>
+
+                  <div class="settings-about-photo-col">
+                    <div class="about-photo-box">
+                      <div id="setting-custom-model-wrap" class="field">
+                        <span>My Profile Photo <small class="muted">(Optional · Synced with Explore)</small></span>
+                        <div class="custom-model-setting-row">
+                          <img id="setting-model-photo-thumb" class="setting-model-photo-thumb hidden" src="" alt="My profile photo" />
+                          <div class="custom-model-setting-actions">
+                            <button type="button" id="setting-upload-model-btn" class="btn btn-sm btn-secondary">Upload Person Photo</button>
+                            <button type="button" id="setting-remove-model-btn" class="btn btn-sm btn-danger hidden">Remove Photo</button>
+                          </div>
+                        </div>
+                        <small id="setting-model-photo-hint" class="field-hint">Stored only in your own browser or Google Drive. Shared between About Me and Explore Lookbooks.</small>
+                        <label class="checkbox-row about-photo-vision-toggle">
+                          <input type="checkbox" id="set-use-photo-for-stylist" checked />
+                          <span>
+                            Use photo as AI Stylist visual context <span class="about-tier-tag is-free">Free Vision · $0</span>
+                            <small class="field-hint">Sent only when you run AI styling so notes reflect your skin tone and proportions. Verification is also Free Vision ($0).</small>
+                          </span>
+                        </label>
+                      </div>
+                      <div id="about-me-guest-photo-note" class="info-banner hidden">
+                        <span>Sign in with a Google account (<strong>Tier 1+</strong>) to upload a profile photo for AI Vision styling context and Paid Virtual Try-On.</span>
+                      </div>
+                      <div class="about-paid-tryon-note" role="note">
+                        <div><span class="about-tier-tag is-paid">Paid Feature</span> <strong>Virtual Try-On &amp; Custom AI Lookbooks</strong></div>
+                        <small>Generating images of <strong>yourself wearing Explore styles or Stylist outfits</strong> requires a <strong>Paid Gemini</strong> or <strong>ChatGPT (OpenAI)</strong> image key — or a <strong>Paid / Admin</strong> account (~$0.04/image, counted toward the $10.00 Paid cap).</small>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
             </div>
             <div class="settings-basic-footer" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:20px;padding-top:16px;border-top:1px solid var(--border);">
-              <small class="muted">Appearance &amp; display toggles save automatically; click Save Preferences for name, city, and unit.</small>
+              <small class="muted">Appearance &amp; display toggles save automatically; click Save Preferences for name, city, unit, and About Me.</small>
               <button type="submit" class="btn btn-primary">Save Preferences</button>
             </div>
           </div>

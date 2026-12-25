@@ -123,6 +123,38 @@ const FALLBACK_FASHION_COLORS = [
   { name: "Stone", hex: "#D6D3D1", undertone: "neutral", is_neutral: true },
 ];
 
+const DEFAULT_ABOUT_ME = {
+  skin_depth: "",
+  skin_undertone: "",
+  face_shape: "",
+  height: "",
+  weight: "",
+  body_build: "",
+  silhouette_goal: "",
+  style_notes: "",
+  use_photo_for_stylist: true,
+};
+const SKIN_DEPTH_HEX = {
+  fair: "#F5DEC8",
+  light: "#EBC8A6",
+  medium: "#D2A379",
+  tan: "#B07C52",
+  deep: "#6D442B",
+};
+const ABOUT_ME_LABELS = {
+  skin_depth: { fair: "Fair", light: "Light", medium: "Medium", tan: "Tan", deep: "Deep" },
+  skin_undertone: { warm: "Warm", cool: "Cool", neutral: "Neutral", olive: "Olive" },
+  face_shape: { oval: "Oval", round: "Round", square: "Square", heart: "Heart", long: "Long" },
+  body_build: { slim: "Slim", athletic: "Athletic", average: "Average", broad: "Broad", fuller: "Fuller / Plus" },
+  silhouette_goal: {
+    streamline: "Streamline",
+    elongate: "Elongate",
+    structure: "Add Structure",
+    balanced: "Balanced",
+    relaxed: "Relaxed",
+  },
+};
+
 const state = {
   storageMode: null, // "local" | "gdrive"
   gdrive: null,
@@ -169,6 +201,7 @@ const state = {
     default_view: "wardrobe",
     explore_model_gender: localStorage.getItem("atelier_explore_gender") || "female",
     explore_model_photo: "",
+    about_me: { ...DEFAULT_ABOUT_ME },
     saved_trends: [],
     saved_piece_ideas: [],
     weekly_trends: null,
@@ -469,6 +502,125 @@ function upgradeOutfit(outfit) {
   };
 }
 
+function normalizeAboutMe(raw = null) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const pickEnum = (val, map) => {
+    const clean = String(val || "").trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(map, clean) ? clean : "";
+  };
+  return {
+    skin_depth: pickEnum(r.skin_depth, ABOUT_ME_LABELS.skin_depth),
+    skin_undertone: pickEnum(r.skin_undertone, ABOUT_ME_LABELS.skin_undertone),
+    face_shape: pickEnum(r.face_shape, ABOUT_ME_LABELS.face_shape),
+    height: String(r.height || "").trim().slice(0, 24),
+    weight: String(r.weight || "").trim().slice(0, 24),
+    body_build: pickEnum(r.body_build, ABOUT_ME_LABELS.body_build),
+    silhouette_goal: pickEnum(r.silhouette_goal, ABOUT_ME_LABELS.silhouette_goal),
+    style_notes: String(r.style_notes || "").trim().slice(0, 160),
+    use_photo_for_stylist: r.use_photo_for_stylist !== false,
+  };
+}
+
+function hasAboutMeDetails(am) {
+  const a = am && typeof am === "object" ? am : DEFAULT_ABOUT_ME;
+  return Boolean(
+    a.skin_depth ||
+      a.skin_undertone ||
+      a.face_shape ||
+      a.height ||
+      a.weight ||
+      a.body_build ||
+      a.silhouette_goal ||
+      a.style_notes
+  );
+}
+
+function getAboutMePayload() {
+  const am = normalizeAboutMe(state.settings.about_me);
+  return hasAboutMeDetails(am) ? am : null;
+}
+
+function getAboutMeAiFields({ includePhoto = false } = {}) {
+  const aboutMe = getAboutMePayload();
+  const photo = String(state.settings.explore_model_photo || "").trim();
+  const canSendPhoto =
+    includePhoto &&
+    !state.access?.is_guest &&
+    Boolean(photo) &&
+    state.settings.about_me?.use_photo_for_stylist !== false &&
+    hasEffectiveTextAi();
+  return {
+    ...(aboutMe ? { about_me: aboutMe } : {}),
+    ...(canSendPhoto ? { user_photo_data: photo } : {}),
+  };
+}
+
+function updateSkinDepthSwatch(val) {
+  const swatch = $("#skin-depth-swatch");
+  if (!swatch) return;
+  const hex = SKIN_DEPTH_HEX[String(val || "").trim().toLowerCase()] || "";
+  swatch.style.background = hex || "transparent";
+  swatch.classList.toggle("is-empty", !hex);
+}
+
+function renderStylistAboutMeBar() {
+  const bar = $("#stylist-about-me-bar");
+  const tagsEl = $("#stylist-about-tags");
+  const editBtn = $("#stylist-edit-about-me-btn");
+  if (!bar || !tagsEl) return;
+
+  const am = normalizeAboutMe(state.settings.about_me);
+  const isGuest = Boolean(state.access?.is_guest);
+  const hasPhoto = Boolean(String(state.settings.explore_model_photo || "").trim());
+  const photoVisionActive = hasPhoto && !isGuest && am.use_photo_for_stylist !== false;
+  const hasDetails = hasAboutMeDetails(am);
+
+  if (!hasDetails && !photoVisionActive) {
+    if (isGuest) {
+      bar.classList.add("hidden");
+      tagsEl.innerHTML = "";
+      return;
+    }
+    bar.classList.remove("hidden");
+    tagsEl.innerHTML = `<span class="muted">Add optional About Me profile for personalized AI styling</span>`;
+    if (editBtn) editBtn.textContent = "Set Up →";
+    return;
+  }
+
+  const tags = [];
+  const depthLabel = ABOUT_ME_LABELS.skin_depth[am.skin_depth];
+  const underLabel = ABOUT_ME_LABELS.skin_undertone[am.skin_undertone];
+  if (depthLabel && underLabel) {
+    tags.push(`<span class="stat-pill">${esc(`${depthLabel} · ${underLabel}`)}</span>`);
+  } else if (depthLabel) {
+    tags.push(`<span class="stat-pill">${esc(`${depthLabel} skin`)}</span>`);
+  } else if (underLabel) {
+    tags.push(`<span class="stat-pill">${esc(`${underLabel} undertone`)}</span>`);
+  }
+  if (am.face_shape) {
+    tags.push(`<span class="stat-pill">${esc(`${ABOUT_ME_LABELS.face_shape[am.face_shape]} face`)}</span>`);
+  }
+  if (am.body_build) {
+    tags.push(`<span class="stat-pill">${esc(`${ABOUT_ME_LABELS.body_build[am.body_build]} build`)}</span>`);
+  }
+  if (am.height) tags.push(`<span class="stat-pill">${esc(am.height)}</span>`);
+  if (am.weight) tags.push(`<span class="stat-pill">${esc(am.weight)}</span>`);
+  if (am.silhouette_goal) {
+    tags.push(`<span class="stat-pill">${esc(ABOUT_ME_LABELS.silhouette_goal[am.silhouette_goal])}</span>`);
+  }
+  if (am.style_notes) {
+    const shortNote = am.style_notes.length > 36 ? `${am.style_notes.slice(0, 35)}…` : am.style_notes;
+    tags.push(`<span class="stat-pill" title="${esc(am.style_notes)}">${esc(shortNote)}</span>`);
+  }
+  if (photoVisionActive) {
+    tags.push(`<span class="about-tier-tag is-free">Profile Photo · Free Vision</span>`);
+  }
+
+  tagsEl.innerHTML = tags.join("");
+  if (editBtn) editBtn.textContent = "Edit About Me →";
+  bar.classList.remove("hidden");
+}
+
 function migrateSettings(raw = {}, fallbacks = {}) {
   const s = raw && typeof raw === "object" ? raw : {};
   const ap = resolveSettingsAppearance(s, true);
@@ -497,6 +649,7 @@ function migrateSettings(raw = {}, fallbacks = {}) {
     default_view: s.default_view || "wardrobe",
     explore_model_gender: s.explore_model_gender || localStorage.getItem("atelier_explore_gender") || "female",
     explore_model_photo: s.explore_model_photo || "",
+    about_me: normalizeAboutMe(s.about_me),
     saved_trends: Array.isArray(s.saved_trends) ? s.saved_trends : [],
     saved_trips: Array.isArray(s.saved_trips) ? s.saved_trips : [],
     saved_piece_ideas: Array.isArray(s.saved_piece_ideas) ? s.saved_piece_ideas : [],
@@ -1482,6 +1635,9 @@ function updateCustomModelPhotoUI() {
     else setThumb.removeAttribute("src");
     setUploadBtn.textContent = hasPhoto ? "Replace Person Photo" : "Upload Person Photo";
   }
+  const photoToggle = $("#set-use-photo-for-stylist");
+  if (photoToggle) photoToggle.disabled = !hasPhoto;
+  renderStylistAboutMeBar();
 }
 
 function compressModelPhotoFile(file) {
@@ -1714,6 +1870,7 @@ async function enterLocalStorage(overrideEmail = "") {
     default_view: (sameAccount && existing.settings?.default_view) || "wardrobe",
     explore_model_gender: (sameAccount && existing.settings?.explore_model_gender) || localStorage.getItem("atelier_explore_gender") || "female",
     explore_model_photo: (sameAccount && existing.settings?.explore_model_photo) || "",
+    about_me: normalizeAboutMe(sameAccount ? existing.settings?.about_me : null),
     saved_trends: (sameAccount && Array.isArray(existing.settings?.saved_trends) && existing.settings.saved_trends) || [],
     weekly_trends: (sameAccount && existing.settings?.weekly_trends) || null,
     setup_completed: isExistingAccount,
@@ -1770,6 +1927,7 @@ async function enterGuestMode(silentResume = false) {
     default_view: (isGuestData && existing.settings?.default_view) || "wardrobe",
     explore_model_gender: (isGuestData && existing.settings?.explore_model_gender) || localStorage.getItem("atelier_explore_gender") || "female",
     explore_model_photo: (isGuestData && existing.settings?.explore_model_photo) || "",
+    about_me: normalizeAboutMe(isGuestData ? existing.settings?.about_me : null),
     saved_trends: (isGuestData && Array.isArray(existing.settings?.saved_trends) && existing.settings.saved_trends) || [],
     weekly_trends: (isGuestData && existing.settings?.weekly_trends) || null,
     setup_completed: true,
@@ -1878,6 +2036,7 @@ async function enterGoogleDriveStorage(clientId) {
     compact_grid: localStorage.getItem("atelier_compact_grid") === "true",
     default_view: "wardrobe",
     explore_model_gender: localStorage.getItem("atelier_explore_gender") || "female",
+    about_me: { ...DEFAULT_ABOUT_ME },
     scan_photo_mode: "free-cutout",
     setup_completed: false,
   };
@@ -2905,6 +3064,7 @@ function syncUserUI() {
   $("#gemini-key-field-wrap")?.classList.toggle("hidden", isGuest);
   $("#guest-ai-notice")?.classList.toggle("hidden", !isGuest);
   $("#setting-custom-model-wrap")?.classList.toggle("hidden", isGuest);
+  $("#about-me-guest-photo-note")?.classList.toggle("hidden", !isGuest);
   $("#explore-generate-btn")?.classList.toggle("hidden", isGuest);
   $("#explore-weekly-ai-btn")?.classList.toggle("hidden", !isAdminOrDeveloper());
   $("#explore-upload-photo-btn")?.classList.toggle("hidden", isGuest);
@@ -3027,6 +3187,22 @@ function syncUserUI() {
   $("#set-name").value = s.name || "";
   $("#set-unit").value = s.preferred_unit || "F";
   $("#set-city").value = s.default_city || "";
+
+  const am = normalizeAboutMe(s.about_me);
+  if ($("#set-skin-depth")) $("#set-skin-depth").value = am.skin_depth;
+  if ($("#set-skin-undertone")) $("#set-skin-undertone").value = am.skin_undertone;
+  if ($("#set-face-shape")) $("#set-face-shape").value = am.face_shape;
+  if ($("#set-body-build")) $("#set-body-build").value = am.body_build;
+  if ($("#set-height")) $("#set-height").value = am.height;
+  if ($("#set-weight")) $("#set-weight").value = am.weight;
+  if ($("#set-silhouette-goal")) $("#set-silhouette-goal").value = am.silhouette_goal;
+  if ($("#set-style-notes")) $("#set-style-notes").value = am.style_notes;
+  if ($("#set-use-photo-for-stylist")) {
+    $("#set-use-photo-for-stylist").checked = am.use_photo_for_stylist !== false;
+    $("#set-use-photo-for-stylist").disabled = !s.explore_model_photo;
+  }
+  updateSkinDepthSwatch(am.skin_depth);
+  renderStylistAboutMeBar();
 
   const connectedProviders = getConnectedProviders();
   $("#ai-provider-routing")?.classList.toggle("hidden", isGuest || connectedProviders.length === 0);
@@ -5114,6 +5290,7 @@ async function generateOutfits() {
         anchor_item_id: $("#anchor-select").value || null,
         limit: 3,
         ...getAiPayload(),
+        ...getAboutMeAiFields({ includePhoto: true }),
       }),
     });
 
@@ -5200,6 +5377,7 @@ async function generateSurpriseOutfit() {
         anchor_item_id: randAnchor,
         limit: 3,
         ...getAiPayload(),
+        ...getAboutMeAiFields({ includePhoto: true }),
       }),
     });
 
@@ -5282,11 +5460,23 @@ function renderStylistResults() {
           `;
         })
         .join("");
+      const showingTryOn = Boolean(outfit.tryOnImageUrl && outfit.showTryOn);
+      const viewToggleHtml = outfit.tryOnImageUrl
+        ? `<div class="outfit-view-toggle" role="group" aria-label="Outfit preview mode">
+            <button type="button" class="outfit-view-toggle-btn${!showingTryOn ? " active" : ""}" data-outfit-view="flat" data-outfit-idx="${oIdx}" aria-pressed="${!showingTryOn}">Flat Lay</button>
+            <button type="button" class="outfit-view-toggle-btn${showingTryOn ? " active" : ""}" data-outfit-view="tryon" data-outfit-idx="${oIdx}" aria-pressed="${showingTryOn}">On Me · Paid AI</button>
+          </div>`
+        : "";
       return `
       <article class="outfit-card" data-outfit-idx="${oIdx}">
         <div class="outfit-collage-plate">
           ${oIdx === 0 ? `<span class="outfit-best-badge">BEST MATCH</span>` : ""}
-          ${tilesHtml}
+          ${
+            showingTryOn
+              ? `<img class="outfit-tryon-preview" src="${esc(outfit.tryOnImageUrl)}" alt="Virtual try-on of ${esc(cardTitle)}" />`
+              : tilesHtml
+          }
+          ${viewToggleHtml}
         </div>
         <div class="outfit-card-body">
           <div class="outfit-meta-line">
@@ -5311,6 +5501,11 @@ function renderStylistResults() {
             }
             <button type="button" class="outfit-inline-btn is-primary" data-open-save-outfit="${oIdx}">Save Look</button>
             <button type="button" class="outfit-inline-btn" data-log-stylist-outfit="${oIdx}" title="Log this outfit to today's calendar">Log to Calendar</button>
+            ${
+              !state.access?.is_guest
+                ? `<button type="button" class="outfit-inline-btn outfit-tryon-btn" data-tryon-outfit="${oIdx}" title="Paid feature: generate an AI image of you wearing this outfit (~$0.04)"${outfit.tryOnLoading ? " disabled" : ""}>${outfit.tryOnLoading ? "Generating..." : outfit.tryOnImageUrl ? "↻ Regenerate Try-On" : "Try On · Paid AI"}</button>`
+                : ""
+            }
           </div>
         </div>
       </article>
@@ -5351,6 +5546,8 @@ function applySwap(newItemId) {
   const oldItem = outfit.items.find((i) => i.category === category);
   outfit.items = outfit.items.map((i) => (i.category === category ? fullNewItem : i));
   outfit.item_ids = outfit.items.map((i) => i.id);
+  outfit.tryOnImageUrl = "";
+  outfit.showTryOn = false;
 
   if (oldItem && outfit.swap_options && outfit.swap_options[category]) {
     outfit.swap_options[category] = [
@@ -5767,7 +5964,7 @@ function renderExploreCardHtml(ex, { isSavedSection = false } = {}) {
           ${
             isSavedSection
               ? `<button type="button" class="btn btn-danger btn-sm" data-remove-saved-trend="${esc(ex.id)}">Remove</button>`
-              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${hasEffectiveImageAi() ? `title="Generates try-on using ${esc(getActiveImageProvider().label || "Owner Paid Studio Image Key")}"` : 'disabled title="Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to enable Virtual Try-On"'}>Try On (My Photo)</button>`}
+              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${hasEffectiveImageAi() ? `title="Paid feature: generates try-on using ${esc(getActiveImageProvider().label || "Owner Paid Studio Image Key")}"` : 'disabled title="Paid feature: add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to enable Virtual Try-On"'}>Try On (My Photo · Paid AI)</button>`}
                  <button type="button" class="btn btn-secondary btn-sm" data-toggle-save-trend="${esc(ex.id)}">${saved ? "Saved ✓" : "Save Trend"}</button>`
           }
         </div>
@@ -7859,14 +8056,14 @@ async function runShopFitCheck({ useOverride = false } = {}) {
       payload.candidate_override = buildCandidateOverrideFromForm();
     } else if (isLinkMode) {
       payload.product_url = rawUrl;
-      Object.assign(payload, getAiPayload());
+      Object.assign(payload, getAiPayload(), getAboutMeAiFields({ includePhoto: false }));
     } else {
       payload.image_data = sc.photo.scanDataUrl || sc.photo.dataUrl;
       payload.filename = sc.photo.filename || undefined;
       payload.dominant_hex = sc.photo.dominantHex || undefined;
       payload.secondary_hex = sc.photo.secondaryHex || undefined;
       payload.extracted_hexes = sc.photo.extractedHexes || undefined;
-      Object.assign(payload, getAiPayload());
+      Object.assign(payload, getAiPayload(), getAboutMeAiFields({ includePhoto: false }));
     }
 
     const res = await api("/api/shop-fit-check", {
@@ -10998,6 +11195,7 @@ function bindEvents() {
           max_budget: $("#suggester-budget")?.value || "",
           style_note: $("#suggester-note").value.trim(),
           ...getAiPayload(),
+          ...getAboutMeAiFields({ includePhoto: false }),
         }),
       });
       renderSuggesterResults(data);
@@ -11041,6 +11239,7 @@ function bindEvents() {
           condition: $("#trip-condition").value || "mild",
           strategy: $("#trip-strategy").value || "minimalist",
           ...getAiPayload(),
+          ...getAboutMeAiFields({ includePhoto: false }),
         }),
       });
       renderTripPlanResults(plan);
@@ -11121,9 +11320,17 @@ function bindEvents() {
       }
       state.settings.explore_model_photo = dataUrl;
       state.tryOnImages = {};
+      (state.recommendations || []).forEach((o) => {
+        if (o) {
+          o.tryOnImageUrl = "";
+          o.showTryOn = false;
+        }
+      });
       applyAppearanceSettings();
+      renderStylistAboutMeBar();
+      if (state.recommendations.length) renderStylistResults();
       await persistSettingsOnly();
-      toast("Person photo verified! Click 'Try On (My Photo)' on any weekly trend card (requires Paid Gemini or OpenAI API credits).");
+      toast("Person photo verified! Enabled for Free Vision AI Stylist context & Paid Virtual Try-On in Explore and Outfit Stylist.");
     } catch (err) {
       toast(err.message || "Could not verify person photo.", true);
     }
@@ -11133,8 +11340,16 @@ function bindEvents() {
     if (!state.settings.explore_model_photo) return;
     state.settings.explore_model_photo = "";
     state.tryOnImages = {};
+    (state.recommendations || []).forEach((o) => {
+      if (o) {
+        o.tryOnImageUrl = "";
+        o.showTryOn = false;
+      }
+    });
     applyAppearanceSettings();
+    renderStylistAboutMeBar();
     renderExploreGrid();
+    if (state.recommendations.length) renderStylistResults();
     await persistSettingsOnly();
     toast("Removed custom model photo.");
   };
@@ -11207,6 +11422,7 @@ function bindEvents() {
           category: state.exploreCategory || "all",
           model_photo_data: state.settings.explore_model_photo || "",
           ...getAiPayload(),
+          ...getAboutMeAiFields({ includePhoto: false }),
         }),
       });
       if (data?.quota) applyQuotaUpdate(data.quota);
@@ -11316,7 +11532,7 @@ function bindEvents() {
         toast(msg, true);
       } finally {
         tryOnBtn.disabled = false;
-        tryOnBtn.textContent = "Try On (My Photo)";
+        tryOnBtn.textContent = "Try On (My Photo · Paid AI)";
       }
       return;
     }
@@ -11359,6 +11575,76 @@ function bindEvents() {
   $("#saved-trends-grid")?.addEventListener("click", handleTrendsGridClick);
 
   $("#stylist-results").addEventListener("click", async (e) => {
+    const viewBtn = e.target.closest("[data-outfit-view]");
+    if (viewBtn) {
+      const outfit = state.recommendations[Number(viewBtn.dataset.outfitIdx)];
+      if (!outfit || !outfit.tryOnImageUrl) return;
+      outfit.showTryOn = viewBtn.dataset.outfitView === "tryon";
+      renderStylistResults();
+      return;
+    }
+    const tryOnBtn = e.target.closest("[data-tryon-outfit]");
+    if (tryOnBtn) {
+      const idx = Number(tryOnBtn.dataset.tryonOutfit);
+      const outfit = state.recommendations[idx];
+      if (!outfit || outfit.tryOnLoading) return;
+      const customPhoto = String(state.settings.explore_model_photo || "").trim();
+      if (!customPhoto) {
+        toast("Upload a profile photo first in Settings → About Me (Paid feature for Virtual Try-On).", true);
+        switchView("account");
+        setSettingsTab("basic");
+        $("#about-me-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      if (!hasEffectiveImageAi()) {
+        toast("Virtual Try-On is a Paid feature. Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings (or sign in with a Paid/Admin account).", true);
+        switchView("account");
+        setSettingsTab("advanced");
+        openAiKeyModal("openai");
+        return;
+      }
+      const itemsList = Array.isArray(outfit.items) ? outfit.items : [];
+      const pieceNames = itemsList.map((p) => String(p.name || "").trim()).filter(Boolean);
+      const cardTitle = pieceNames.length ? pieceNames.slice(0, 2).join(" & ") : `Look #${idx + 1}`;
+      const aboutMe = getAboutMePayload();
+      outfit.tryOnLoading = true;
+      renderStylistResults();
+      try {
+        const res = await api("/api/outfit-tryon", {
+          method: "POST",
+          body: JSON.stringify({
+            title: cardTitle,
+            pieces: itemsList.map((p) => ({
+              name: p.name || "",
+              category: p.category || "",
+              subcategory: p.subcategory || "",
+              primary_color: p.primary_color || "",
+              fabric: p.fabric || "",
+              fit: p.fit || "",
+            })),
+            model_photo_data: customPhoto,
+            ...(aboutMe ? { about_me: aboutMe } : {}),
+            ...getAiPayload(),
+          }),
+        });
+        if (res?.quota) applyQuotaUpdate(res.quota);
+        if (res.imageUrl) {
+          outfit.tryOnImageUrl = res.imageUrl;
+          outfit.showTryOn = true;
+          toast(`Generated virtual try-on for "${cardTitle}" using ${res.provider === "openai" ? "OpenAI" : "Gemini"}!`);
+        } else {
+          if (res?.spend_cap_exceeded) loadUserQuota();
+          toast(res.image_warning || res.error || "Could not generate virtual try-on image.", true);
+        }
+      } catch (err) {
+        if (/spend cap|\$10/i.test(String(err?.message || ""))) loadUserQuota();
+        toast(err?.message || "Could not generate virtual try-on image.", true);
+      } finally {
+        outfit.tryOnLoading = false;
+        if (state.recommendations.includes(outfit)) renderStylistResults();
+      }
+      return;
+    }
     const swapBtn = e.target.closest("[data-swap-outfit]");
     if (swapBtn) {
       openSwapModal(Number(swapBtn.dataset.swapOutfit), swapBtn.dataset.swapCat);
@@ -11898,6 +12184,36 @@ function bindEvents() {
     }
   });
 
+  $("#set-skin-depth")?.addEventListener("change", (e) => {
+    updateSkinDepthSwatch(e.target.value);
+  });
+
+  $("#set-use-photo-for-stylist")?.addEventListener("change", async (e) => {
+    state.settings.about_me = normalizeAboutMe({
+      ...(state.settings.about_me || {}),
+      use_photo_for_stylist: Boolean(e.target.checked),
+    });
+    renderStylistAboutMeBar();
+    await persistSettingsOnly();
+  });
+
+  $("#clear-about-me-btn")?.addEventListener("click", async () => {
+    state.settings.about_me = {
+      ...DEFAULT_ABOUT_ME,
+      use_photo_for_stylist: state.settings.about_me?.use_photo_for_stylist !== false,
+    };
+    syncUserUI();
+    await persistSettingsOnly();
+    toast("Cleared About Me profile fields.");
+  });
+
+  $("#stylist-edit-about-me-btn")?.addEventListener("click", () => {
+    switchView("account");
+    setSettingsTab("basic");
+    $("#about-me-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    setTimeout(() => $("#set-skin-depth")?.focus({ preventScroll: true }), 120);
+  });
+
   $("#settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     state.settings.name = $("#set-name").value.trim() || "My Wardrobe";
@@ -11905,9 +12221,23 @@ function bindEvents() {
     state.settings.default_city = $("#set-city").value.trim();
     if ($("#set-ai-provider")) state.settings.ai_provider = $("#set-ai-provider").value;
     if ($("#set-image-provider")) state.settings.image_provider = $("#set-image-provider").value;
+    state.settings.about_me = normalizeAboutMe({
+      skin_depth: $("#set-skin-depth")?.value || "",
+      skin_undertone: $("#set-skin-undertone")?.value || "",
+      face_shape: $("#set-face-shape")?.value || "",
+      body_build: $("#set-body-build")?.value || "",
+      height: $("#set-height")?.value || "",
+      weight: $("#set-weight")?.value || "",
+      silhouette_goal: $("#set-silhouette-goal")?.value || "",
+      style_notes: $("#set-style-notes")?.value || "",
+      use_photo_for_stylist: $("#set-use-photo-for-stylist")
+        ? Boolean($("#set-use-photo-for-stylist").checked)
+        : state.settings.about_me?.use_photo_for_stylist !== false,
+    });
 
     await persistAll();
     syncUserUI();
+    renderStylistAboutMeBar();
     renderWardrobe();
     renderSavedOutfits();
     renderStats();
