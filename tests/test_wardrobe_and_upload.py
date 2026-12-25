@@ -733,6 +733,187 @@ console.log("STALE_METADATA_UTILS_OK");
         dupes = [k for k, v in Counter(html_ids).items() if v > 1]
         self.assertEqual(dupes, [], msg=f"Duplicate HTML IDs in static/index.html: {dupes}")
 
+    def test_high_key_white_studio_quality_and_pre_scan_duplicates(self) -> None:
+        import re
+        from collections import Counter
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        mod_uri = (ROOT / "static" / "wardrobe_utils.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ scorePhotoQualityMetrics, findPreScanExactDuplicate }} from {json.dumps(mod_uri)};
+
+// 1) Crisp pure-white studio tee on uniform #F3F3F4 background -> great (>=85)
+const whiteStudio = scorePhotoQualityMetrics({{
+  meanEdge: 3.9,
+  edgeP95: 13.5,
+  meanLum: 233.5,
+  dynRange: 20,
+  darkRatio: 0,
+  brightRatio: 0.02,
+  blownRatio: 0.0,
+  meanBR: 231.5,
+  meanBG: 231.5,
+  meanBB: 231.5,
+  meanBL: 231.5,
+  borderLumStd: 0.4,
+  meanFR: 235,
+  meanFG: 235,
+  meanFB: 235,
+  meanFL: 235,
+  maxDim: 1152,
+  edgeBusyRatio: 0.0,
+}});
+assert.equal(whiteStudio.isHighKeyStudioWhite, true);
+assert.ok(whiteStudio.score >= 85, `Expected white studio >=85, got ${{whiteStudio.score}}`);
+assert.equal(whiteStudio.tier, "great");
+
+// 2) Blurry white studio blob -> stays low (<70)
+const blurryWhite = scorePhotoQualityMetrics({{
+  meanEdge: 2.5,
+  edgeP95: 6.0,
+  meanLum: 238,
+  dynRange: 10,
+  darkRatio: 0,
+  brightRatio: 0.05,
+  blownRatio: 0.0,
+  meanBR: 235,
+  meanBG: 235,
+  meanBB: 235,
+  meanBL: 235,
+  borderLumStd: 0.4,
+  meanFR: 238,
+  meanFG: 238,
+  meanFB: 238,
+  meanFL: 238,
+  maxDim: 1152,
+  edgeBusyRatio: 0.0,
+}});
+assert.ok(blurryWhite.score < 70, `Expected blurry white <70, got ${{blurryWhite.score}}`);
+assert.equal(blurryWhite.tier, "low");
+
+// 3) Cluttered room white tee -> NOT high-key studio
+const roomWhite = scorePhotoQualityMetrics({{
+  meanEdge: 6.0,
+  edgeP95: 35.0,
+  meanLum: 185,
+  dynRange: 140,
+  darkRatio: 0.02,
+  brightRatio: 0.05,
+  blownRatio: 0.0,
+  meanBR: 170,
+  meanBG: 165,
+  meanBB: 155,
+  meanBL: 165,
+  borderLumStd: 24.5,
+  meanFR: 210,
+  meanFG: 205,
+  meanFB: 195,
+  meanFL: 205,
+  maxDim: 1200,
+  edgeBusyRatio: 0.35,
+}});
+assert.equal(roomWhite.isHighKeyStudioWhite, false);
+
+// 4) Colored studio jacket -> stays 100 great
+const coloredStudio = scorePhotoQualityMetrics({{
+  meanEdge: 20.3,
+  edgeP95: 127.6,
+  meanLum: 157.4,
+  dynRange: 180,
+  darkRatio: 0.05,
+  brightRatio: 0.01,
+  blownRatio: 0.0,
+  meanBR: 242.2,
+  meanBG: 242.2,
+  meanBB: 242.2,
+  meanBL: 242.2,
+  borderLumStd: 0.4,
+  meanFR: 45,
+  meanFG: 55,
+  meanFB: 85,
+  meanFL: 55,
+  maxDim: 1152,
+  edgeBusyRatio: 0.0,
+}});
+assert.equal(coloredStudio.isHighKeyStudioWhite, false);
+assert.equal(coloredStudio.score, 100);
+
+// Pre-scan exact duplicate checks
+const fpA = new Uint8Array(256).fill(200);
+fpA[10] = 50;
+const fpSame = new Uint8Array(fpA);
+fpSame[10] = 51;
+const fpDifferentWhite = new Uint8Array(256).fill(200);
+fpDifferentWhite[10] = 190; // diff 140 on logo/collar!
+
+const wardrobe = [
+  {{ id: "w1", name: "White Tee A", original_hash: "abc123", image_data: "data:image/jpeg;base64,AAA", fingerprint: fpA }},
+];
+// Exact SHA-256 hash match
+const hHit = findPreScanExactDuplicate({{ originalHash: "abc123", dataUrl: "data:x", fingerprint: fpDifferentWhite }}, wardrobe, []);
+assert.equal(hHit?.source, "wardrobe");
+assert.equal(hHit?.matchType, "exact_file");
+
+// Legacy wardrobe item without original_hash -> exact dataUrl match
+const legacyWardrobe = [{{ id: "w2", name: "Legacy Tee", image_data: "data:image/jpeg;base64,SAME", fingerprint: null }}];
+const dHit = findPreScanExactDuplicate({{ originalHash: "other", dataUrl: "data:image/jpeg;base64,SAME", fingerprint: null }}, legacyWardrobe, []);
+assert.equal(dHit?.source, "wardrobe");
+assert.equal(dHit?.matchType, "exact_image");
+
+// Same photo duplicated inside staged batch
+const sHit = findPreScanExactDuplicate(
+  {{ originalHash: "new", dataUrl: "data:z", fingerprint: fpSame }},
+  [],
+  [{{ stagedId: "st1", filename: "tee1.jpg", originalHash: "h1", dataUrl: "data:y", fingerprint: fpA }}]
+);
+assert.equal(sHit?.source, "staged");
+assert.equal(sHit?.matchType, "exact_visual");
+
+// Different photo of another white tee -> NOT flagged!
+const noHit = findPreScanExactDuplicate(
+  {{ originalHash: "different-file", dataUrl: "data:image/jpeg;base64,BBB", fingerprint: fpDifferentWhite }},
+  wardrobe,
+  []
+);
+assert.equal(noHit, null);
+
+console.log("WHITE_QUALITY_AND_PRE_DUP_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"STDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("WHITE_QUALITY_AND_PRE_DUP_OK", proc.stdout)
+
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        for attr in (
+            'id="staged-dup-banner"',
+            'id="remove-staged-dups-btn"',
+            'id="pdp-photo-zoom-frame"',
+            'id="image-lightbox-modal"',
+            'id="image-lightbox-img"',
+            'See Full View',
+        ):
+            self.assertIn(attr, html)
+
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        for token in ('data-q-rescan-hint="', 'data-q-rescan="', "[data-q-rescan]"):
+            self.assertIn(token, app_js)
+
+        stripped_html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+        stripped_html = re.sub(r"<script\b[^>]*>.*?</script>", "", stripped_html, flags=re.S | re.I)
+        stripped_html = re.sub(r"<style\b[^>]*>.*?</style>", "", stripped_html, flags=re.S | re.I)
+        html_ids = re.findall(r'\bid="([^"]+)"', stripped_html)
+        dupes = [k for k, v in Counter(html_ids).items() if v > 1]
+        self.assertEqual(dupes, [], msg=f"Duplicate HTML IDs: {dupes}")
+
 
 if __name__ == "__main__":
     unittest.main()

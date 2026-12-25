@@ -11483,3 +11483,392 @@ button.stats-brand-legend-item:focus-visible {
   background: rgba(217, 119, 6, 0.22);
   color: #FCD34D;
 }
+
+/* ---------- Pre-Scan Exact Duplicate Alerts ---------- */
+
+.staged-dup-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid #D97706;
+  border-radius: 0;
+  background: #FFF7ED;
+  color: #8A3D08;
+  font-size: 0.84rem;
+  box-shadow: none;
+}
+
+.staged-card.is-duplicate {
+  border-color: #D97706;
+  background: #FFFBEB;
+  box-shadow: none;
+}
+
+.staged-dup-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid #D97706;
+  border-radius: 0;
+  background: #FFF7ED;
+  color: #8A3D08;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  box-shadow: none;
+}
+
+.staged-dup-keep-row {
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .staged-dup-banner,
+[data-theme="dark"] .staged-dup-alert {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(217, 119, 6, 0.16);
+  color: #FDE68A;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .staged-card.is-duplicate {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: #232018;
+  box-shadow: none;
+}
+
+/* ---------- Item PDP Hover Hint & Full-Screen Lightbox ---------- */
+
+.edit-photo-frame.is-zoomable {
+  cursor: zoom-in;
+  position: relative;
+}
+
+.pdp-photo-zoom-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  padding: 5px 11px;
+  border: 1px solid #111111;
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.94);
+  color: #111111;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  white-space: nowrap;
+  box-shadow: none;
+}
+
+.edit-photo-frame.is-zoomable:hover .pdp-photo-zoom-hint,
+.edit-photo-frame.is-zoomable:focus-visible .pdp-photo-zoom-hint {
+  opacity: 1;
+}
+
+[data-theme="dark"] .pdp-photo-zoom-hint {
+  border-color: #E4E4E7;
+  background: rgba(24, 24, 27, 0.92);
+  color: #F4F4F5;
+  box-shadow: none;
+}
+
+.image-lightbox-modal {
+  z-index: 1200;
+}
+
+.image-lightbox-backdrop {
+  background: rgba(17, 17, 17, 0.92);
+}
+
+.image-lightbox-shell {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(96vw, 1280px);
+  height: min(94vh, 960px);
+  border: 1px solid #3F3F46;
+  border-radius: 0;
+  background: #FFFFFF;
+  box-shadow: none;
+}
+
+.image-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border, #E5E5E5);
+}
+
+.image-lightbox-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.image-lightbox-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: #F4F4F4;
+}
+
+.image-lightbox-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+[data-theme="dark"] .image-lightbox-shell {
+  background: #18181B;
+  color: #F4F4F5;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .image-lightbox-stage {
+  background: #111114;
+}
+
+[data-theme="dark"][data-light-wells="true"] .image-lightbox-stage {
+  background: #EAEAE8;
+}
+
+/* ---------- Review Queue Rescan Hint Row ---------- */
+
+.queue-rescan-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.queue-rescan-hint {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border, #D4D4D8);
+  border-radius: 0;
+  background: var(--surface, #FFFFFF);
+  color: var(--ink, #111111);
+  font-size: 0.82rem;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .queue-rescan-hint,
+[data-theme="dark"][data-light-wells="true"] .queue-rescan-hint {
+  border-color: #52525B;
+  background: #18181B;
+  color: #F4F4F5;
+  box-shadow: none;
+}
+
+/* ---------- Blocking Save Overlay ---------- */
+
+.blocking-save-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(17, 17, 17, 0.72);
+  cursor: progress;
+}
+
+.blocking-save-overlay.hidden {
+  display: none;
+}
+
+.blocking-save-card {
+  max-width: 420px;
+  width: 100%;
+  padding: 28px 24px;
+  text-align: center;
+  background: var(--surface, #FFFFFF);
+  color: var(--ink, #111111);
+  border: 1px solid var(--border, #D4D4D8);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.blocking-save-card h3 {
+  margin: 0 0 8px;
+  font-size: 1.05rem;
+}
+
+.tanuki-save-spinner {
+  width: 36px;
+  height: 36px;
+  margin: 0 auto 14px;
+  border: 3px solid var(--border, #D4D4D8);
+  border-top-color: var(--accent, #111111);
+  border-radius: 50%;
+  animation: city-spin 0.75s linear infinite;
+}
+
+.blocking-save-status {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--ink, #111111);
+}
+
+.blocking-save-bar-track {
+  height: 6px;
+  width: 100%;
+  margin: 12px 0;
+  background: var(--surface-alt, #F4F4F5);
+  border: 1px solid var(--border, #D4D4D8);
+  overflow: hidden;
+}
+
+.blocking-save-bar-fill {
+  height: 100%;
+  background: var(--accent, #111111);
+  transition: width 0.18s ease;
+}
+
+.blocking-save-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--ink-muted, #52525B);
+  line-height: 1.45;
+}
+
+[data-theme="dark"] .blocking-save-card,
+[data-theme="dark"][data-light-wells="true"] .blocking-save-card {
+  background: #18181B;
+  color: #F4F4F5;
+  border-color: #3F3F46;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .blocking-save-status,
+[data-theme="dark"][data-light-wells="true"] .blocking-save-status {
+  color: #F4F4F5;
+}
+
+[data-theme="dark"] .blocking-save-bar-track,
+[data-theme="dark"][data-light-wells="true"] .blocking-save-bar-track {
+  background: #27272A;
+  border-color: #3F3F46;
+}
+
+[data-theme="dark"] .blocking-save-bar-fill,
+[data-theme="dark"][data-light-wells="true"] .blocking-save-bar-fill {
+  background: #F4F4F5;
+}
+
+[data-theme="dark"] .tanuki-save-spinner,
+[data-theme="dark"][data-light-wells="true"] .tanuki-save-spinner {
+  border-color: #3F3F46;
+  border-top-color: #F4F4F5;
+}
+
+[data-theme="dark"] .blocking-save-note,
+[data-theme="dark"][data-light-wells="true"] .blocking-save-note {
+  color: #A1A1AA;
+}
+
+/* ---------- Wardrobe Filter Modal Color Chips ---------- */
+
+.filter-color-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.filter-color-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding-top: 2px;
+}
+
+.filter-color-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--border, #D4D4D8);
+  border-radius: 0;
+  background: var(--surface, #FFFFFF);
+  color: var(--ink, #111111);
+  font-size: 0.78rem;
+  line-height: 1.2;
+  cursor: pointer;
+  box-shadow: none;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.filter-color-chip:hover {
+  border-color: var(--accent, #111111);
+}
+
+.filter-color-chip:focus-visible {
+  outline: 2px solid var(--accent, #111111);
+  outline-offset: 2px;
+}
+
+.filter-color-chip.active {
+  border-color: var(--accent, #111111);
+  background: var(--accent, #111111);
+  color: var(--bg, #FFFFFF);
+  font-weight: 600;
+}
+
+.filter-color-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.22);
+  flex-shrink: 0;
+}
+
+.filter-color-count {
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-theme="dark"] .filter-color-chip,
+[data-theme="dark"][data-light-wells="true"] .filter-color-chip {
+  border-color: #52525B;
+  background: #18181B;
+  color: #F4F4F5;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .filter-color-chip.active,
+[data-theme="dark"][data-light-wells="true"] .filter-color-chip.active {
+  border-color: #F4F4F5;
+  background: #F4F4F5;
+  color: #111111;
+}
+
+[data-theme="dark"] .filter-color-dot,
+[data-theme="dark"][data-light-wells="true"] .filter-color-dot {
+  border-color: rgba(255, 255, 255, 0.35);
+}

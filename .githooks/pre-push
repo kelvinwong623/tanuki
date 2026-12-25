@@ -1,0 +1,15 @@
+#!/bin/sh
+# Production release gate: require explicit user approval before pushing to main (production).
+
+while read local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    if [ "${ALLOW_PROD_PUSH:-0}" != "1" ]; then
+      echo "[pre-push] BLOCKED: Direct pushes to production (main) require explicit approval." >&2
+      echo "[pre-push] Push to 'dev' for Cloudflare preview, or after approval run:" >&2
+      echo "[pre-push]   ALLOW_PROD_PUSH=1 git push origin main" >&2
+      exit 1
+    fi
+  fi
+done
+
+exit 0

@@ -14,7 +14,8 @@ When starting work on a new computer or in a fresh AI conversation:
 - Enable the pre-commit hook on every machine: `git config core.hooksPath .githooks` (automatically runs `node --check` + `python -m unittest discover -s tests -v` before every commit).
 - Run `python -m unittest discover -s tests -v` (plus `node --check` on modified JS files) before committing.
 - Add new tests into the matching feature module under `tests/` (`test_access_and_quotas.py`, `test_ai_providers_and_keys.py`, `test_wardrobe_and_upload.py`, `test_stylist_and_tryon.py`, `test_calendar_and_shopping.py`, `test_storage_and_drive.py`, `test_cloudflare_parity.py`) instead of recreating a monolithic test file.
-- Keep `main` and `redesign/uniqlo-store` synced and pushed to `origin` when shipping verified milestones.
+- **Production Release Gate (`dev` → `main`):** Do all normal work, commits, and preview pushes on **`dev`** (auto-deploys to `https://dev.tanuki-style.pages.dev`). `.githooks/pre-push` blocks direct pushes to `main` (production). Only merge/push to `main` after explicit user approval using `ALLOW_PROD_PUSH=1 git push origin main`.
+- Keep `main` and `dev` history clean and descriptive so another machine or session immediately understands what is unpublished vs. live.
 - **Never commit** `.env`, secrets, API keys, passwords, user wardrobe data, or personal email addresses.
 
 ## Privacy & Storage Invariants

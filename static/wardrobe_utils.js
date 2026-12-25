@@ -286,3 +286,187 @@ export function applyBatchDelete(
     updatedOutfitCount,
   };
 }
+
+/**
+ * Pure local photo-quality scorer (0-100%) with clean high-key white studio calibration.
+ * Avoids falsely penalizing pure-white garments on uniform light studio backdrops while still
+ * catching blurry or cluttered photos.
+ */
+export function scorePhotoQualityMetrics(metrics = {}) {
+  const meanEdge = Number(metrics.meanEdge) || 0;
+  const edgeP95 = Number(metrics.edgeP95) || 0;
+  const meanLum = Number(metrics.meanLum) || 0;
+  const dynRange = Math.max(0, Number(metrics.dynRange) || 0);
+  const darkRatio = Math.max(0, Number(metrics.darkRatio) || 0);
+  const brightRatio = Math.max(0, Number(metrics.brightRatio) || 0);
+  const blownRatio = Math.max(0, Number(metrics.blownRatio) || 0);
+  const meanBR = Number(metrics.meanBR) || 0;
+  const meanBG = Number(metrics.meanBG) || 0;
+  const meanBB = Number(metrics.meanBB) || 0;
+  const meanBL = Number(metrics.meanBL) || 0;
+  const borderLumStd = Number(metrics.borderLumStd) || 0;
+  const meanFR = Number(metrics.meanFR) || 0;
+  const meanFG = Number(metrics.meanFG) || 0;
+  const meanFB = Number(metrics.meanFB) || 0;
+  const meanFL = Number(metrics.meanFL) || 0;
+  const maxDim = Math.max(0, Number(metrics.maxDim) || 0);
+  const edgeBusyRatio = Math.max(0, Number(metrics.edgeBusyRatio) || 0);
+
+  const borderChroma = Math.max(meanBR, meanBG, meanBB) - Math.min(meanBR, meanBG, meanBB);
+  const centerChroma = Math.max(meanFR, meanFG, meanFB) - Math.min(meanFR, meanFG, meanFB);
+  const isCleanLightStudioBg =
+    meanBL >= 210 && borderLumStd <= 7 && borderChroma <= 14 && edgeBusyRatio <= 0.12;
+  const isHighKeyStudioWhite = isCleanLightStudioBg && meanFL >= 195 && centerChroma <= 20;
+
+  // 1. Sharpness (0-25)
+  const sharpness = isHighKeyStudioWhite
+    ? Math.max(0, Math.min(25, Math.round(Math.min(1, Math.max(meanEdge / 12, edgeP95 / 15)) * 25)))
+    : Math.max(0, Math.min(25, Math.round(Math.min(1, meanEdge / 12) * 25)));
+
+  // 2. Lighting (0-25)
+  const blurDeduct = isHighKeyStudioWhite && edgeP95 < 9.5 ? Math.min(10, (9.5 - edgeP95) * 4) : 0;
+  let lighting;
+  if (isHighKeyStudioWhite) {
+    const blownPenalty = blownRatio > 0.55 ? Math.min(14, (blownRatio - 0.55) * 35) : 0;
+    lighting = Math.max(0, Math.min(25, Math.round(23 - blownPenalty - blurDeduct)));
+  } else {
+    let sweetScore = 15;
+    if (meanLum < 55) {
+      sweetScore = 15 * Math.max(0, (meanLum - 10) / 45);
+    } else if (meanLum > 215) {
+      sweetScore = 15 * Math.max(0, (250 - meanLum) / 35);
+    }
+    const dynScore = Math.min(10, (dynRange / 110) * 10);
+    const darkPenalty = darkRatio > 0.2 ? Math.min(10, (darkRatio - 0.2) * 25) : 0;
+    const brightPenalty = brightRatio > 0.18 ? Math.min(12, (brightRatio - 0.18) * 30) : 0;
+    lighting = Math.max(
+      0,
+      Math.min(25, Math.round(sweetScore + dynScore - darkPenalty - brightPenalty))
+    );
+  }
+
+  // 3. Contrast (0-25)
+  const rgbDelta = Math.hypot(meanFR - meanBR, meanFG - meanBG, meanFB - meanBB);
+  const lumDelta = Math.abs(meanFL - meanBL);
+  const combinedDelta = rgbDelta * 0.65 + lumDelta * 0.35;
+  const rawContrast = Math.max(0, Math.min(25, Math.round(Math.min(1, combinedDelta / 80) * 25)));
+  const contrast = isHighKeyStudioWhite
+    ? Math.max(
+        rawContrast,
+        Math.max(0, Math.round((borderLumStd <= 3 ? 22 : 19) - blurDeduct))
+      )
+    : rawContrast;
+
+  // 4. Framing (0-25)
+  let resScore = 12;
+  if (maxDim < 400) {
+    resScore = Math.max(0, (maxDim / 400) * 9);
+  } else if (maxDim < 600) {
+    resScore = 9 + ((maxDim - 400) / 200) * 3;
+  }
+  let marginScore = 13;
+  if (edgeBusyRatio > 0.65) {
+    marginScore = Math.max(0, 8 - ((edgeBusyRatio - 0.65) / 0.35) * 8);
+  } else if (edgeBusyRatio > 0.25) {
+    marginScore = 13 - ((edgeBusyRatio - 0.25) / 0.4) * 5;
+  }
+  const framing = Math.max(0, Math.min(25, Math.round(resScore + marginScore)));
+
+  const breakdown = { sharpness, lighting, contrast, framing };
+  const score = Math.max(0, Math.min(100, sharpness + lighting + contrast + framing));
+  const tier = score >= 85 ? "great" : score >= 70 ? "good" : "low";
+  const weakestFactor = Object.keys(breakdown).reduce(
+    (best, key) => (breakdown[key] < breakdown[best] ? key : best),
+    "sharpness"
+  );
+  return { score, tier, weakestFactor, breakdown, isHighKeyStudioWhite };
+}
+
+function isExactFingerprintMatch(fpA, fpB) {
+  if (!fpA || !fpB || fpA.length < 64 || fpA.length !== fpB.length) return false;
+  let sumDiff = 0;
+  let maxDiff = 0;
+  for (let i = 0; i < fpA.length; i++) {
+    const d = Math.abs(Number(fpA[i]) - Number(fpB[i]));
+    sumDiff += d;
+    if (d > maxDiff) maxDiff = d;
+  }
+  const meanDiff = sumDiff / fpA.length;
+  return meanDiff <= 2.5 && maxDiff <= 12;
+}
+
+/**
+ * Pure pre-scan exact-photo duplicate detector.
+ * Flags ONLY exact same file/image matches so users who own multiple unique photos
+ * of similar clothing (e.g. multiple white tees) are never falsely blocked before AI scan.
+ */
+export function findPreScanExactDuplicate(candidate, existingWardrobe = [], earlierStaged = []) {
+  if (!candidate || typeof candidate !== "object") return null;
+  const candHash = String(candidate.originalHash || "").trim().toLowerCase();
+  const candData = String(candidate.dataUrl || "");
+  const candFp = candidate.fingerprint || null;
+
+  const checkEntry = (entry, source) => {
+    if (!entry || typeof entry !== "object") return null;
+    const entryName =
+      source === "wardrobe"
+        ? String(entry.name || "existing item")
+        : String(entry.filename || "earlier staged photo");
+    const entryId = String(entry.id || entry.stagedId || "");
+
+    const exHash = String(entry.original_hash || entry.originalHash || "").trim().toLowerCase();
+    if (candHash && exHash && candHash === exHash) {
+      return {
+        source,
+        matchType: "exact_file",
+        itemId: entryId,
+        itemName: entryName,
+        reason:
+          source === "wardrobe"
+            ? `Exact same photo file as "${entryName}" already in your wardrobe.`
+            : `Exact same photo file as "${entryName}" already staged in this batch.`,
+      };
+    }
+
+    const exImg = String(entry.image_data || entry.dataUrl || "");
+    const exOrig = String(entry.original_image_data || "");
+    if (candData && ((exImg && candData === exImg) || (exOrig && candData === exOrig))) {
+      return {
+        source,
+        matchType: "exact_image",
+        itemId: entryId,
+        itemName: entryName,
+        reason:
+          source === "wardrobe"
+            ? `Identical image already saved as "${entryName}" in your wardrobe.`
+            : `Identical image already staged as "${entryName}" in this batch.`,
+      };
+    }
+
+    const exFp = entry.fingerprint || null;
+    if (candFp && exFp && isExactFingerprintMatch(candFp, exFp)) {
+      return {
+        source,
+        matchType: "exact_visual",
+        itemId: entryId,
+        itemName: entryName,
+        reason:
+          source === "wardrobe"
+            ? `Exact visual match (99%+) to "${entryName}" already in your wardrobe.`
+            : `Exact visual match (99%+) to "${entryName}" already staged in this batch.`,
+      };
+    }
+
+    return null;
+  };
+
+  for (const existing of Array.isArray(existingWardrobe) ? existingWardrobe : []) {
+    const hit = checkEntry(existing, "wardrobe");
+    if (hit) return hit;
+  }
+  for (const staged of Array.isArray(earlierStaged) ? earlierStaged : []) {
+    const hit = checkEntry(staged, "staged");
+    if (hit) return hit;
+  }
+  return null;
+}

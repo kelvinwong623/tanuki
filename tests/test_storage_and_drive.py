@@ -280,6 +280,181 @@ console.log("GDRIVE_TANUKI_RENAME_ALL_OK");
         self.assertIn('$("#settings-tab-system")?.classList.toggle("hidden", !isDev);', app_js)
         self.assertIn('const allowSystem = isAdminOrDeveloper();', app_js)
 
+    def test_gdrive_transient_retry_serialization_and_delete_sync(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        mod_uri = (ROOT / "static" / "storage.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ GoogleDriveStore }} from {json.dumps(mod_uri)};
+
+function makeStore() {{
+  const store = new GoogleDriveStore("client-id", {{ retryDelays: [1, 1, 1] }});
+  store.accessToken = "tok";
+  store.folderId = "folder-1";
+  store.fileId = "file-1";
+  store.fileName = "tanuki-wardrobe.json";
+  store.folderName = "Tanuki";
+  return store;
+}}
+
+function extractPayload(body) {{
+  const parts = String(body || "").split("\\r\\n\\r\\n");
+  assert.ok(parts.length >= 3, `Expected multipart body with >= 3 sections, got ${{parts.length}}`);
+  return JSON.parse(parts[2].split("\\r\\n--")[0]);
+}}
+
+const realFetch = globalThis.fetch;
+try {{
+  // Case A: 503 twice then 200 on attempt 3
+  {{
+    let attempts = 0;
+    globalThis.fetch = async () => {{
+      attempts += 1;
+      if (attempts <= 2) {{
+        return new Response(JSON.stringify({{ error: {{ message: "Transient failure." }} }}), {{
+          status: 503,
+          headers: {{ "Content-Type": "application/json" }},
+        }});
+      }}
+      return new Response(JSON.stringify({{ id: "file-1", name: "tanuki-wardrobe.json" }}), {{
+        status: 200,
+        headers: {{ "Content-Type": "application/json" }},
+      }});
+    }};
+    const storeA = makeStore();
+    await storeA.saveAll({{ items: [{{ id: "a" }}], outfits: [], calendar_logs: [], settings: null }});
+    assert.equal(attempts, 3);
+  }}
+
+  // Case B: 429 once then 200 on attempt 2
+  {{
+    let attempts = 0;
+    globalThis.fetch = async () => {{
+      attempts += 1;
+      if (attempts === 1) {{
+        return new Response(JSON.stringify({{ error: {{ message: "Rate Limit Exceeded" }} }}), {{
+          status: 429,
+          headers: {{ "Content-Type": "application/json" }},
+        }});
+      }}
+      return new Response(JSON.stringify({{ id: "file-1", name: "tanuki-wardrobe.json" }}), {{
+        status: 200,
+        headers: {{ "Content-Type": "application/json" }},
+      }});
+    }};
+    const storeB = makeStore();
+    await storeB.saveAll({{ items: [{{ id: "b" }}], outfits: [], calendar_logs: [], settings: null }});
+    assert.equal(attempts, 2);
+  }}
+
+  // Case C: 401 rejects immediately without retry and clears accessToken
+  {{
+    let attempts = 0;
+    globalThis.fetch = async () => {{
+      attempts += 1;
+      return new Response(JSON.stringify({{ error: {{ message: "Invalid Credentials" }} }}), {{
+        status: 401,
+        headers: {{ "Content-Type": "application/json" }},
+      }});
+    }};
+    const storeC = makeStore();
+    await assert.rejects(() =>
+      storeC.saveAll({{ items: [{{ id: "c" }}], outfits: [], calendar_logs: [], settings: null }})
+    );
+    assert.equal(attempts, 1);
+    assert.equal(storeC.accessToken, null);
+  }}
+
+  // Case D: Concurrent serialization & delete sync
+  {{
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let callIndex = 0;
+    let lastSavedItems = null;
+    globalThis.fetch = async (_url, init = {{}}) => {{
+      callIndex += 1;
+      const thisCall = callIndex;
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      try {{
+        if (thisCall === 1) {{
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }}
+        const payload = extractPayload(init.body);
+        lastSavedItems = payload.items;
+        return new Response(JSON.stringify({{ id: "file-1", name: "tanuki-wardrobe.json" }}), {{
+          status: 200,
+          headers: {{ "Content-Type": "application/json" }},
+        }});
+      }} finally {{
+        inFlight -= 1;
+      }}
+    }};
+    const storeD = makeStore();
+    await Promise.all([
+      storeD.saveAll({{ items: [{{ id: "1" }}, {{ id: "2" }}], outfits: [], calendar_logs: [], settings: null }}),
+      storeD.saveAll({{ items: [{{ id: "2" }}], outfits: [], calendar_logs: [], settings: null }}),
+    ]);
+    assert.equal(maxInFlight, 1);
+    assert.deepEqual(lastSavedItems.map((i) => i.id), ["2"]);
+  }}
+}} finally {{
+  globalThis.fetch = realFetch;
+}}
+
+console.log("GDRIVE_RETRY_SERIAL_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=f"gdrive retry/serialization test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}",
+        )
+        self.assertIn("GDRIVE_RETRY_SERIAL_OK", proc.stdout)
+
+    def test_blocking_save_overlay_and_wardrobe_color_filter_hooks(self) -> None:
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+
+        for required_html in (
+            'id="blocking-save-overlay"',
+            'id="blocking-save-title"',
+            'id="blocking-save-status"',
+            'id="blocking-save-bar-fill"',
+            'id="wardrobe-color-filters"',
+            'id="clear-color-filters-btn"',
+            'Confirm &amp; Add All to Wardrobe',
+        ):
+            self.assertIn(required_html, html)
+
+        for required_js in (
+            "async function saveAllQueueItems(",
+            "async function persistItemsBatch(",
+            "function showBlockingSaveOverlay(",
+            "function hideBlockingSaveOverlay(",
+            "function refreshColorFilterChips(",
+            "isSavingQueue:",
+            "colorFilters:",
+            "if (state.blockingSaveActive) return;",
+        ):
+            self.assertIn(required_js, app_js)
+
+        start_idx = app_js.find("function renderWardrobe()")
+        self.assertNotEqual(start_idx, -1, msg="function renderWardrobe() not found in static/app.js")
+        end_idx = app_js.find("const top20RankCount", start_idx)
+        self.assertNotEqual(end_idx, -1, msg="const top20RankCount not found after renderWardrobe() in static/app.js")
+        render_slice = app_js[start_idx:end_idx]
+        self.assertNotIn("Palette:", render_slice)
+        self.assertNotIn("palette-dots", render_slice)
+
 
 if __name__ == "__main__":
     unittest.main()

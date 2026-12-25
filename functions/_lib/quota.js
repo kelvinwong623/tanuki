@@ -84,16 +84,41 @@ async function readRecord(key, env) {
   return existing ? { ...existing } : null;
 }
 
+function isKvRateLimitError(err) {
+  const msg = String(err?.message || err || "");
+  return /429|too many requests|rate limit|kv put failed|limit exceeded/i.test(msg);
+}
+
+async function sleepMs(ms) {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function writeRecord(key, record, env, { persistent = false } = {}) {
-  if (hasKv(env)) {
-    if (persistent) {
-      await env.USAGE_QUOTA_KV.put(key, JSON.stringify(record));
-    } else {
-      await env.USAGE_QUOTA_KV.put(key, JSON.stringify(record), { expirationTtl: KV_TTL_SECONDS });
-    }
-    return;
-  }
   MEMORY_QUOTA_STORE.set(key, { ...record });
+  if (!hasKv(env)) return;
+
+  const opts = persistent ? undefined : { expirationTtl: KV_TTL_SECONDS };
+  const payload = JSON.stringify(record);
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if (opts) {
+        await env.USAGE_QUOTA_KV.put(key, payload, opts);
+      } else {
+        await env.USAGE_QUOTA_KV.put(key, payload);
+      }
+      return;
+    } catch (err) {
+      if (attempt === 0 && isKvRateLimitError(err)) {
+        // Cloudflare KV enforces 1 write/sec per key; brief backoff resolves concurrent batch scans.
+        await sleepMs(1100);
+        continue;
+      }
+      // Keep the user's completed AI scan rather than failing HTTP 500 on telemetry write throttling.
+      console.warn("[quota] Non-fatal KV write failure:", err?.message || err);
+      return;
+    }
+  }
 }
 
 async function listPrefixEntries(prefix, env) {

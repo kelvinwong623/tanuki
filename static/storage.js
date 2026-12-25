@@ -179,7 +179,7 @@ function loadGoogleIdentityScript() {
 }
 
 export class GoogleDriveStore {
-  constructor(clientId) {
+  constructor(clientId, options = {}) {
     this.clientId = (clientId || "").trim();
     this.accessToken = null;
     this.userProfile = null;
@@ -189,6 +189,10 @@ export class GoogleDriveStore {
     this.fileName = DRIVE_DATA_FILENAME;
     this.hasLegacyNames = false;
     this.lastSyncedAt = null;
+    this.retryDelays = Array.isArray(options.retryDelays)
+      ? options.retryDelays
+      : [800, 1800, 3500];
+    this._saveQueue = Promise.resolve();
   }
 
   getStorageDisplayPath() {
@@ -238,26 +242,67 @@ export class GoogleDriveStore {
     this.hasLegacyNames = false;
   }
 
+  _isTransientDriveError(status, errBody) {
+    if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+      return true;
+    }
+    const msg = String(errBody?.error?.message || "");
+    const reasons = Array.isArray(errBody?.error?.errors)
+      ? errBody.error.errors.map((e) => String(e?.reason || "")).join(" ")
+      : "";
+    if (
+      status === 403 &&
+      /rateLimitExceeded|userRateLimitExceeded|sharingRateLimitExceeded/i.test(`${reasons} ${msg}`)
+    ) {
+      return true;
+    }
+    return /transient|backendError|internalError|rateLimitExceeded|userRateLimitExceeded/i.test(
+      `${reasons} ${msg}`
+    );
+  }
+
   async _driveFetch(url, options = {}) {
     if (!this.accessToken) {
       throw new Error("Google Drive is not connected.");
     }
-    const res = await fetch(url, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${this.accessToken}`,
-        ...(options.headers || {}),
-      },
-    });
-    if (res.status === 401) {
-      this.accessToken = null;
-      throw new Error("Google Drive session expired. Please reconnect Google Drive.");
-    }
-    if (!res.ok) {
+    const delays = Array.isArray(this.retryDelays) ? this.retryDelays : [800, 1800, 3500];
+    const maxAttempts = delays.length + 1;
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let res;
+      try {
+        res = await fetch(url, {
+          ...options,
+          headers: {
+            Authorization: `Bearer ${this.accessToken}`,
+            ...(options.headers || {}),
+          },
+        });
+      } catch (err) {
+        lastError = err;
+        if (attempt < delays.length) {
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+          continue;
+        }
+        throw err;
+      }
+      if (res.status === 401) {
+        this.accessToken = null;
+        throw new Error("Google Drive session expired. Please reconnect Google Drive.");
+      }
+      if (res.ok) {
+        return res;
+      }
       const errBody = await res.json().catch(() => ({}));
-      throw new Error(errBody.error?.message || `Google Drive error (${res.status})`);
+      const error = new Error(errBody.error?.message || `Google Drive error (${res.status})`);
+      if (attempt < delays.length && this._isTransientDriveError(res.status, errBody)) {
+        lastError = error;
+        await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+        continue;
+      }
+      throw error;
     }
-    return res;
+    throw lastError || new Error("Google Drive request failed.");
   }
 
   async _fetchDriveUser() {
@@ -423,7 +468,14 @@ export class GoogleDriveStore {
     };
   }
 
-  async saveAll({ items = [], outfits = [], calendar_logs = [], settings = null }) {
+  async saveAll(payload = {}) {
+    const run = async () => this._saveAllNow(payload);
+    const queued = this._saveQueue.then(run, run);
+    this._saveQueue = queued.catch(() => {});
+    return queued;
+  }
+
+  async _saveAllNow({ items = [], outfits = [], calendar_logs = [], settings = null }) {
     const content = JSON.stringify({
       version: CURRENT_SCHEMA_VERSION,
       updated_at: new Date().toISOString(),

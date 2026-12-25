@@ -180,7 +180,7 @@ Cloudflare Pages serves `static/` with unlimited bandwidth and routes `/api/*` t
    - **Build command:** *(leave blank)*
    - **Build output directory:** `static`
 3. KV binding: `USAGE_QUOTA_KV` is bound in [`wrangler.toml`](wrangler.toml) so quota & spend tracking survive redeploys. Optional `WEEKLY_TRENDS_KV` caches Explore weekly trends.
-4. Push to `main` to deploy production (`https://tanuki-style.pages.dev`); push to `redesign/uniqlo-store` for preview deploys.
+4. Push to **`dev`** to deploy the live preview (`https://dev.tanuki-style.pages.dev`). Direct pushes to `main` (production: `https://tanuki-style.pages.dev`) are blocked by `.githooks/pre-push` until explicitly approved (`ALLOW_PROD_PUSH=1 git push origin main`).
 
 ### Environment Variables (Cloudflare Pages → Settings → Environment variables)
 

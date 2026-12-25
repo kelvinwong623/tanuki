@@ -1136,6 +1136,41 @@ console.log("JS_PARITY_OK");
         self.assertEqual(proc.returncode, 0, msg=f"Node parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("JS_PARITY_OK", proc.stdout)
 
+    def test_kv_put_429_retry_and_non_fatal_fallback(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        quota_uri = (ROOT / "functions" / "_lib" / "quota.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ recordUserUsage, resetQuotaStore }} from {json.dumps(quota_uri)};
+
+resetQuotaStore();
+let attempts = 0;
+const flakyKv = {{
+  async get() {{ return null; }},
+  async put() {{
+    attempts += 1;
+    throw new Error("KV PUT failed: 429 Too Many Requests");
+  }},
+}};
+const env = {{ USAGE_QUOTA_KV: flakyKv }};
+const access = {{ tier: 3, role: "admin", features: {{ unlimited_ai: true, owner_ai_key: true }} }};
+const usage = await recordUserUsage("admin@example.test", access, {{ scansDelta: 1 }}, env);
+assert.equal(attempts, 2, "Should retry KV 429 once before graceful fallback");
+assert.equal(usage.scans_used, 1, "In-memory counter should still reflect completed scan");
+console.log("KV_429_RESILIENCE_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"KV 429 test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("KV_429_RESILIENCE_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

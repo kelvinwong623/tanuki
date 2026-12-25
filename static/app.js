@@ -36,6 +36,8 @@ import {
   CURRENT_METADATA_VERSION,
   assessItemMetadataFreshness,
   summarizeStaleWardrobe,
+  scorePhotoQualityMetrics,
+  findPreScanExactDuplicate,
 } from "./wardrobe_utils.js";
 
 function getLegacyPref(store, key) {
@@ -250,6 +252,7 @@ const state = {
   brandFilter: "all",
   seasonFilter: "all",
   weatherFilter: "all",
+  colorFilters: [],
   sortBy: "date",
   sortDir: "desc",
   searchQuery: "",
@@ -258,6 +261,8 @@ const state = {
   stagedItems: [],
   selectedStagedIds: [],
   scanQueue: [],
+  isSavingQueue: false,
+  blockingSaveActive: false,
   editColors: [],
   editPhotoSide: "front",
   editPhotoPreviewOriginal: false,
@@ -885,7 +890,7 @@ function getAllSubcategoriesMap() {
   return Object.fromEntries(cats.map((c) => [c, getSubcategoriesForCategory(c)]));
 }
 
-async function registerCustomSubcategory(cat, rawName) {
+async function registerCustomSubcategory(cat, rawName, options = {}) {
   const cleaned = String(rawName || "")
     .trim()
     .slice(0, 50)
@@ -905,7 +910,9 @@ async function registerCustomSubcategory(cat, rawName) {
     state.settings.custom_subcategories[cat] = [];
   }
   state.settings.custom_subcategories[cat].push(cleaned);
-  await persistSettingsOnly();
+  if (!options.skipPersist) {
+    await persistSettingsOnly();
+  }
   return cleaned;
 }
 
@@ -985,6 +992,59 @@ function pickNewColor(anchorEl, onPicked) {
   }
 }
 
+/* ---------- BLOCKING SAVE OVERLAY ---------- */
+
+function showBlockingSaveOverlay({
+  title = "Saving to your wardrobe now…",
+  status = "Preparing pieces…",
+  note = "Please wait — don't close this tab or click anything until saving finishes.",
+  progress = 0,
+} = {}) {
+  state.blockingSaveActive = true;
+  document.body?.setAttribute("aria-busy", "true");
+  const overlay = $("#blocking-save-overlay");
+  const titleEl = $("#blocking-save-title");
+  const statusEl = $("#blocking-save-status");
+  const noteEl = $("#blocking-save-note");
+  const barEl = $("#blocking-save-bar-fill");
+  if (titleEl) titleEl.textContent = title;
+  if (statusEl) statusEl.textContent = status;
+  if (noteEl) noteEl.textContent = note;
+  if (barEl) {
+    const pct = Math.max(0, Math.min(100, Number(progress) || 0));
+    barEl.style.width = `${pct}%`;
+  }
+  overlay?.classList.remove("hidden");
+}
+
+function updateBlockingSaveOverlay({ title, status, note, progress } = {}) {
+  if (title !== undefined) {
+    const titleEl = $("#blocking-save-title");
+    if (titleEl) titleEl.textContent = title;
+  }
+  if (status !== undefined) {
+    const statusEl = $("#blocking-save-status");
+    if (statusEl) statusEl.textContent = status;
+  }
+  if (note !== undefined) {
+    const noteEl = $("#blocking-save-note");
+    if (noteEl) noteEl.textContent = note;
+  }
+  if (progress !== undefined) {
+    const barEl = $("#blocking-save-bar-fill");
+    if (barEl) {
+      const pct = Math.max(0, Math.min(100, Number(progress) || 0));
+      barEl.style.width = `${pct}%`;
+    }
+  }
+}
+
+function hideBlockingSaveOverlay() {
+  state.blockingSaveActive = false;
+  document.body?.removeAttribute("aria-busy");
+  $("#blocking-save-overlay")?.classList.add("hidden");
+}
+
 /* ---------- STORAGE PERSISTENCE ABSTRACTION ---------- */
 
 async function persistAll() {
@@ -1040,25 +1100,77 @@ async function persistSettingsOnly() {
 
 async function persistItem(item) {
   const normalized = upgradeWardrobeItem(item);
+  const prevWardrobe = [...state.wardrobe];
   const idx = state.wardrobe.findIndex((i) => i.id === normalized.id);
   if (idx >= 0) {
     state.wardrobe[idx] = normalized;
   } else {
     state.wardrobe.unshift(normalized);
   }
-  if (state.storageMode === "gdrive") {
-    await persistAll();
-  } else {
-    await LocalBrowserStore.saveItem(normalized);
+  try {
+    if (state.storageMode === "gdrive") {
+      await persistAll();
+    } else {
+      await LocalBrowserStore.saveItem(normalized);
+    }
+  } catch (err) {
+    state.wardrobe = prevWardrobe;
+    throw err;
+  }
+}
+
+async function persistItemsBatch(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+  const normalizedList = list.map((item) => upgradeWardrobeItem(item));
+  const prevWardrobe = [...state.wardrobe];
+  const existingIds = new Set(state.wardrobe.map((i) => String(i.id)));
+  const additions = [];
+  const seenBatchIds = new Set();
+
+  for (const normalized of normalizedList) {
+    const idKey = String(normalized.id);
+    if (seenBatchIds.has(idKey)) continue;
+    seenBatchIds.add(idKey);
+    if (existingIds.has(idKey)) {
+      const existingIdx = state.wardrobe.findIndex((i) => String(i.id) === idKey);
+      if (existingIdx >= 0) state.wardrobe[existingIdx] = normalized;
+    } else {
+      additions.push(normalized);
+      existingIds.add(idKey);
+    }
+  }
+  if (additions.length) {
+    state.wardrobe = [...additions, ...state.wardrobe];
+  }
+
+  try {
+    if (state.storageMode === "gdrive" && state.gdrive) {
+      await persistAll();
+    } else {
+      for (const normalized of normalizedList) {
+        await LocalBrowserStore.saveItem(normalized);
+      }
+    }
+    return normalizedList;
+  } catch (err) {
+    state.wardrobe = prevWardrobe;
+    throw err;
   }
 }
 
 async function removeItem(itemId) {
+  const prevWardrobe = [...state.wardrobe];
   state.wardrobe = state.wardrobe.filter((i) => i.id !== itemId);
-  if (state.storageMode === "gdrive") {
-    await persistAll();
-  } else {
-    await LocalBrowserStore.deleteItem(itemId);
+  try {
+    if (state.storageMode === "gdrive") {
+      await persistAll();
+    } else {
+      await LocalBrowserStore.deleteItem(itemId);
+    }
+  } catch (err) {
+    state.wardrobe = prevWardrobe;
+    throw err;
   }
 }
 
@@ -1098,14 +1210,28 @@ function rgbDist(hexA, hexB) {
   return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
 }
 
+async function computeFileSha256(file) {
+  try {
+    if (!file || typeof file.arrayBuffer !== "function" || !crypto?.subtle) return "";
+    const buf = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return "";
+  }
+}
+
 function processImageFile(file) {
   return new Promise((resolve, reject) => {
+    const hashPromise = computeFileSha256(file);
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Could not read image file."));
     reader.onload = () => {
       const img = new Image();
       img.onerror = () => reject(new Error("Unsupported image format."));
-      img.onload = () => {
+      img.onload = async () => {
         const maxDim = 720;
         let w = img.naturalWidth || 600;
         let h = img.naturalHeight || 600;
@@ -1201,9 +1327,11 @@ function processImageFile(file) {
           img.naturalWidth || w,
           img.naturalHeight || h
         );
+        const originalHash = await hashPromise;
         resolve({
           dataUrl,
           scanDataUrl,
+          originalHash,
           fingerprint,
           photoQuality,
           dominantHex: extractedHexes[0],
@@ -1338,6 +1466,7 @@ function evaluateCanvasPhotoQuality(canvas, naturalW, naturalH) {
   let centerClipCount = 0;
   let centerDarkCount = 0;
   let centerBrightCount = 0;
+  let centerBlownCount = 0;
 
   const f0 = Math.floor(S * 0.25);
   const f1 = Math.floor(S * 0.75);
@@ -1352,6 +1481,7 @@ function evaluateCanvasPhotoQuality(canvas, naturalW, naturalH) {
   let bG = 0;
   let bB = 0;
   let bL = 0;
+  let bL2 = 0;
   let bCount = 0;
 
   const rimR = [];
@@ -1374,6 +1504,7 @@ function evaluateCanvasPhotoQuality(canvas, naturalW, naturalH) {
         centerClipCount += 1;
         if (l < 18) centerDarkCount += 1;
         else if (l > 244) centerBrightCount += 1;
+        if (l >= 253) centerBlownCount += 1;
       }
 
       if (x >= f0 && x < f1 && y >= f0 && y < f1) {
@@ -1389,6 +1520,7 @@ function evaluateCanvasPhotoQuality(canvas, naturalW, naturalH) {
         bG += g;
         bB += b;
         bL += l;
+        bL2 += l * l;
         bCount += 1;
       }
 
@@ -1400,11 +1532,16 @@ function evaluateCanvasPhotoQuality(canvas, naturalW, naturalH) {
     }
   }
 
-  // 1. Sharpness (0-25): mean Laplacian + gradient edge strength in center 20%-80%
+  // 1. Sharpness metrics (mean center edge + 95th-percentile silhouette/seam edge)
+  const ex0 = Math.floor(S * 0.15);
+  const ex1 = Math.floor(S * 0.85);
+  const ey0 = Math.floor(S * 0.15);
+  const ey1 = Math.floor(S * 0.85);
   let edgeSum = 0;
   let sharpCount = 0;
-  for (let y = cy0; y < cy1; y++) {
-    for (let x = cx0; x < cx1; x++) {
+  const edgeSamples = [];
+  for (let y = ey0; y < ey1; y++) {
+    for (let x = ex0; x < ex1; x++) {
       const i = y * S + x;
       const c = lum[i];
       const left = lum[i - 1];
@@ -1413,14 +1550,19 @@ function evaluateCanvasPhotoQuality(canvas, naturalW, naturalH) {
       const down = lum[i + S];
       const lap = Math.abs(4 * c - left - right - up - down);
       const grad = Math.abs(right - left) + Math.abs(down - up);
-      edgeSum += lap * 0.6 + grad * 0.4;
-      sharpCount += 1;
+      const e = lap * 0.6 + grad * 0.4;
+      edgeSamples.push(e);
+      if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
+        edgeSum += e;
+        sharpCount += 1;
+      }
     }
   }
+  edgeSamples.sort((a, b) => a - b);
+  const edgeP95 = edgeSamples.length ? edgeSamples[Math.floor(edgeSamples.length * 0.95)] : 0;
   const meanEdge = sharpCount ? edgeSum / sharpCount : 0;
-  const sharpness = Math.max(0, Math.min(25, Math.round(Math.min(1, meanEdge / 12) * 25)));
 
-  // 2. Lighting (0-25): sweet spot mean luminance (55-215) + dynamic range - clipping penalties
+  // 2. Lighting metrics
   const meanLum = lumSum / total;
   const p05Target = total * 0.05;
   const p95Target = total * 0.95;
@@ -1440,44 +1582,23 @@ function evaluateCanvasPhotoQuality(canvas, naturalW, naturalH) {
     }
   }
   const dynRange = Math.max(0, p95 - p05);
-  let sweetScore = 15;
-  if (meanLum < 55) {
-    sweetScore = 15 * Math.max(0, (meanLum - 10) / 45);
-  } else if (meanLum > 215) {
-    sweetScore = 15 * Math.max(0, (250 - meanLum) / 35);
-  }
-  const dynScore = Math.min(10, (dynRange / 110) * 10);
   const darkRatio = centerClipCount ? centerDarkCount / centerClipCount : 0;
   const brightRatio = centerClipCount ? centerBrightCount / centerClipCount : 0;
-  const darkPenalty = darkRatio > 0.2 ? Math.min(10, (darkRatio - 0.2) * 25) : 0;
-  const brightPenalty = brightRatio > 0.18 ? Math.min(12, (brightRatio - 0.18) * 30) : 0;
-  const lighting = Math.max(
-    0,
-    Math.min(25, Math.round(sweetScore + dynScore - darkPenalty - brightPenalty))
-  );
+  const blownRatio = centerClipCount ? centerBlownCount / centerClipCount : 0;
 
-  // 3. Contrast (0-25): Euclidean RGB + luminance delta between outer 10% ring & center 25%-75%
+  // 3. Contrast & studio-background uniformity metrics
   const meanBR = bCount ? bR / bCount : 0;
   const meanBG = bCount ? bG / bCount : 0;
   const meanBB = bCount ? bB / bCount : 0;
   const meanBL = bCount ? bL / bCount : 0;
+  const borderLumStd = bCount ? Math.sqrt(Math.max(0, bL2 / bCount - meanBL * meanBL)) : 0;
   const meanFR = fCount ? fR / fCount : 0;
   const meanFG = fCount ? fG / fCount : 0;
   const meanFB = fCount ? fB / fCount : 0;
   const meanFL = fCount ? fL / fCount : 0;
-  const rgbDelta = Math.hypot(meanFR - meanBR, meanFG - meanBG, meanFB - meanBB);
-  const lumDelta = Math.abs(meanFL - meanBL);
-  const combinedDelta = rgbDelta * 0.65 + lumDelta * 0.35;
-  const contrast = Math.max(0, Math.min(25, Math.round(Math.min(1, combinedDelta / 80) * 25)));
 
-  // 4. Framing (0-25): resolution credit (>=600px full, scaled down below 400px) + edge margin
+  // 4. Framing metrics
   const maxDim = Math.max(Number(naturalW) || 0, Number(naturalH) || 0);
-  let resScore = 12;
-  if (maxDim < 400) {
-    resScore = Math.max(0, (maxDim / 400) * 9);
-  } else if (maxDim < 600) {
-    resScore = 9 + ((maxDim - 400) / 200) * 3;
-  }
   const sortNum = (a, b) => a - b;
   rimR.sort(sortNum);
   rimG.sort(sortNum);
@@ -1499,23 +1620,28 @@ function evaluateCanvasPhotoQuality(canvas, naturalW, naturalH) {
     }
   }
   const edgeBusyRatio = perimCount ? busyCount / perimCount : 0;
-  let marginScore = 13;
-  if (edgeBusyRatio > 0.65) {
-    marginScore = Math.max(0, 8 - ((edgeBusyRatio - 0.65) / 0.35) * 8);
-  } else if (edgeBusyRatio > 0.25) {
-    marginScore = 13 - ((edgeBusyRatio - 0.25) / 0.4) * 5;
-  }
-  const framing = Math.max(0, Math.min(25, Math.round(resScore + marginScore)));
-
-  const breakdown = { sharpness, lighting, contrast, framing };
-  const score = Math.max(0, Math.min(100, sharpness + lighting + contrast + framing));
-  const tier = score >= 85 ? "great" : score >= 70 ? "good" : "low";
-  const weakestFactor = Object.keys(breakdown).reduce(
-    (best, key) => (breakdown[key] < breakdown[best] ? key : best),
-    "sharpness"
-  );
-  const tip = tier === "great" ? "" : PHOTO_QUALITY_TIPS[weakestFactor] || "";
-  return { score, tier, weakestFactor, tip, breakdown };
+  const scored = scorePhotoQualityMetrics({
+    meanEdge,
+    edgeP95,
+    meanLum,
+    dynRange,
+    darkRatio,
+    brightRatio,
+    blownRatio,
+    meanBR,
+    meanBG,
+    meanBB,
+    meanBL,
+    borderLumStd,
+    meanFR,
+    meanFG,
+    meanFB,
+    meanFL,
+    maxDim,
+    edgeBusyRatio,
+  });
+  const tip = scored.tier === "great" ? "" : PHOTO_QUALITY_TIPS[scored.weakestFactor] || "";
+  return { ...scored, tip };
 }
 
 function evaluateDataUrlPhotoQuality(dataUrl) {
@@ -1651,11 +1777,13 @@ async function findDuplicateMatch(candidate, existingPool) {
   const candColor = String(candidate.primary_color || "").toLowerCase();
 
   let bestVisual = null;
-  let bestMeta = null;
 
   for (const existing of existingPool) {
     if (!existing) continue;
-    if (existing.image_data && candidate.image_data && existing.image_data === candidate.image_data) {
+    if (
+      (candidate.original_hash && existing.original_hash && candidate.original_hash === existing.original_hash) ||
+      (existing.image_data && candidate.image_data && existing.image_data === candidate.image_data)
+    ) {
       return {
         item: existing,
         type: "exact",
@@ -1664,43 +1792,22 @@ async function findDuplicateMatch(candidate, existingPool) {
       };
     }
 
-    const exName = String(existing.name || "").trim().toLowerCase();
-    const exCat = String(existing.category || "").toLowerCase();
-    const exSub = String(existing.subcategory || "").toLowerCase();
-    const exColor = String(existing.primary_color || "").toLowerCase();
-    const sameCategory = !candCat || !exCat || candCat === exCat;
-
     if (candFp && existing.image_data) {
       const exFp = await getImageFingerprint(existing.image_data);
       const sim = fingerprintSimilarityPct(candFp, exFp);
-      const minSim = sameCategory ? 95 : 98;
-      if (sim >= minSim && (!bestVisual || sim > bestVisual.similarity)) {
+      // Require near-identical photo (>=99%) so owning multiple similar pieces isn't falsely flagged.
+      if (sim >= 99 && (!bestVisual || sim > bestVisual.similarity)) {
         bestVisual = {
           item: existing,
           type: "visual",
           similarity: sim,
-          reason: `Photo is ${sim}% visually similar to an existing wardrobe piece.`,
+          reason: `Photo is ${sim}% identical to an existing wardrobe piece.`,
         };
       }
     }
-    if (
-      !bestMeta &&
-      candName &&
-      exName === candName &&
-      candCat === exCat &&
-      candSub === exSub &&
-      candColor === exColor
-    ) {
-      bestMeta = {
-        item: existing,
-        type: "metadata",
-        similarity: 85,
-        reason: "Matches the same name, category, subcategory, and main color.",
-      };
-    }
   }
 
-  return bestVisual || bestMeta || null;
+  return bestVisual || null;
 }
 
 const FONT_SIZE_MAP = {
@@ -3723,6 +3830,53 @@ function refreshBrandFilterDropdown() {
   if (modalSel) modalSel.innerHTML = html;
 }
 
+function refreshColorFilterChips() {
+  const container = $("#wardrobe-color-filters");
+  const clearBtn = $("#clear-color-filters-btn");
+  if (!container) return;
+
+  const colorMap = new Map();
+  for (const item of state.wardrobe) {
+    const seenForItem = new Set();
+    for (const c of normalizeItemColors(item)) {
+      const name = String(c?.name || "").trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seenForItem.has(key)) continue;
+      seenForItem.add(key);
+      if (!colorMap.has(key)) {
+        colorMap.set(key, { key, name, hex: c?.hex || "#3F3F46", count: 0 });
+      }
+      colorMap.get(key).count += 1;
+    }
+  }
+
+  const activeFilters = Array.isArray(state.colorFilters)
+    ? state.colorFilters.filter((k) => colorMap.has(String(k).toLowerCase()))
+    : [];
+  state.colorFilters = activeFilters;
+  const activeSet = new Set(activeFilters.map((k) => String(k).toLowerCase()));
+
+  if (clearBtn) {
+    clearBtn.classList.toggle("hidden", activeSet.size === 0);
+  }
+
+  const sorted = Array.from(colorMap.values()).sort(
+    (a, b) => b.count - a.count || a.name.localeCompare(b.name)
+  );
+  if (!sorted.length) {
+    container.innerHTML = `<span class="muted" style="font-size:0.8rem;">Add pieces to filter by color.</span>`;
+    return;
+  }
+
+  container.innerHTML = sorted
+    .map((c) => {
+      const isActive = activeSet.has(c.key);
+      return `<button type="button" class="filter-color-chip${isActive ? " active" : ""}" data-filter-color="${esc(c.key)}" aria-pressed="${String(isActive)}" title="Filter by ${esc(c.name)}"><span class="filter-color-dot" style="background:${esc(c.hex)}"></span><span>${esc(c.name)}</span><span class="filter-color-count">${c.count}</span></button>`;
+    })
+    .join("");
+}
+
 function getFilteredWardrobe() {
   let items = [...state.wardrobe];
   if (state.catFilter !== "all") {
@@ -3739,6 +3893,14 @@ function getFilteredWardrobe() {
   }
   if (state.weatherFilter !== "all") {
     items = items.filter((i) => (i.weather_tags || []).includes(state.weatherFilter));
+  }
+  if (Array.isArray(state.colorFilters) && state.colorFilters.length > 0) {
+    const wanted = new Set(state.colorFilters.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean));
+    if (wanted.size > 0) {
+      items = items.filter((i) =>
+        normalizeItemColors(i).some((c) => wanted.has(String(c?.name || "").trim().toLowerCase()))
+      );
+    }
   }
   const q = state.searchQuery.toLowerCase().trim();
   if (q) {
@@ -3797,7 +3959,8 @@ function updateFilterBadge() {
     (state.subcatFilter !== "all" ? 1 : 0) +
     (state.brandFilter !== "all" ? 1 : 0) +
     (state.seasonFilter !== "all" ? 1 : 0) +
-    (state.weatherFilter !== "all" ? 1 : 0);
+    (state.weatherFilter !== "all" ? 1 : 0) +
+    (Array.isArray(state.colorFilters) ? state.colorFilters.length : 0);
   const badge = $("#active-filter-badge");
   if (!badge) return;
   badge.textContent = String(count);
@@ -3888,6 +4051,7 @@ function syncWardrobeBulkBar() {
 function renderWardrobe() {
   refreshSubcatFilterDropdown();
   refreshBrandFilterDropdown();
+  refreshColorFilterChips();
   updateFilterBadge();
   $$("#category-chips .chip").forEach((c) => {
     const isActive = c.dataset.cat === state.catFilter;
@@ -3952,25 +4116,8 @@ function renderWardrobe() {
   }
   empty.classList.add("hidden");
 
-  const uniqueColors = [];
-  const seenHex = new Set();
-  for (const item of items) {
-    for (const c of normalizeItemColors(item)) {
-      if (!seenHex.has(c.hex)) {
-        seenHex.add(c.hex);
-        uniqueColors.push(c);
-      }
-      if (uniqueColors.length >= 12) break;
-    }
-    if (uniqueColors.length >= 12) break;
-  }
-
   summary.innerHTML = `
     <span><strong>${items.length}</strong> ${items.length === 1 ? "piece" : "pieces"} shown · <strong>${state.wardrobe.length}${limit ? ` / ${limit}` : ""}</strong> total${limit === null ? " (Unlimited)" : ""}</span>
-    <span class="palette-dots">
-      Palette:
-      ${uniqueColors.map((c) => `<span class="palette-dot" title="${esc(c.name)}" style="background:${esc(c.hex)}"></span>`).join("")}
-    </span>
   `;
 
   const top20RankCount = Math.max(1, Math.ceil(state.wardrobe.length * 0.2));
@@ -4546,6 +4693,40 @@ function getWardrobeItemLimit() {
   return state.access?.is_guest || state.access?.email === "guest@local.browser" ? 200 : 400;
 }
 
+async function refreshStagedDuplicates() {
+  const wardrobeEntries = [];
+  for (const item of state.wardrobe) {
+    if (!item) continue;
+    const fp = item.image_data ? await getImageFingerprint(item.image_data) : null;
+    wardrobeEntries.push({
+      id: item.id,
+      name: item.name,
+      original_hash: item.original_hash || "",
+      image_data: item.image_data || "",
+      original_image_data: item.original_image_data || "",
+      fingerprint: fp,
+    });
+  }
+  const earlierStaged = [];
+  for (const staged of state.stagedItems) {
+    const cand = {
+      originalHash: staged.front?.originalHash || "",
+      dataUrl: staged.front?.dataUrl || "",
+      fingerprint: staged.front?.fingerprint || null,
+    };
+    const match = findPreScanExactDuplicate(cand, wardrobeEntries, earlierStaged);
+    staged.preScanDuplicate = match;
+    if (!match) staged.duplicateKeepAnyway = false;
+    earlierStaged.push({
+      stagedId: staged.stagedId,
+      filename: staged.front?.filename || "photo",
+      originalHash: cand.originalHash,
+      dataUrl: cand.dataUrl,
+      fingerprint: cand.fingerprint,
+    });
+  }
+}
+
 async function handleSelectedFiles(fileList, opts = {}) {
   const cap = enforceUploadBatchCap(fileList, state.stagedItems.length, {
     maxBatchSize: MAX_UPLOAD_BATCH_SIZE,
@@ -4601,12 +4782,19 @@ async function handleSelectedFiles(fileList, opts = {}) {
     }
   }
 
+  await refreshStagedDuplicates();
   renderStagedItems();
   if (!stagedAdded) return;
+  const dupCount = state.stagedItems.filter((s) => s.preScanDuplicate && !s.duplicateKeepAnyway).length;
   $("#staged-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
   if (cap.skippedForBatchCap > 0) {
     toast(
       `Staged ${stagedAdded} ${stagedAdded === 1 ? "photo" : "photos"} (${MAX_UPLOAD_BATCH_SIZE}-photo batch limit reached). ${cap.skippedForBatchCap} extra photo${cap.skippedForBatchCap === 1 ? "" : "s"} skipped — add them in your next batch.`,
+      true
+    );
+  } else if (dupCount > 0) {
+    toast(
+      `Staged ${stagedAdded} ${stagedAdded === 1 ? "photo" : "photos"} — ${dupCount} exact duplicate${dupCount === 1 ? "" : "s"} flagged before AI scanning.`,
       true
     );
   } else if (cap.skippedNonImage > 0 && !opts.hadFolderDrop) {
@@ -4657,11 +4845,18 @@ function renderStagedItems() {
       ? `Batch Full (${MAX_UPLOAD_BATCH_SIZE} / ${MAX_UPLOAD_BATCH_SIZE})`
       : "Choose Photos / Camera";
   }
+  const dupCount = state.stagedItems.filter((s) => s.preScanDuplicate && !s.duplicateKeepAnyway).length;
+  const scanCount = state.stagedItems.length - dupCount;
+  const dupBanner = $("#staged-dup-banner");
+  const dupText = $("#staged-dup-text");
+  if (dupBanner) dupBanner.classList.toggle("hidden", dupCount === 0);
+  if (dupText && dupCount > 0) {
+    dupText.textContent = `${dupCount} exact duplicate ${dupCount === 1 ? "photo already exists" : "photos already exist"} — will be skipped before AI scanning unless you check "Keep Anyway".`;
+  }
   if (scanBtn) {
-    const n = state.stagedItems.length;
-    const noun = n === 1 ? "Piece" : "Pieces";
-    scanBtn.textContent = hasGemini ? `Scan ${n} ${noun} with AI` : `Scan ${n} ${noun} (Basic Scan)`;
-    scanBtn.disabled = n === 0;
+    const noun = scanCount === 1 ? "Piece" : "Pieces";
+    scanBtn.textContent = hasGemini ? `Scan ${scanCount} ${noun} with AI` : `Scan ${scanCount} ${noun} (Basic Scan)`;
+    scanBtn.disabled = scanCount === 0;
   }
 
   if (!state.stagedItems.length) {
@@ -4690,8 +4885,18 @@ function renderStagedItems() {
               }
             </div>`
           : "";
+      const isDup = Boolean(item.preScanDuplicate && !item.duplicateKeepAnyway);
+      const dupHtml = item.preScanDuplicate
+        ? `<div class="staged-dup-alert">
+            <span>${esc(item.preScanDuplicate.reason)}</span>
+            <label class="checkbox-row staged-dup-keep-row">
+              <input type="checkbox" data-staged-dup-keep="${esc(item.stagedId)}" ${item.duplicateKeepAnyway ? "checked" : ""} />
+              <span>Keep Anyway</span>
+            </label>
+          </div>`
+        : "";
       return `
-      <article class="staged-card ${isSelected ? "is-selected" : ""}" data-staged-id="${esc(item.stagedId)}">
+      <article class="staged-card ${isSelected ? "is-selected" : ""} ${isDup ? "is-duplicate" : ""}" data-staged-id="${esc(item.stagedId)}">
         <div class="staged-photos-row ${item.back ? "has-pair" : ""}">
           <div class="staged-photo-box">
             <img src="${esc(item.front.dataUrl)}" alt="Front photo" />
@@ -4707,6 +4912,7 @@ function renderStagedItems() {
               : ""
           }
         </div>
+        ${dupHtml}
         ${qualityHtml}
         <label class="field">
           <span>Type / Category (Optional)</span>
@@ -4756,7 +4962,16 @@ async function runStagedBatchScan() {
   const progFill = $("#batch-progress-fill");
   progBanner.classList.remove("hidden");
 
-  const itemsToScan = [...state.stagedItems];
+  const skippedDupCount = state.stagedItems.filter((s) => s.preScanDuplicate && !s.duplicateKeepAnyway).length;
+  const itemsToScan = state.stagedItems.filter((s) => !s.preScanDuplicate || s.duplicateKeepAnyway);
+  if (!itemsToScan.length) {
+    progBanner.classList.add("hidden");
+    toast("All staged photos are exact duplicates — remove them or check 'Keep Anyway' before scanning.", true);
+    return;
+  }
+  if (skippedDupCount > 0) {
+    toast(`Skipping ${skippedDupCount} exact duplicate ${skippedDupCount === 1 ? "photo" : "photos"} before AI scanning.`);
+  }
   const total = itemsToScan.length;
   const activeTxt = getActiveTextProvider();
   const activeImg = getActiveImageProvider();
@@ -4862,6 +5077,7 @@ async function runStagedBatchScan() {
             photo_mode_front: "original",
             photo_mode_back: "original",
             front_photo_quality: frontPhotoQuality,
+            original_hash: staged.front.originalHash || "",
             fingerprint: staged.front.fingerprint,
             qualityRejected: true,
             qualityReason:
@@ -4987,6 +5203,7 @@ async function runStagedBatchScan() {
             photo_mode_front: photoModeFront,
             photo_mode_back: photoModeBack,
             front_photo_quality: frontPhotoQuality,
+            original_hash: staged.front.originalHash || "",
             fingerprint: staged.front.fingerprint,
             ...analysis,
             usedQuotaFallback: fellBackFromAi,
@@ -5129,6 +5346,22 @@ async function runStagedBatchScan() {
   setTimeout(() => progBanner.classList.add("hidden"), 800);
 }
 
+function syncQueueHeaderButtons() {
+  const saveAllBtn = $("#save-all-queue-btn");
+  const clearBtn = $("#clear-queue-btn");
+  const eligibleCount = state.scanQueue.filter((q) => !q?.qualityRejected).length;
+  if (saveAllBtn) {
+    saveAllBtn.disabled = Boolean(state.isSavingQueue) || eligibleCount === 0;
+    saveAllBtn.textContent =
+      eligibleCount > 0
+        ? `Confirm & Add All (${eligibleCount})`
+        : "Confirm & Add All to Wardrobe";
+  }
+  if (clearBtn) {
+    clearBtn.disabled = Boolean(state.isSavingQueue) || state.scanQueue.length === 0;
+  }
+}
+
 function renderScanQueue() {
   const sec = $("#scan-queue-section");
   const container = $("#scan-queue");
@@ -5137,9 +5370,11 @@ function renderScanQueue() {
     sec.classList.add("hidden");
     $("#scan-quota-banner")?.classList.add("hidden");
     container.innerHTML = "";
+    syncQueueHeaderButtons();
     return;
   }
   sec.classList.remove("hidden");
+  syncQueueHeaderButtons();
 
   const renderQueueCard = (q, idx) => {
     const colors = normalizeItemColors(q);
@@ -5242,6 +5477,10 @@ function renderScanQueue() {
             <div class="queue-rejected-banner" role="alert">
               <strong>${q.ai_source === "gemini" || (isGeminiAiActive() && !q.usedQuotaFallback) ? "Photo Rejected by AI Scan" : "Photo Rejected by Local Scan"}</strong>
               <p style="margin:0;font-size:0.84rem;">${esc(q.qualityReason || "Photo is not clear enough to scan.")}</p>
+              <div class="queue-rescan-row">
+                <input type="text" class="queue-rescan-hint" data-q-rescan-hint="${idx}" value="${esc(q.rescanHint || "")}" placeholder="Optional context (e.g. white boxy tee, dark navy shirt, brand, fabric)..." aria-label="Additional context for AI rescan" />
+                <button type="button" class="btn btn-sm btn-primary" data-q-rescan="${idx}">↻ Rescan</button>
+              </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-sm btn-secondary" data-q-manual="${idx}">Enter Details Manually</button>
                 <button type="button" class="btn btn-sm btn-danger" data-q-remove="${idx}">Discard Photo</button>
@@ -5262,6 +5501,10 @@ function renderScanQueue() {
                       `<button type="button" class="pill" data-q-answer="${idx}:${esc(opt)}">${esc(opt)}</button>`
                   )
                   .join("")}
+              </div>
+              <div class="queue-rescan-row">
+                <input type="text" class="queue-rescan-hint" data-q-rescan-hint="${idx}" value="${esc(q.rescanHint || "")}" placeholder="Optional extra info for AI rescan (e.g. color, brand, cut)..." aria-label="Additional context for AI rescan" />
+                <button type="button" class="btn btn-sm btn-primary" data-q-rescan="${idx}">↻ Rescan</button>
               </div>
             </div>
           `
@@ -5511,30 +5754,19 @@ function syncQueueDomFieldsToState(idx) {
   return item;
 }
 
-async function saveQueueItem(idx) {
-  const limit = getWardrobeItemLimit();
-  if (limit !== null && state.wardrobe.length >= limit) {
-    toast(
-      `Wardrobe limit reached (${limit}/${limit} items). Delete an existing piece before adding more.`,
-      true
-    );
-    return false;
-  }
-  const currentQ = state.scanQueue[idx];
-  if (currentQ?.qualityRejected) {
-    toast(`"${currentQ.name}" was rejected by AI. Click 'Enter Details Manually' to fill it in or Discard it.`, true);
-    return false;
-  }
+async function buildWardrobeItemFromQueueEntry(idx, { skipSubcatPersist = false } = {}) {
   const edited = syncQueueDomFieldsToState(idx);
   const newSubInput = document.querySelector(`[data-q-new-subcat-input="${idx}"]`);
   if (newSubInput && newSubInput.value.trim()) {
-    const created = await registerCustomSubcategory(edited.category, newSubInput.value);
+    const created = await registerCustomSubcategory(edited.category, newSubInput.value, {
+      skipPersist: skipSubcatPersist,
+    });
     if (created) edited.subcategory = created;
   }
 
   const colors = normalizeItemColors(edited);
   const now = new Date().toISOString();
-  const newItem = {
+  return {
     id: uid(),
     name: edited.name,
     brand: (edited.brand || "").trim(),
@@ -5557,6 +5789,7 @@ async function saveQueueItem(idx) {
     back_image_data: edited.back_image_data || "",
     original_image_data: edited.original_image_data || "",
     original_back_image_data: edited.original_back_image_data || "",
+    original_hash: edited.original_hash || "",
     studio_generated_front: Boolean(edited.studio_generated_front),
     studio_generated_back: Boolean(edited.studio_generated_back),
     photo_mode_front: edited.photo_mode_front || (edited.studio_generated_front ? "ai-studio" : "original"),
@@ -5576,14 +5809,171 @@ async function saveQueueItem(idx) {
     created_at: now,
     updated_at: now,
   };
-  await persistItem(newItem);
-  state.scanQueue.splice(idx, 1);
-  renderScanQueue();
-  renderWardrobe();
-  renderStats();
-  updateStorageIndicators();
-  toast(`Saved "${newItem.name}".`);
-  return true;
+}
+
+async function saveQueueItem(idx) {
+  if (state.isSavingQueue) return false;
+  const limit = getWardrobeItemLimit();
+  if (limit !== null && state.wardrobe.length >= limit) {
+    toast(
+      `Wardrobe limit reached (${limit}/${limit} items). Delete an existing piece before adding more.`,
+      true
+    );
+    return false;
+  }
+  const currentQ = state.scanQueue[idx];
+  if (!currentQ) return false;
+  if (currentQ.qualityRejected) {
+    toast(`"${currentQ.name}" was rejected by AI. Click 'Enter Details Manually' to fill it in or Discard it.`, true);
+    return false;
+  }
+
+  state.isSavingQueue = true;
+  syncQueueHeaderButtons();
+  $$("[data-q-save]").forEach((btn) => { btn.disabled = true; });
+  showBlockingSaveOverlay({
+    title: "Saving to your wardrobe now…",
+    status: `Saving "${currentQ.name || "piece"}"…`,
+    note: state.storageMode === "gdrive"
+      ? "Syncing to Google Drive — please don't click anything until saving finishes."
+      : "Saving to browser storage — please wait.",
+    progress: 35,
+  });
+
+  try {
+    const newItem = await buildWardrobeItemFromQueueEntry(idx);
+    updateBlockingSaveOverlay({
+      status: state.storageMode === "gdrive"
+        ? `Syncing "${newItem.name}" to Google Drive…`
+        : `Saving "${newItem.name}" to browser storage…`,
+      progress: 65,
+    });
+    await persistItem(newItem);
+    state.scanQueue.splice(idx, 1);
+    updateBlockingSaveOverlay({ status: `Saved "${newItem.name}"!`, progress: 100 });
+    renderScanQueue();
+    renderWardrobe();
+    renderStats();
+    updateStorageIndicators();
+    toast(`Saved "${newItem.name}".`);
+    return true;
+  } catch (err) {
+    toast(err?.message || "Could not save piece to wardrobe.", true);
+    return false;
+  } finally {
+    state.isSavingQueue = false;
+    hideBlockingSaveOverlay();
+    syncQueueHeaderButtons();
+    $$("[data-q-save]").forEach((btn) => { btn.disabled = false; });
+  }
+}
+
+async function saveAllQueueItems() {
+  if (state.isSavingQueue || !state.scanQueue.length) return;
+  const unresolvedDups = state.scanQueue.filter((q) => q.duplicateMatch && !q.duplicateConfirmed);
+  if (
+    unresolvedDups.length > 0 &&
+    !confirm(
+      `${unresolvedDups.length} scanned photo(s) look like duplicates of existing wardrobe items. Keep and add them anyway? (Click Cancel to review or remove them first.)`
+    )
+  ) {
+    return;
+  }
+
+  const allEligibleIndices = [];
+  for (let i = 0; i < state.scanQueue.length; i += 1) {
+    if (!state.scanQueue[i]?.qualityRejected) {
+      allEligibleIndices.push(i);
+    }
+  }
+  if (!allEligibleIndices.length) {
+    toast("No ready pieces to add. Resolve or discard rejected items first.", true);
+    return;
+  }
+
+  const limit = getWardrobeItemLimit();
+  const remainingSlots = limit !== null ? Math.max(0, limit - state.wardrobe.length) : allEligibleIndices.length;
+  if (remainingSlots <= 0) {
+    toast(
+      `Wardrobe limit reached (${limit}/${limit} items). Delete an existing piece before adding more.`,
+      true
+    );
+    return;
+  }
+  const targetIndices = allEligibleIndices.slice(0, remainingSlots);
+  const skippedForLimit = allEligibleIndices.length - targetIndices.length;
+  const rejectedCount = state.scanQueue.length - allEligibleIndices.length;
+
+  state.isSavingQueue = true;
+  syncQueueHeaderButtons();
+  $$("[data-q-save]").forEach((btn) => { btn.disabled = true; });
+  showBlockingSaveOverlay({
+    title: "Saving to your wardrobe now…",
+    status: `Preparing 1 of ${targetIndices.length}…`,
+    note: state.storageMode === "gdrive"
+      ? "Saving all pieces in one Google Drive sync — please don't close this tab or click anything."
+      : "Saving all pieces to browser storage — please wait.",
+    progress: 8,
+  });
+
+  try {
+    const newItems = [];
+    for (let k = 0; k < targetIndices.length; k += 1) {
+      const qIdx = targetIndices[k];
+      const previewName = state.scanQueue[qIdx]?.name || `piece ${k + 1}`;
+      const prepPct = Math.round(10 + ((k + 1) / targetIndices.length) * 50);
+      updateBlockingSaveOverlay({
+        status: `Preparing ${k + 1} of ${targetIndices.length}: ${previewName}…`,
+        progress: prepPct,
+      });
+      const built = await buildWardrobeItemFromQueueEntry(qIdx, { skipSubcatPersist: true });
+      newItems.push(built);
+      if ((k + 1) % 5 === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    const pieceWord = newItems.length === 1 ? "piece" : "pieces";
+    updateBlockingSaveOverlay({
+      status: state.storageMode === "gdrive"
+        ? `Syncing ${newItems.length} ${pieceWord} to Google Drive…`
+        : `Saving ${newItems.length} ${pieceWord} to browser storage…`,
+      progress: 78,
+    });
+
+    await persistItemsBatch(newItems);
+
+    updateBlockingSaveOverlay({
+      status: `Saved ${newItems.length} ${pieceWord}!`,
+      progress: 100,
+    });
+
+    const savedSet = new Set(targetIndices);
+    state.scanQueue = state.scanQueue.filter((_, idx) => !savedSet.has(idx));
+    renderScanQueue();
+    renderWardrobe();
+    renderStats();
+    updateStorageIndicators();
+
+    const extras = [];
+    if (rejectedCount > 0) extras.push(`${rejectedCount} rejected left in queue`);
+    if (skippedForLimit > 0) extras.push(`${skippedForLimit} skipped due to wardrobe limit (${limit})`);
+    toast(
+      extras.length
+        ? `Added ${newItems.length} ${pieceWord} (${extras.join(", ")}).`
+        : `Added ${newItems.length} ${pieceWord} to your wardrobe.`
+    );
+    if (state.scanQueue.length === 0) {
+      switchView("wardrobe");
+    }
+  } catch (err) {
+    toast(err?.message || "Could not save items to wardrobe. Please try again.", true);
+  } finally {
+    state.isSavingQueue = false;
+    hideBlockingSaveOverlay();
+    syncQueueHeaderButtons();
+    $$("[data-q-save]").forEach((btn) => { btn.disabled = false; });
+  }
 }
 
 /* ---------- STYLIST & WEATHER ---------- */
@@ -9110,6 +9500,7 @@ function bindEvents() {
     state.brandFilter = "all";
     state.seasonFilter = "all";
     state.weatherFilter = "all";
+    state.colorFilters = [];
     state.sortBy = "date";
     state.sortDir = "desc";
     $("#wardrobe-subcat").value = "all";
@@ -9135,6 +9526,25 @@ function bindEvents() {
   });
   $("#wardrobe-weather").addEventListener("change", (e) => {
     state.weatherFilter = e.target.value;
+    renderWardrobe();
+  });
+  $("#wardrobe-color-filters")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-filter-color]");
+    if (!chip) return;
+    const key = String(chip.dataset.filterColor || "").trim().toLowerCase();
+    if (!key) return;
+    const current = Array.isArray(state.colorFilters) ? [...state.colorFilters] : [];
+    const existingIdx = current.findIndex((c) => String(c).toLowerCase() === key);
+    if (existingIdx >= 0) {
+      current.splice(existingIdx, 1);
+    } else {
+      current.push(key);
+    }
+    state.colorFilters = current;
+    renderWardrobe();
+  });
+  $("#clear-color-filters-btn")?.addEventListener("click", () => {
+    state.colorFilters = [];
     renderWardrobe();
   });
   $("#wardrobe-sort-bar")?.addEventListener("change", (e) => {
@@ -9654,6 +10064,17 @@ function bindEvents() {
       btn.disabled = true;
       btn.textContent = "Deleting...";
     }
+    const prevWardrobe = [...state.wardrobe];
+    const prevOutfits = [...state.outfits];
+    const prevRecommendations = Array.isArray(state.recommendations) ? [...state.recommendations] : state.recommendations;
+    showBlockingSaveOverlay({
+      title: `Deleting ${ids.length} ${ids.length === 1 ? "piece" : "pieces"}…`,
+      status: state.storageMode === "gdrive"
+        ? "Syncing deletion to Google Drive…"
+        : "Updating browser storage…",
+      note: "Please wait — don't close this tab or click anything until deletion finishes.",
+      progress: 55,
+    });
     try {
       const result = applyBatchDelete(ids, state.wardrobe, state.outfits, { outfitMode });
       const deletedSet = new Set(ids.map(String));
@@ -9667,10 +10088,11 @@ function bindEvents() {
           (r) => !(r.item_ids || []).some((oid) => deletedSet.has(String(oid)))
         );
       }
+      await persistAll();
       state.wardrobeSelectMode = false;
       state.selectedWardrobeIds = new Set();
       state.pendingBulkDeleteImpact = null;
-      await persistAll();
+      updateBlockingSaveOverlay({ status: "Deletion synced!", progress: 100 });
       closeModal("bulk-delete-modal");
       renderWardrobe();
       renderSavedOutfits();
@@ -9690,8 +10112,12 @@ function bindEvents() {
       }
       toast(parts.length ? `Deleted ${piecesPhrase} and ${parts.join(", ")}.` : `Deleted ${piecesPhrase}.`);
     } catch (err) {
-      toast(err.message || "Could not complete batch delete.", true);
+      state.wardrobe = prevWardrobe;
+      state.outfits = prevOutfits;
+      state.recommendations = prevRecommendations;
+      toast(err?.message || "Could not complete batch delete.", true);
     } finally {
+      hideBlockingSaveOverlay();
       if (btn) btn.disabled = false;
     }
   });
@@ -9702,6 +10128,7 @@ function bindEvents() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if (state.blockingSaveActive) return;
     const moreSheet = $("#mobile-more-sheet");
     if (moreSheet && !moreSheet.classList.contains("hidden")) {
       closeMobileMoreSheet();
@@ -9840,6 +10267,67 @@ function bindEvents() {
     if ($("#calendar-piece-search")) $("#calendar-piece-search").value = "";
     switchView("calendar");
     $("#calendar-day-panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+
+  function openImageLightbox(item) {
+    if (!item) return;
+    const titleEl = $("#image-lightbox-title");
+    const imgEl = $("#image-lightbox-img");
+    const tabsEl = $("#image-lightbox-tabs");
+    if (!imgEl) return;
+    if (titleEl) titleEl.textContent = item.name || "Garment Photo";
+
+    const views = [{ key: "front", label: "Front", src: item.image_data || "" }];
+    if (item.back_image_data) views.push({ key: "back", label: "Back", src: item.back_image_data });
+    const origUrl = state.editPhotoSide === "back" ? item.original_back_image_data : item.original_image_data;
+    const curUrl = state.editPhotoSide === "back" ? item.back_image_data : item.image_data;
+    if (origUrl && origUrl !== curUrl) {
+      views.push({ key: "original", label: "Original", src: origUrl });
+    }
+    const startKey = state.editPhotoPreviewOriginal && views.some((v) => v.key === "original")
+      ? "original"
+      : state.editPhotoSide === "back" && views.some((v) => v.key === "back")
+      ? "back"
+      : "front";
+    const startView = views.find((v) => v.key === startKey) || views[0];
+    imgEl.src = startView.src || WARDROBE_PLACEHOLDER_IMG;
+    imgEl.alt = `${item.name || "Garment"} (${startView.label})`;
+
+    if (tabsEl) {
+      tabsEl.classList.toggle("hidden", views.length <= 1);
+      tabsEl.innerHTML = views
+        .map(
+          (v) =>
+            `<button type="button" class="pill${v.key === startKey ? " active" : ""}" data-lightbox-src="${esc(v.src)}" data-lightbox-label="${esc(v.label)}">${esc(v.label)}</button>`
+        )
+        .join("");
+    }
+    openModal("image-lightbox-modal");
+  }
+
+  $("#pdp-photo-zoom-frame")?.addEventListener("click", (e) => {
+    if (e.target.closest("#pdp-fb-corner-btn")) return;
+    const item = state.wardrobe.find((i) => i.id === $("#edit-id")?.value);
+    if (item) openImageLightbox(item);
+  });
+
+  $("#pdp-photo-zoom-frame")?.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.target.closest("#pdp-fb-corner-btn")) return;
+    e.preventDefault();
+    const item = state.wardrobe.find((i) => i.id === $("#edit-id")?.value);
+    if (item) openImageLightbox(item);
+  });
+
+  $("#image-lightbox-tabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lightbox-src]");
+    if (!btn) return;
+    const imgEl = $("#image-lightbox-img");
+    if (imgEl) {
+      imgEl.src = btn.dataset.lightboxSrc || WARDROBE_PLACEHOLDER_IMG;
+      imgEl.alt = `${$("#image-lightbox-title")?.textContent || "Garment"} (${btn.dataset.lightboxLabel || ""})`;
+    }
+    $$("#image-lightbox-tabs [data-lightbox-src]").forEach((b) => b.classList.toggle("active", b === btn));
   });
 
   $("#pdp-fb-corner-btn")?.addEventListener("click", () => {
@@ -10077,28 +10565,51 @@ function bindEvents() {
   });
 
   $("#confirm-delete-yes-btn")?.addEventListener("click", async () => {
+    if (state.blockingSaveActive) return;
+    const yesBtn = $("#confirm-delete-yes-btn");
     const id = $("#edit-id").value;
     const affected = (state.outfits || []).filter(
       (o) => Array.isArray(o.item_ids) && o.item_ids.includes(id)
     );
     const affectedIds = new Set(affected.map((o) => o.id));
-    if (affectedIds.size > 0) {
-      state.outfits = state.outfits.filter((o) => !affectedIds.has(o.id));
-      if (state.storageMode !== "gdrive") {
+    const prevWardrobe = [...state.wardrobe];
+    const prevOutfits = [...state.outfits];
+    if (yesBtn) yesBtn.disabled = true;
+    showBlockingSaveOverlay({
+      title: "Removing piece…",
+      status: state.storageMode === "gdrive"
+        ? "Syncing deletion to Google Drive…"
+        : "Updating browser storage…",
+      note: "Please wait — don't close this tab or click anything until deletion finishes.",
+      progress: 55,
+    });
+    try {
+      if (affectedIds.size > 0) {
+        state.outfits = state.outfits.filter((o) => !affectedIds.has(o.id));
+      }
+      await removeItem(id);
+      if (affectedIds.size > 0 && state.storageMode !== "gdrive") {
         await Promise.all(affected.map((o) => LocalBrowserStore.deleteOutfit(o.id)));
       }
+      updateBlockingSaveOverlay({ status: "Piece removed!", progress: 100 });
+      closeModal("item-modal");
+      renderWardrobe();
+      renderSavedOutfits();
+      renderStats();
+      updateStorageIndicators();
+      toast(
+        affected.length > 0
+          ? `Piece removed and ${affected.length} affected saved look${affected.length === 1 ? "" : "s"} deleted.`
+          : "Piece removed."
+      );
+    } catch (err) {
+      state.wardrobe = prevWardrobe;
+      state.outfits = prevOutfits;
+      toast(err?.message || "Could not remove piece.", true);
+    } finally {
+      hideBlockingSaveOverlay();
+      if (yesBtn) yesBtn.disabled = false;
     }
-    await removeItem(id);
-    closeModal("item-modal");
-    renderWardrobe();
-    renderSavedOutfits();
-    renderStats();
-    updateStorageIndicators();
-    toast(
-      affected.length > 0
-        ? `Piece removed and ${affected.length} affected saved look${affected.length === 1 ? "" : "s"} deleted.`
-        : "Piece removed."
-    );
   });
 
   $("#edit-photo-tabs")?.addEventListener("click", (e) => {
@@ -10202,6 +10713,8 @@ function bindEvents() {
   });
 
   $("#edit-remove-back-btn")?.addEventListener("click", async () => {
+    const rmBtn = $("#edit-remove-back-btn");
+    if (rmBtn?.disabled) return;
     const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
     if (!item || !item.back_image_data) return;
     const nextQuality = item.front_photo_quality
@@ -10218,13 +10731,20 @@ function bindEvents() {
       ...(nextQuality ? { front_photo_quality: nextQuality } : {}),
       updated_at: new Date().toISOString(),
     };
-    await persistItem(updated);
-    state.editPhotoSide = "front";
-    state.editPhotoPreviewOriginal = false;
-    syncEditModalPhotoUI(updated);
-    renderPdpSummary(updated);
-    renderWardrobe();
-    toast("Removed back photo.");
+    if (rmBtn) rmBtn.disabled = true;
+    try {
+      await persistItem(updated);
+      state.editPhotoSide = "front";
+      state.editPhotoPreviewOriginal = false;
+      syncEditModalPhotoUI(updated);
+      renderPdpSummary(updated);
+      renderWardrobe();
+      toast("Removed back photo.");
+    } catch (err) {
+      toast(err?.message || "Could not remove back photo.", true);
+    } finally {
+      if (rmBtn) rmBtn.disabled = false;
+    }
   });
 
   $("#edit-cutout-photo-btn")?.addEventListener("click", async () => {
@@ -10454,6 +10974,15 @@ function bindEvents() {
       }
       return;
     }
+    const dupKeep = e.target.closest("[data-staged-dup-keep]");
+    if (dupKeep) {
+      const item = state.stagedItems.find((s) => s.stagedId === dupKeep.dataset.stagedDupKeep);
+      if (item) {
+        item.duplicateKeepAnyway = Boolean(dupKeep.checked);
+        renderStagedItems();
+      }
+      return;
+    }
     const cb = e.target.closest("[data-staged-select]");
     if (cb) {
       const id = cb.dataset.stagedSelect;
@@ -10473,7 +11002,7 @@ function bindEvents() {
       const id = rmBtn.dataset.stagedRemove;
       state.stagedItems = state.stagedItems.filter((s) => s.stagedId !== id);
       state.selectedStagedIds = state.selectedStagedIds.filter((x) => x !== id);
-      renderStagedItems();
+      refreshStagedDuplicates().then(renderStagedItems);
       return;
     }
     const swapBtn = e.target.closest("[data-staged-swap]");
@@ -10518,6 +11047,17 @@ function bindEvents() {
     state.selectedStagedIds = [];
     renderStagedItems();
     toast("Paired as Front + Back of the same piece!");
+  });
+
+  $("#remove-staged-dups-btn")?.addEventListener("click", async () => {
+    const before = state.stagedItems.length;
+    state.stagedItems = state.stagedItems.filter((s) => !s.preScanDuplicate || s.duplicateKeepAnyway);
+    const removed = before - state.stagedItems.length;
+    const validIds = new Set(state.stagedItems.map((s) => s.stagedId));
+    state.selectedStagedIds = state.selectedStagedIds.filter((id) => validIds.has(id));
+    await refreshStagedDuplicates();
+    renderStagedItems();
+    toast(`Removed ${removed} exact duplicate ${removed === 1 ? "photo" : "photos"}.`);
   });
 
   $("#clear-staged-btn")?.addEventListener("click", () => {
@@ -10781,6 +11321,73 @@ function bindEvents() {
       }
       return;
     }
+    const rescanBtn = e.target.closest("[data-q-rescan]");
+    if (rescanBtn) {
+      const idx = Number(rescanBtn.dataset.qRescan);
+      const q = state.scanQueue[idx];
+      if (!q) return;
+      const hintInput = document.querySelector(`[data-q-rescan-hint="${idx}"]`);
+      const hint = String(hintInput?.value || "").trim();
+      q.rescanHint = hint;
+      const prevLabel = rescanBtn.textContent;
+      rescanBtn.disabled = true;
+      rescanBtn.textContent = "Rescanning…";
+      try {
+        const useKey = hasEffectiveTextAi();
+        const isRasterFront = (q.image_data || "").startsWith("data:image/") && !q.image_data.startsWith("data:image/svg");
+        const isRasterBack = (q.back_image_data || "").startsWith("data:image/") && !q.back_image_data.startsWith("data:image/svg");
+        const [scanFront, scanBack] = await Promise.all([
+          isRasterFront ? shrinkDataUrlForScan(q.original_image_data || q.image_data) : Promise.resolve(""),
+          isRasterBack ? shrinkDataUrlForScan(q.original_back_image_data || q.back_image_data) : Promise.resolve(""),
+        ]);
+        const res = await api("/api/analyze", {
+          method: "POST",
+          body: JSON.stringify({
+            image_data: scanFront,
+            back_image_data: scanBack,
+            filename: q.name,
+            hint,
+            user_category: q.qualityRejected ? "" : q.category || "",
+            existing_subcategories: getAllSubcategoriesMap(),
+            ...(useKey ? getAiPayload() : {}),
+          }),
+        });
+        if (res.quota) applyQuotaUpdate(res.quota);
+        const analysis = res.analysis || {};
+        if (analysis.quality_ok === false) {
+          q.qualityRejected = true;
+          q.qualityReason = analysis.quality_reason || "Photo is still not clear enough — add more detail or enter manually.";
+          toast(q.qualityReason, true);
+        } else {
+          state.scanQueue[idx] = {
+            ...q,
+            ...analysis,
+            rescanHint: hint,
+            qualityRejected: false,
+            qualityReason: "",
+            colors: normalizeItemColors(analysis),
+            clarificationQuestion: analysis.clarification_question || "",
+            clarificationField: analysis.clarification_field || "",
+            clarificationOptions: Array.isArray(analysis.clarification_options) ? analysis.clarification_options : [],
+            clarificationAnswered: !analysis.clarification_question,
+          };
+          toast(
+            analysis.ai_warning
+              ? `${analysis.ai_warning} Updated using Basic Scan.`
+              : `Rescanned "${analysis.name || q.name}"${hint ? " with your extra info" : ""}!`
+          );
+        }
+        renderScanQueue();
+      } catch (err) {
+        toast(`Rescan failed: ${err.message}`, true);
+      } finally {
+        if (rescanBtn.isConnected) {
+          rescanBtn.disabled = false;
+          rescanBtn.textContent = prevLabel || "↻ Rescan";
+        }
+      }
+      return;
+    }
     const manualBtn = e.target.closest("[data-q-manual]");
     if (manualBtn) {
       const idx = Number(manualBtn.dataset.qManual);
@@ -10878,20 +11485,7 @@ function bindEvents() {
   });
 
   $("#save-all-queue-btn").addEventListener("click", async () => {
-    const unresolvedDups = state.scanQueue.filter((q) => q.duplicateMatch && !q.duplicateConfirmed);
-    if (
-      unresolvedDups.length > 0 &&
-      !confirm(
-        `${unresolvedDups.length} scanned photo(s) look like duplicates of existing wardrobe items. Keep and add them anyway? (Click Cancel to review or remove them first.)`
-      )
-    ) {
-      return;
-    }
-    while (state.scanQueue.length > 0) {
-      const ok = await saveQueueItem(0);
-      if (!ok) break;
-    }
-    switchView("wardrobe");
+    await saveAllQueueItems();
   });
 
   // Stylist controls

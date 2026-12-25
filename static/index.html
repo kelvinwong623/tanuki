@@ -739,6 +739,10 @@
             </div>
           </div>
           <div id="staged-batch-notice" class="info-banner staged-batch-notice hidden" role="status">Batch limit reached (30 / 30). Scan this batch or clear staged items before adding more photos.</div>
+          <div id="staged-dup-banner" class="info-banner staged-dup-banner hidden" role="status">
+            <span id="staged-dup-text"></span>
+            <button type="button" id="remove-staged-dups-btn" class="btn btn-sm btn-secondary">Remove Duplicates</button>
+          </div>
           <div id="staged-grid" class="staged-grid"></div>
         </div>
 
@@ -751,7 +755,7 @@
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" id="clear-queue-btn" class="btn btn-secondary">Discard All</button>
-              <button type="button" id="save-all-queue-btn" class="btn btn-primary">Confirm &amp; Add to Wardrobe</button>
+              <button type="button" id="save-all-queue-btn" class="btn btn-primary">Confirm &amp; Add All to Wardrobe</button>
             </div>
           </div>
           <div id="scan-quota-banner" class="info-banner api-reminder-banner hidden" style="margin-bottom:12px;"></div>
@@ -2256,8 +2260,9 @@
           </div>
           <div class="pdp-gallery-stage">
             <div id="pdp-thumb-rail" class="pdp-thumb-rail" role="tablist" aria-label="Garment photo views"></div>
-            <div class="edit-photo-frame">
+            <div class="edit-photo-frame is-zoomable" id="pdp-photo-zoom-frame" role="button" tabindex="0" aria-label="View full-screen garment photo" title="See full view">
               <img id="edit-img" src="" alt="Garment preview" />
+              <span class="pdp-photo-zoom-hint" aria-hidden="true">See Full View</span>
               <span id="pdp-photo-badge" class="pdp-photo-badge hidden"></span>
               <button type="button" id="pdp-fb-corner-btn" class="pdp-fb-corner-btn hidden" aria-label="Toggle front or back photo">F/B</button>
             </div>
@@ -2530,6 +2535,23 @@
     </div>
   </div>
 
+  <!-- MODAL: FULL-SCREEN GARMENT IMAGE LIGHTBOX -->
+  <div id="image-lightbox-modal" class="modal image-lightbox-modal hidden" role="dialog" aria-modal="true" aria-labelledby="image-lightbox-title">
+    <div class="modal-backdrop image-lightbox-backdrop" data-close-modal="image-lightbox-modal"></div>
+    <div class="image-lightbox-shell">
+      <div class="image-lightbox-bar">
+        <strong id="image-lightbox-title">Garment Photo</strong>
+        <div class="image-lightbox-controls">
+          <div id="image-lightbox-tabs" class="quick-pills hidden" role="group" aria-label="Full-screen photo view"></div>
+          <button type="button" class="icon-close" data-close-modal="image-lightbox-modal" aria-label="Close full-screen photo">✕</button>
+        </div>
+      </div>
+      <div class="image-lightbox-stage">
+        <img id="image-lightbox-img" src="" alt="Full-screen garment photo" />
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: RENAME GOOGLE DRIVE STORAGE TO TANUKI -->
   <div id="drive-rename-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="drive-rename-title">
     <div class="modal-backdrop" data-close-modal="drive-rename-modal"></div>
@@ -2649,6 +2671,13 @@
             </select>
           </label>
         </div>
+        <div class="field">
+          <div class="filter-color-header">
+            <span>Colors</span>
+            <button type="button" id="clear-color-filters-btn" class="btn btn-ghost btn-sm hidden">Clear Colors</button>
+          </div>
+          <div id="wardrobe-color-filters" class="filter-color-grid" role="group" aria-label="Filter by colors"></div>
+        </div>
         <div class="modal-footer-actions">
           <button type="button" id="reset-filters-btn" class="btn btn-secondary">Reset All</button>
           <button type="button" class="btn btn-primary" data-close-modal="filter-modal">Done</button>
@@ -2696,6 +2725,19 @@
           <button type="submit" id="gemini-modal-submit-btn" class="btn btn-primary">Verify &amp; Save Key</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- BLOCKING SAVE OVERLAY (Prevents double-clicks / interaction during saves & Drive sync) -->
+  <div id="blocking-save-overlay" class="blocking-save-overlay hidden" role="alertdialog" aria-modal="true" aria-busy="true" aria-labelledby="blocking-save-title" aria-describedby="blocking-save-status">
+    <div class="blocking-save-card">
+      <div class="tanuki-save-spinner" aria-hidden="true"></div>
+      <h3 id="blocking-save-title">Saving to your wardrobe now…</h3>
+      <p id="blocking-save-status" class="blocking-save-status">Preparing pieces…</p>
+      <div class="blocking-save-bar-track" aria-hidden="true">
+        <div id="blocking-save-bar-fill" class="blocking-save-bar-fill" style="width:0%"></div>
+      </div>
+      <p id="blocking-save-note" class="blocking-save-note">Please wait — don't close this tab or click anything until saving finishes.</p>
     </div>
   </div>
 
