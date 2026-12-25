@@ -71,9 +71,10 @@ Users choose where their closet lives:
 ### 8. Saved Outfits & Wardrobe Stats
 - Favorite looks, wear counts, top color palettes, fabric/brand breakdowns, most-worn vs. unworn pieces, average formality, and calendar coverage metrics.
 
-### 9. Settings (`BASIC` / `ADVANCED`)
+### 9. Settings (`BASIC` / `ADVANCED` / Admin `SYSTEM & ERRORS`)
 - **BASIC:** Profile & Google Drive sync (plus **`Rename Drive Folder to Tanuki…`** when legacy names exist), optional **About Me** profile + photo, Weather & default city, Appearance (4 palettes × Light/Dark/Auto + Soft Neutral Wells + font size / compact grid), AI provider & API key inputs (`Gemini`, `OpenAI`, `Claude`) with zero-cost `/api/ai/verify-key` ping and `/api/ai/check-features` diagnostics.
 - **ADVANCED:** Account tier badge & Dev Tier Preview (Admin only), Admin Usage Dashboard & quota reset, Export / Import JSON Backup (with keys stripped on export), Load/Remove 13 Starter Pieces, and Wipe Local Browser Data.
+- **SYSTEM & ERRORS (Admin & Test Accounts Only):** Live `/api/health` ping & latency, storage path/mode, Schema/Metadata versions, closet & stale counts, server key readiness flags (no keys exposed), plus a **client-only 50-entry error log** capturing uncaught runtime errors, unhandled promise rejections, and failed API calls (with filter, stack traces, `Copy Report`, `Test Error`, and `Clear Log`). Global error toast popups surface unexpected errors immediately to users.
 
 ---
 

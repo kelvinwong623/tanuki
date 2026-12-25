@@ -1634,6 +1634,7 @@
         <div class="settings-subtabs" role="tablist" aria-label="Settings sections">
           <button type="button" id="settings-tab-basic" class="settings-subtab active" data-settings-tab="basic" role="tab" aria-selected="true" aria-controls="settings-panel-basic">BASIC</button>
           <button type="button" id="settings-tab-advanced" class="settings-subtab" data-settings-tab="advanced" role="tab" aria-selected="false" aria-controls="settings-panel-advanced">ADVANCED</button>
+          <button type="button" id="settings-tab-system" class="settings-subtab hidden" data-settings-tab="system" role="tab" aria-selected="false" aria-controls="settings-panel-system">SYSTEM &amp; ERRORS <span id="settings-system-err-badge" class="nav-badge hidden">0</span></button>
         </div>
 
         <form id="settings-form" class="settings-form-shell" novalidate>
@@ -2138,6 +2139,42 @@
                 </div>
               </div>
             </div>
+          </div>
+
+          <!-- ADMIN-ONLY SYSTEM HEALTH & ERROR LOG PANEL -->
+          <div id="settings-panel-system" class="settings-panel hidden" role="tabpanel" aria-labelledby="settings-tab-system">
+            <section class="settings-section">
+              <div class="system-panel-head">
+                <div>
+                  <h3 class="settings-section-label" style="margin:0;">SYSTEM HEALTH (ADMIN ONLY)</h3>
+                  <p class="muted" style="margin:4px 0 0;font-size:0.82rem;">Live API check, storage state, version stamps, and server key availability (zero keys exposed, zero user data stored on server).</p>
+                </div>
+                <button type="button" id="system-health-refresh-btn" class="btn btn-sm btn-secondary">↻ Run Health Check</button>
+              </div>
+              <div id="system-health-grid" class="system-health-grid" aria-live="polite">
+                <p class="muted" style="margin:0;font-size:0.84rem;">Open this tab or click <strong>Run Health Check</strong> to inspect live status.</p>
+              </div>
+            </section>
+
+            <section class="settings-section">
+              <div class="system-panel-head">
+                <div>
+                  <h3 class="settings-section-label" style="margin:0;">SESSION ERROR LOG (CLIENT-ONLY)</h3>
+                  <p class="muted" style="margin:4px 0 0;font-size:0.82rem;">Captures uncaught runtime errors, unhandled promises, and failed API calls from this browser session (last 50 entries).</p>
+                </div>
+                <div class="system-log-actions">
+                  <select id="system-errors-filter" aria-label="Filter error log">
+                    <option value="all">All Errors</option>
+                    <option value="runtime">Runtime &amp; Promises</option>
+                    <option value="api">API Errors</option>
+                  </select>
+                  <button type="button" id="system-errors-copy-btn" class="btn btn-sm btn-secondary">Copy Report</button>
+                  <button type="button" id="system-errors-test-btn" class="btn btn-sm btn-ghost">Test Error</button>
+                  <button type="button" id="system-errors-clear-btn" class="btn btn-sm btn-danger">Clear Log</button>
+                </div>
+              </div>
+              <div id="system-error-log-list" class="system-error-log-list" aria-live="polite"></div>
+            </section>
           </div>
         </form>
       </section>

@@ -255,6 +255,31 @@ console.log("GDRIVE_TANUKI_RENAME_ALL_OK");
         self.assertIn('window.addEventListener("unhandledrejection"', app_js)
         self.assertIn("showGlobalErrorToast(", app_js)
 
+    def test_admin_system_health_and_error_log_hooks(self) -> None:
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        for attr in (
+            'id="settings-tab-system"',
+            'id="settings-panel-system"',
+            'id="system-health-grid"',
+            'id="system-health-refresh-btn"',
+            'id="system-error-log-list"',
+            'id="system-errors-filter"',
+            'id="system-errors-copy-btn"',
+            'id="system-errors-test-btn"',
+            'id="system-errors-clear-btn"',
+        ):
+            self.assertIn(attr, html)
+        # Tab and panel must start hidden (admin-only until isAdminOrDeveloper() confirms access)
+        self.assertIn('id="settings-tab-system" class="settings-subtab hidden"', html)
+        self.assertIn('id="settings-panel-system" class="settings-panel hidden"', html)
+        # Verify JS gating & ring buffer wiring
+        self.assertIn("MAX_SESSION_ERRORS = 50", app_js)
+        self.assertIn("function recordSessionError(", app_js)
+        self.assertIn("function runSystemHealthCheck(", app_js)
+        self.assertIn('$("#settings-tab-system")?.classList.toggle("hidden", !isDev);', app_js)
+        self.assertIn('const allowSystem = isAdminOrDeveloper();', app_js)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11286,3 +11286,200 @@ button.stats-brand-legend-item:focus-visible {
   color: #F4F4F5;
   box-shadow: none;
 }
+
+/* ---------- Admin System Health & Error Log Tab ---------- */
+
+.system-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 12px;
+}
+
+.system-log-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.system-log-actions select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border, #D4D4D8);
+  border-radius: 0;
+  background: var(--surface, #FFFFFF);
+  color: var(--ink, #111111);
+  font-size: 0.78rem;
+}
+
+.system-health-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.system-health-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--border, #E5E5E5);
+  border-radius: 0;
+  background: var(--surface-alt, #F7F7F7);
+  box-shadow: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.system-health-card.is-warn {
+  border-color: #D97706;
+  background: #FFF7ED;
+}
+
+.system-health-card.is-ok {
+  border-color: #15803D;
+}
+
+.system-health-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted, #52525B);
+}
+
+.system-health-value {
+  font-size: 0.85rem;
+  word-break: break-word;
+}
+
+.system-error-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.system-error-empty {
+  padding: 16px;
+  border: 1px solid var(--border, #E5E5E5);
+  border-radius: 0;
+  background: var(--surface-alt, #F7F7F7);
+  color: var(--ink-muted, #52525B);
+  font-size: 0.84rem;
+}
+
+.system-error-item {
+  padding: 12px;
+  border: 1px solid var(--border, #D4D4D8);
+  border-left: 3px solid #B91C1C;
+  border-radius: 0;
+  background: var(--surface, #FFFFFF);
+  box-shadow: none;
+}
+
+.system-error-item.is-api {
+  border-left-color: #D97706;
+}
+
+.system-error-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-bottom: 6px;
+}
+
+.system-error-badge {
+  padding: 2px 6px;
+  border: 1px solid #B91C1C;
+  color: #991B1B;
+  background: #FEF2F2;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.system-error-badge.is-api {
+  border-color: #D97706;
+  color: #92400E;
+  background: #FFF7ED;
+}
+
+.system-error-meta {
+  font-size: 0.74rem;
+  color: var(--ink-muted, #52525B);
+  font-variant-numeric: tabular-nums;
+}
+
+.system-error-msg {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.system-error-detail {
+  margin-top: 8px;
+}
+
+.system-error-detail summary {
+  cursor: pointer;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink-muted, #52525B);
+}
+
+.system-error-detail pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border, #E5E5E5);
+  background: var(--surface-alt, #F7F7F7);
+  font-size: 0.72rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+[data-theme="dark"] .system-health-card,
+[data-theme="dark"][data-light-wells="true"] .system-health-card,
+[data-theme="dark"] .system-error-empty,
+[data-theme="dark"] .system-error-item,
+[data-theme="dark"] .system-error-detail pre,
+[data-theme="dark"] .system-log-actions select {
+  border-color: #3F3F46;
+  background: #1F1F23;
+  color: #F4F4F5;
+  box-shadow: none;
+}
+
+[data-theme="dark"] .system-health-card.is-warn {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(217, 119, 6, 0.14);
+}
+
+[data-theme="dark"] .system-health-card.is-ok {
+  border-color: rgba(34, 197, 94, 0.45);
+}
+
+[data-theme="dark"] .system-health-label,
+[data-theme="dark"] .system-error-meta,
+[data-theme="dark"] .system-error-detail summary {
+  color: #A1A1AA;
+}
+
+[data-theme="dark"] .system-error-badge {
+  border-color: rgba(239, 68, 68, 0.6);
+  background: rgba(185, 28, 28, 0.22);
+  color: #FCA5A5;
+}
+
+[data-theme="dark"] .system-error-badge.is-api {
+  border-color: rgba(245, 158, 11, 0.6);
+  background: rgba(217, 119, 6, 0.22);
+  color: #FCD34D;
+}

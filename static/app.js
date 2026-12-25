@@ -320,12 +320,148 @@ function toast(msg, isError = false) {
 
 let _lastGlobalErrMsg = "";
 let _lastGlobalErrAt = 0;
+const MAX_SESSION_ERRORS = 50;
+const sessionErrorLog = [];
 
-function showGlobalErrorToast(rawErr) {
+function recordSessionError(entry = {}) {
+  const rawMsg = String(entry.message || "Unknown error").trim();
+  if (!rawMsg) return;
+  const cleanEntry = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    kind: entry.kind === "api" ? "api" : "runtime",
+    label: String(entry.label || (entry.kind === "api" ? "API Error" : "Runtime Error")),
+    message: rawMsg.length > 400 ? `${rawMsg.slice(0, 397)}…` : rawMsg,
+    detail: entry.detail ? String(entry.detail).slice(0, 1800) : "",
+    route: entry.route ? String(entry.route).slice(0, 120) : "",
+    status: Number.isFinite(Number(entry.status)) ? Number(entry.status) : null,
+    view: state.activeView || "unknown",
+  };
+  sessionErrorLog.unshift(cleanEntry);
+  if (sessionErrorLog.length > MAX_SESSION_ERRORS) {
+    sessionErrorLog.length = MAX_SESSION_ERRORS;
+  }
+  updateSystemErrorBadge();
+  if (state.activeSettingsTab === "system" && isAdminOrDeveloper()) {
+    renderSystemErrorLog();
+  }
+}
+
+function updateSystemErrorBadge() {
+  const badge = $("#settings-system-err-badge");
+  if (!badge) return;
+  const count = sessionErrorLog.length;
+  badge.textContent = String(count);
+  badge.classList.toggle("hidden", count === 0 || !isAdminOrDeveloper());
+}
+
+function renderSystemErrorLog() {
+  const wrap = $("#system-error-log-list");
+  if (!wrap) return;
+  const filterVal = $("#system-errors-filter")?.value || "all";
+  const rows =
+    filterVal === "all"
+      ? sessionErrorLog
+      : sessionErrorLog.filter((e) => e.kind === filterVal);
+  if (!rows.length) {
+    wrap.innerHTML = `<div class="system-error-empty">No ${filterVal === "all" ? "" : `${esc(filterVal)} `}errors captured in this session.</div>`;
+    return;
+  }
+  wrap.innerHTML = rows
+    .map((entry) => {
+      const timeStr = new Date(entry.timestamp).toLocaleTimeString();
+      const meta = [
+        entry.status ? `HTTP ${entry.status}` : "",
+        entry.route || "",
+        `view: ${entry.view}`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const detailHtml = entry.detail
+        ? `<details class="system-error-detail"><summary>Details / Stack Trace</summary><pre>${esc(entry.detail)}</pre></details>`
+        : "";
+      return `<article class="system-error-item is-${esc(entry.kind)}">
+        <div class="system-error-top">
+          <span class="system-error-badge is-${esc(entry.kind)}">${esc(entry.label)}</span>
+          <span class="system-error-meta">${esc(timeStr)}${meta ? ` · ${esc(meta)}` : ""}</span>
+        </div>
+        <p class="system-error-msg">${esc(entry.message)}</p>
+        ${detailHtml}
+      </article>`;
+    })
+    .join("");
+}
+
+async function runSystemHealthCheck() {
+  if (!isAdminOrDeveloper()) return;
+  const grid = $("#system-health-grid");
+  if (!grid) return;
+  const started = performance.now();
+  let apiStatus = "Checking…";
+  let apiOk = false;
+  let latencyMs = null;
+  let healthJson = null;
+  try {
+    const resp = await fetch("/api/health", { cache: "no-store" });
+    latencyMs = Math.round(performance.now() - started);
+    healthJson = await resp.json().catch(() => ({}));
+    apiOk = resp.ok;
+    apiStatus = resp.ok ? `OK (${resp.status}) · ${latencyMs} ms` : `HTTP ${resp.status}`;
+  } catch (err) {
+    latencyMs = Math.round(performance.now() - started);
+    apiStatus = `Unreachable (${err?.message || "network error"})`;
+    recordSessionError({
+      kind: "api",
+      label: "Health Check Failed",
+      route: "/api/health",
+      message: err?.message || "Could not reach /api/health",
+      detail: err?.stack || "",
+    });
+  }
+
+  const staleCount = state.wardrobe.filter(isItemOutdated).length;
+  const storagePath =
+    state.storageMode === "gdrive"
+      ? state.gdrive?.getStorageDisplayPath?.() || `${DRIVE_FOLDER_NAME}/${DRIVE_DATA_FILENAME}`
+      : "IndexedDB (Local Browser)";
+  const hasFreeKey = Boolean(state.serverConfig?.has_server_free_vision_key);
+  const hasPaidKey = Boolean(state.serverConfig?.has_server_paid_image_key);
+  const hasOpenAi = Boolean(state.serverConfig?.has_server_openai_key);
+  const hasClaude = Boolean(state.serverConfig?.has_server_claude_key);
+  const tiles = [
+    { label: "API Health", value: apiStatus, tone: apiOk ? "ok" : "warn" },
+    { label: "Storage", value: storagePath, tone: state.storageMode === "gdrive" && state.gdrive?.hasLegacyNames ? "warn" : "ok" },
+    { label: "Versions", value: `Schema v${CURRENT_SCHEMA_VERSION} · Meta v${CURRENT_METADATA_VERSION}`, tone: "neutral" },
+    { label: "Closet", value: `${state.wardrobe.length} items · ${staleCount} stale`, tone: staleCount > 0 ? "warn" : "ok" },
+    { label: "Free Vision Key", value: hasFreeKey ? "Configured" : "Not set", tone: hasFreeKey ? "ok" : "warn" },
+    { label: "Paid Image Key", value: hasPaidKey ? "Configured" : "Not set", tone: hasPaidKey ? "ok" : "warn" },
+    { label: "OpenAI / Claude Keys", value: `${hasOpenAi ? "OpenAI ✓" : "OpenAI —"} · ${hasClaude ? "Claude ✓" : "Claude —"}`, tone: "neutral" },
+    { label: "Session Errors", value: `${sessionErrorLog.length} captured`, tone: sessionErrorLog.length > 0 ? "warn" : "ok" },
+  ];
+  if (healthJson?.runtime) {
+    tiles.push({ label: "Backend Runtime", value: String(healthJson.runtime), tone: "neutral" });
+  }
+  grid.innerHTML = tiles
+    .map(
+      (t) => `<div class="system-health-card is-${t.tone}">
+        <span class="system-health-label">${esc(t.label)}</span>
+        <strong class="system-health-value">${esc(t.value)}</strong>
+      </div>`
+    )
+    .join("");
+}
+
+function showGlobalErrorToast(rawErr, { label = "Runtime Error", kind = "runtime" } = {}) {
   const name = rawErr?.name || "";
   if (name === "AbortError") return;
   const msg = String(rawErr?.message || rawErr || "").trim();
   if (!msg || msg === "Script error." || /ResizeObserver loop/i.test(msg)) return;
+  recordSessionError({
+    kind,
+    label,
+    message: msg,
+    detail: rawErr?.stack || "",
+  });
   const now = Date.now();
   if (msg === _lastGlobalErrMsg && now - _lastGlobalErrAt < 4000) return;
   _lastGlobalErrMsg = msg;
@@ -338,10 +474,10 @@ function bindGlobalErrorHandlers() {
   window.addEventListener("error", (event) => {
     // Ignore missing image/resource load errors (handled via inline fallbacks).
     if (event.target && event.target !== window) return;
-    showGlobalErrorToast(event.error || event.message);
+    showGlobalErrorToast(event.error || event.message, { label: "Runtime Error", kind: "runtime" });
   });
   window.addEventListener("unhandledrejection", (event) => {
-    showGlobalErrorToast(event.reason);
+    showGlobalErrorToast(event.reason, { label: "Unhandled Promise", kind: "runtime" });
   });
 }
 
@@ -374,7 +510,16 @@ async function api(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const errMsg = data.error || `Request failed (${res.status})`;
+    recordSessionError({
+      kind: "api",
+      label: `API ${res.status}`,
+      route: path,
+      status: res.status,
+      message: errMsg,
+      detail: JSON.stringify(data, null, 2),
+    });
+    throw new Error(errMsg);
   }
   return data;
 }
@@ -3152,6 +3297,11 @@ function syncUserUI() {
   $("#about-me-guest-photo-note")?.classList.toggle("hidden", !isGuest);
   $("#explore-generate-btn")?.classList.toggle("hidden", isGuest);
   $("#explore-weekly-ai-btn")?.classList.toggle("hidden", !isAdminOrDeveloper());
+  $("#settings-tab-system")?.classList.toggle("hidden", !isDev);
+  updateSystemErrorBadge();
+  if (!isDev && state.activeSettingsTab === "system") {
+    setSettingsTab("basic");
+  }
   $("#explore-upload-photo-btn")?.classList.toggle("hidden", isGuest);
   if (isGuest) $("#explore-custom-model-chip")?.classList.add("hidden");
 
@@ -3444,19 +3594,36 @@ function closeMobileMoreSheet() {
 }
 
 function setSettingsTab(tab) {
-  const next = tab === "advanced" ? "advanced" : "basic";
+  const allowSystem = isAdminOrDeveloper();
+  const next =
+    tab === "system" && allowSystem
+      ? "system"
+      : tab === "advanced"
+      ? "advanced"
+      : "basic";
   state.activeSettingsTab = next;
   const basicTab = $("#settings-tab-basic");
   const advTab = $("#settings-tab-advanced");
+  const sysTab = $("#settings-tab-system");
   const basicPanel = $("#settings-panel-basic");
   const advPanel = $("#settings-panel-advanced");
+  const sysPanel = $("#settings-panel-system");
+  const isBasic = next === "basic";
   const isAdv = next === "advanced";
-  basicTab?.classList.toggle("active", !isAdv);
-  basicTab?.setAttribute("aria-selected", String(!isAdv));
+  const isSys = next === "system";
+  basicTab?.classList.toggle("active", isBasic);
+  basicTab?.setAttribute("aria-selected", String(isBasic));
   advTab?.classList.toggle("active", isAdv);
   advTab?.setAttribute("aria-selected", String(isAdv));
-  basicPanel?.classList.toggle("hidden", isAdv);
+  sysTab?.classList.toggle("active", isSys);
+  sysTab?.setAttribute("aria-selected", String(isSys));
+  basicPanel?.classList.toggle("hidden", !isBasic);
   advPanel?.classList.toggle("hidden", !isAdv);
+  sysPanel?.classList.toggle("hidden", !isSys);
+  if (isSys) {
+    renderSystemErrorLog();
+    runSystemHealthCheck();
+  }
 }
 
 function switchView(viewName) {
@@ -12765,6 +12932,49 @@ function bindEvents() {
 
   $("#rename-gdrive-to-tanuki-btn")?.addEventListener("click", () => {
     maybePromptDriveRename({ force: true });
+  });
+
+  $("#system-health-refresh-btn")?.addEventListener("click", () => {
+    runSystemHealthCheck();
+  });
+
+  $("#system-errors-filter")?.addEventListener("change", () => {
+    renderSystemErrorLog();
+  });
+
+  $("#system-errors-clear-btn")?.addEventListener("click", () => {
+    sessionErrorLog.length = 0;
+    updateSystemErrorBadge();
+    renderSystemErrorLog();
+    runSystemHealthCheck();
+    toast("Cleared session error log.");
+  });
+
+  $("#system-errors-test-btn")?.addEventListener("click", () => {
+    showGlobalErrorToast(new Error("Test diagnostic error from Admin System tab."), {
+      label: "Diagnostic Test",
+      kind: "runtime",
+    });
+    runSystemHealthCheck();
+  });
+
+  $("#system-errors-copy-btn")?.addEventListener("click", async () => {
+    const report = {
+      exported_at: new Date().toISOString(),
+      schema_version: CURRENT_SCHEMA_VERSION,
+      metadata_version: CURRENT_METADATA_VERSION,
+      storage_mode: state.storageMode,
+      wardrobe_count: state.wardrobe.length,
+      error_count: sessionErrorLog.length,
+      errors: sessionErrorLog,
+    };
+    const jsonText = JSON.stringify(report, null, 2);
+    try {
+      await navigator.clipboard.writeText(jsonText);
+      toast(`Copied diagnostic report (${sessionErrorLog.length} error${sessionErrorLog.length === 1 ? "" : "s"}).`);
+    } catch {
+      toast("Could not access clipboard — check browser permissions.", true);
+    }
   });
 
   $("#drive-rename-keep-btn")?.addEventListener("click", () => {
