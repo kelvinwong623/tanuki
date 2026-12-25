@@ -573,14 +573,34 @@
             </div>
           </div>
           <div id="studio-photo-option-bar" class="studio-photo-option-bar">
-            <label class="studio-photo-mode-wrap" for="scan-photo-mode">
-              <strong>Photo Processing:</strong>
-              <select id="scan-photo-mode" class="studio-photo-mode-select">
-                <option value="free-cutout" selected>Free Blank-BG Cutout ($0 · On-Device)</option>
-                <option value="ai-studio">AI Studio Product Photo (Paid / Owner Key)</option>
-                <option value="original">Keep Original Photo ($0)</option>
-              </select>
-            </label>
+            <select id="scan-photo-mode" class="sr-only" aria-label="Photo Processing Mode">
+              <option value="original">Keep Original Photo ($0)</option>
+              <option value="free-cutout" selected>Free Blank-BG Cutout ($0 · On-Device)</option>
+              <option value="ai-studio">AI Studio Product Photo (Paid / Owner Key)</option>
+            </select>
+            <div class="photo-mode-cards" role="radiogroup" aria-label="Photo processing mode">
+              <button type="button" class="photo-mode-card" data-photo-mode-card="original" role="radio" aria-checked="false">
+                <div class="photo-mode-card-top">
+                  <span class="photo-mode-card-title">Original Photo</span>
+                  <span class="photo-mode-card-badge">$0 · Instant</span>
+                </div>
+                <span class="photo-mode-card-desc">Keep uploaded photo as-is</span>
+              </button>
+              <button type="button" class="photo-mode-card is-active" data-photo-mode-card="free-cutout" role="radio" aria-checked="true">
+                <div class="photo-mode-card-top">
+                  <span class="photo-mode-card-title">$0 Browser Cutout</span>
+                  <span class="photo-mode-card-badge">Default · Private</span>
+                </div>
+                <span class="photo-mode-card-desc">On-device RMBG-1.4 on #F4F4F4</span>
+              </button>
+              <button type="button" class="photo-mode-card" data-photo-mode-card="ai-studio" role="radio" aria-checked="false">
+                <div class="photo-mode-card-top">
+                  <span class="photo-mode-card-title">Clean Studio Photo</span>
+                  <span class="photo-mode-card-badge">Paid / Owner Key</span>
+                </div>
+                <span class="photo-mode-card-desc">AI flat-lay shot (Front &amp; Back)</span>
+              </button>
+            </div>
             <span id="scan-studio-photo-hint" class="muted" style="font-size:0.8rem;"></span>
           </div>
           <div id="staged-grid" class="staged-grid"></div>
@@ -1879,90 +1899,38 @@
   <!-- MODAL: EDIT / INSPECT GARMENT -->
   <div id="item-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="item-modal-title">
     <div class="modal-backdrop" data-close-modal="item-modal"></div>
-    <div class="modal-sheet modal-lg">
+    <div class="modal-sheet modal-lg pdp-modal-sheet">
       <div class="modal-header">
-        <h3 id="item-modal-title">Edit Wardrobe Piece</h3>
+        <h3 id="item-modal-title">Piece Details</h3>
         <button type="button" class="icon-close" data-close-modal="item-modal" aria-label="Close">✕</button>
       </div>
       <form id="edit-item-form" class="modal-body edit-item-layout">
-        <div class="edit-photo-col">
+        <div class="edit-photo-col pdp-gallery-col">
           <div id="edit-photo-tabs" class="quick-pills hidden" role="group" aria-label="Photo side" style="justify-content:center;margin-bottom:8px;">
             <button type="button" class="pill active" data-edit-photo-side="front" aria-pressed="true">Front</button>
             <button type="button" class="pill" data-edit-photo-side="back" aria-pressed="false">Back</button>
           </div>
-          <div class="edit-photo-frame">
-            <img id="edit-img" src="" alt="Garment preview" />
+          <div class="pdp-gallery-stage">
+            <div id="pdp-thumb-rail" class="pdp-thumb-rail" role="tablist" aria-label="Garment photo views"></div>
+            <div class="edit-photo-frame">
+              <img id="edit-img" src="" alt="Garment preview" />
+              <span id="pdp-photo-badge" class="pdp-photo-badge hidden"></span>
+            </div>
           </div>
           <input type="file" id="edit-back-photo-input" accept="image/*" class="hidden" aria-label="Upload back photo" />
-          <div class="edit-photo-actions">
-            <button type="button" id="edit-back-photo-btn" class="btn btn-secondary btn-sm btn-full">+ Add Back Photo</button>
-            <button type="button" id="edit-remove-back-btn" class="btn btn-secondary btn-sm btn-full hidden">Remove Back Photo</button>
-            <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Local Fallback)</button>
-            <button type="button" id="edit-cutout-photo-btn" class="btn btn-secondary btn-sm btn-full">✂ Free Cutout Front ($0)</button>
-            <button type="button" id="edit-rebuild-photo-toggle-btn" class="btn btn-secondary btn-sm btn-full">✨ Rebuild Front Photo</button>
-            <div id="edit-rebuild-photo-box" class="rebuild-photo-box hidden">
-              <label class="field">
-                <span>Extra Context (Optional)</span>
-                <input type="text" id="edit-rebuild-context" placeholder="e.g. navy zip hoodie, keep chest logo, remove hanger..." />
-              </label>
-              <div class="rebuild-photo-actions">
-                <button type="button" id="edit-rebuild-run-btn" class="btn btn-primary btn-sm">Generate Studio Photo</button>
-                <button type="button" id="edit-rebuild-revert-btn" class="btn btn-secondary btn-sm hidden">Revert Original</button>
-                <button type="button" id="edit-rebuild-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
-              </div>
-              <small class="rebuild-cost-note">Uses 1 studio image generation (counts toward Paid Tier 100/wk Owner Image Key quota, unlimited for Admin, or ~$0.034–$0.04 on personal Paid Gemini / ~$0.01–$0.05 on OpenAI). Or use Free Cutout ($0) above. Original photo is kept so you can revert anytime.</small>
-            </div>
-            <div class="wear-counter-row" role="group" aria-label="Wear count">
-              <span class="wear-counter-label">Wears</span>
-              <div class="wear-counter-controls">
-                <button type="button" id="wear-dec-btn" class="btn btn-secondary btn-sm" aria-label="Decrease wear count">−</button>
-                <span id="edit-wear-count" class="wear-counter-value">0</span>
-                <button type="button" id="wear-inc-btn" class="btn btn-secondary btn-sm" aria-label="Increase wear count">+</button>
-              </div>
-            </div>
-            <button type="button" id="delete-item-btn" class="btn btn-danger btn-sm btn-full">Delete Piece</button>
-            <div id="delete-confirm-box" class="delete-confirm-box hidden">
-              <p id="delete-confirm-msg" style="margin:0 0 8px;font-size:0.84rem;line-height:1.45;"></p>
-              <div style="display:flex;gap:8px;">
-                <button type="button" id="confirm-delete-yes-btn" class="btn btn-danger btn-sm flex-1">Yes, Delete</button>
-                <button type="button" id="confirm-delete-cancel-btn" class="btn btn-secondary btn-sm flex-1">Cancel</button>
-              </div>
-            </div>
+          <div class="pdp-gallery-actions">
+            <button type="button" id="edit-cutout-photo-btn" class="btn btn-secondary btn-sm">✂ Free Cutout Front ($0)</button>
+            <button type="button" id="edit-back-photo-btn" class="btn btn-secondary btn-sm">+ Add Back Photo</button>
+            <button type="button" id="edit-remove-back-btn" class="btn btn-secondary btn-sm hidden">Remove Back Photo</button>
           </div>
         </div>
 
-        <div class="edit-fields-col">
-          <input type="hidden" id="edit-id" />
-          <div class="two-col">
-            <label class="field">
-              <span>Piece Name</span>
-              <input type="text" id="edit-name" required />
-            </label>
-            <label class="field">
-              <span>Brand (Optional)</span>
-              <input type="text" id="edit-brand" placeholder="e.g. Nike, Uniqlo" />
-            </label>
-          </div>
-          <div class="two-col">
-            <label class="field">
-              <span>Category</span>
-              <select id="edit-category">
-                <option value="tops">Tops</option>
-                <option value="bottoms">Bottoms</option>
-                <option value="outerwear">Outerwear</option>
-                <option value="dresses">Dresses</option>
-                <option value="shoes">Shoes</option>
-                <option value="accessories">Accessories</option>
-              </select>
-            </label>
-            <div class="field">
-              <span>Subcategory</span>
-              <select id="edit-subcategory" aria-label="Subcategory"></select>
-              <div id="edit-new-subcat-wrap" class="inline-input-group hidden">
-                <input type="text" id="edit-new-subcat-input" placeholder="New subcategory name..." aria-label="New subcategory name" />
-                <button type="button" id="edit-add-subcat-btn" class="btn btn-secondary btn-sm">Add</button>
-              </div>
-            </div>
+        <div class="edit-fields-col pdp-info-col">
+          <div id="pdp-summary-header" class="pdp-summary-header">
+            <div id="pdp-brand" class="pdp-brand"></div>
+            <h3 id="pdp-title" class="pdp-title"></h3>
+            <div id="pdp-sub" class="pdp-sub"></div>
+            <span id="pdp-fb-badge" class="pdp-fb-badge hidden">FRONT + BACK</span>
           </div>
 
           <div class="field">
@@ -1973,88 +1941,179 @@
             <div id="edit-colors-list" class="color-chips-editor"></div>
           </div>
 
-          <div class="three-col" id="edit-meta-three-col">
-            <label class="field">
-              <span>Pattern</span>
-              <input type="text" id="edit-pattern" />
-            </label>
-            <label class="field">
-              <span id="edit-fabric-label">Fabric</span>
-              <input type="text" id="edit-fabric" />
-            </label>
-            <label class="field" id="edit-fit-field">
-              <span>Fit / Cut</span>
-              <select id="edit-fit">
-                <option value="Slim">Slim</option>
-                <option value="Regular">Regular</option>
-                <option value="Relaxed">Relaxed</option>
-                <option value="Oversized">Oversized</option>
-                <option value="Tailored">Tailored</option>
-                <option value="Boxy">Boxy</option>
-                <option value="Straight">Straight</option>
-                <option value="Wide">Wide</option>
-              </select>
-            </label>
+          <div class="wear-counter-row" role="group" aria-label="Wear count">
+            <span class="wear-counter-label">Wears</span>
+            <div class="wear-counter-controls">
+              <button type="button" id="wear-dec-btn" class="btn btn-secondary btn-sm" aria-label="Decrease wear count">−</button>
+              <span id="edit-wear-count" class="wear-counter-value">0</span>
+              <button type="button" id="wear-inc-btn" class="btn btn-secondary btn-sm" aria-label="Increase wear count">+</button>
+            </div>
           </div>
 
-          <div class="two-col">
-            <label class="field">
-              <span>Formality (1 Casual – 5 Formal)</span>
-              <select id="edit-formality">
-                <option value="1">1 — Lounge / Athletic</option>
-                <option value="2">2 — Casual Everyday</option>
-                <option value="3">3 — Smart Casual</option>
-                <option value="4">4 — Business / Dressy</option>
-                <option value="5">5 — Formal Event</option>
-              </select>
-            </label>
-            <div class="two-col">
+          <div class="pdp-cta-stack">
+            <button type="button" id="pdp-style-with-btn" class="btn btn-primary btn-full">STYLE WITH THIS</button>
+            <button type="button" id="pdp-log-calendar-btn" class="btn btn-secondary btn-full">LOG TO CALENDAR</button>
+          </div>
+
+          <table id="pdp-specs-table" class="pdp-specs-table" aria-label="Piece specifications">
+            <tbody></tbody>
+          </table>
+
+          <details class="pdp-accordion" id="pdp-acc-studio">
+            <summary>Studio Photo &amp; Rebuild</summary>
+            <div class="pdp-accordion-body">
+              <button type="button" id="edit-rebuild-photo-toggle-btn" class="btn btn-secondary btn-sm btn-full">✨ Rebuild Front Photo</button>
+              <div id="edit-rebuild-photo-box" class="rebuild-photo-box hidden">
+                <label class="field">
+                  <span>Extra Context (Optional)</span>
+                  <input type="text" id="edit-rebuild-context" placeholder="e.g. navy zip hoodie, keep chest logo, remove hanger..." />
+                </label>
+                <div class="rebuild-photo-actions">
+                  <button type="button" id="edit-rebuild-run-btn" class="btn btn-primary btn-sm">Generate Studio Photo</button>
+                  <button type="button" id="edit-rebuild-revert-btn" class="btn btn-secondary btn-sm hidden">Revert Original</button>
+                  <button type="button" id="edit-rebuild-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
+                </div>
+                <small class="rebuild-cost-note">Uses 1 studio image generation (counts toward Paid Tier 100/wk Owner Image Key quota, unlimited for Admin, or ~$0.034–$0.04 on personal Paid Gemini / ~$0.01–$0.05 on OpenAI). Or use Free Cutout ($0) above. Original photo is kept so you can revert anytime.</small>
+              </div>
+            </div>
+          </details>
+
+          <details class="pdp-accordion" id="pdp-acc-edit">
+            <summary>Edit Details &amp; Re-scan</summary>
+            <div class="pdp-accordion-body">
+              <input type="hidden" id="edit-id" />
+              <div class="two-col">
+                <label class="field">
+                  <span>Piece Name</span>
+                  <input type="text" id="edit-name" required />
+                </label>
+                <label class="field">
+                  <span>Brand (Optional)</span>
+                  <input type="text" id="edit-brand" placeholder="e.g. Nike, Uniqlo" />
+                </label>
+              </div>
+              <div class="two-col">
+                <label class="field">
+                  <span>Category</span>
+                  <select id="edit-category">
+                    <option value="tops">Tops</option>
+                    <option value="bottoms">Bottoms</option>
+                    <option value="outerwear">Outerwear</option>
+                    <option value="dresses">Dresses</option>
+                    <option value="shoes">Shoes</option>
+                    <option value="accessories">Accessories</option>
+                  </select>
+                </label>
+                <div class="field">
+                  <span>Subcategory</span>
+                  <select id="edit-subcategory" aria-label="Subcategory"></select>
+                  <div id="edit-new-subcat-wrap" class="inline-input-group hidden">
+                    <input type="text" id="edit-new-subcat-input" placeholder="New subcategory name..." aria-label="New subcategory name" />
+                    <button type="button" id="edit-add-subcat-btn" class="btn btn-secondary btn-sm">Add</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="three-col" id="edit-meta-three-col">
+                <label class="field">
+                  <span>Pattern</span>
+                  <input type="text" id="edit-pattern" />
+                </label>
+                <label class="field">
+                  <span id="edit-fabric-label">Fabric</span>
+                  <input type="text" id="edit-fabric" />
+                </label>
+                <label class="field" id="edit-fit-field">
+                  <span>Fit / Cut</span>
+                  <select id="edit-fit">
+                    <option value="Slim">Slim</option>
+                    <option value="Regular">Regular</option>
+                    <option value="Relaxed">Relaxed</option>
+                    <option value="Oversized">Oversized</option>
+                    <option value="Tailored">Tailored</option>
+                    <option value="Boxy">Boxy</option>
+                    <option value="Straight">Straight</option>
+                    <option value="Wide">Wide</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="two-col">
+                <label class="field">
+                  <span>Formality (1 Casual – 5 Formal)</span>
+                  <select id="edit-formality">
+                    <option value="1">1 — Lounge / Athletic</option>
+                    <option value="2">2 — Casual Everyday</option>
+                    <option value="3">3 — Smart Casual</option>
+                    <option value="4">4 — Business / Dressy</option>
+                    <option value="5">5 — Formal Event</option>
+                  </select>
+                </label>
+                <div class="two-col">
+                  <label class="field">
+                    <span>Min °F</span>
+                    <input type="number" id="edit-tmin" min="-10" max="110" />
+                  </label>
+                  <label class="field">
+                    <span>Max °F</span>
+                    <input type="number" id="edit-tmax" min="-10" max="115" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="field">
+                <span>Seasons</span>
+                <div class="toggle-group" id="edit-seasons">
+                  <label class="toggle-pill"><input type="checkbox" value="spring" /><span>Spring</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="summer" /><span>Summer</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="fall" /><span>Fall</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="winter" /><span>Winter</span></label>
+                </div>
+              </div>
+
+              <div class="field">
+                <span>Weather Capabilities</span>
+                <div class="toggle-group" id="edit-weather-tags">
+                  <label class="toggle-pill"><input type="checkbox" value="breathable" /><span>Breathable</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="waterproof" /><span>Waterproof</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="water-resistant" /><span>Water-Resistant</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="windproof" /><span>Windproof</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="insulated" /><span>Insulated</span></label>
+                </div>
+              </div>
+
               <label class="field">
-                <span>Min °F</span>
-                <input type="number" id="edit-tmin" min="-10" max="110" />
+                <span>Style Tags (comma-separated)</span>
+                <input type="text" id="edit-style-tags" placeholder="minimal, 90s, tailored, quiet-luxury" />
               </label>
+
               <label class="field">
-                <span>Max °F</span>
-                <input type="number" id="edit-tmax" min="-10" max="115" />
+                <span>Notes</span>
+                <textarea id="edit-notes" rows="2"></textarea>
               </label>
+
+              <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Local Fallback)</button>
+
+              <div class="modal-footer-actions">
+                <button type="button" class="btn btn-secondary" data-close-modal="item-modal">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save Changes</button>
+              </div>
             </div>
-          </div>
+          </details>
 
-          <div class="field">
-            <span>Seasons</span>
-            <div class="toggle-group" id="edit-seasons">
-              <label class="toggle-pill"><input type="checkbox" value="spring" /><span>Spring</span></label>
-              <label class="toggle-pill"><input type="checkbox" value="summer" /><span>Summer</span></label>
-              <label class="toggle-pill"><input type="checkbox" value="fall" /><span>Fall</span></label>
-              <label class="toggle-pill"><input type="checkbox" value="winter" /><span>Winter</span></label>
+          <details class="pdp-accordion pdp-accordion-danger" id="pdp-acc-danger">
+            <summary>Manage &amp; Delete</summary>
+            <div class="pdp-accordion-body">
+              <button type="button" id="delete-item-btn" class="btn btn-danger btn-sm btn-full">Delete Piece</button>
+              <div id="delete-confirm-box" class="delete-confirm-box hidden">
+                <p id="delete-confirm-msg" style="margin:0 0 8px;font-size:0.84rem;line-height:1.45;"></p>
+                <div style="display:flex;gap:8px;">
+                  <button type="button" id="confirm-delete-yes-btn" class="btn btn-danger btn-sm flex-1">Yes, Delete</button>
+                  <button type="button" id="confirm-delete-cancel-btn" class="btn btn-secondary btn-sm flex-1">Cancel</button>
+                </div>
+              </div>
             </div>
-          </div>
-
-          <div class="field">
-            <span>Weather Capabilities</span>
-            <div class="toggle-group" id="edit-weather-tags">
-              <label class="toggle-pill"><input type="checkbox" value="breathable" /><span>Breathable</span></label>
-              <label class="toggle-pill"><input type="checkbox" value="waterproof" /><span>Waterproof</span></label>
-              <label class="toggle-pill"><input type="checkbox" value="water-resistant" /><span>Water-Resistant</span></label>
-              <label class="toggle-pill"><input type="checkbox" value="windproof" /><span>Windproof</span></label>
-              <label class="toggle-pill"><input type="checkbox" value="insulated" /><span>Insulated</span></label>
-            </div>
-          </div>
-
-          <label class="field">
-            <span>Style Tags (comma-separated)</span>
-            <input type="text" id="edit-style-tags" placeholder="minimal, 90s, tailored, quiet-luxury" />
-          </label>
-
-          <label class="field">
-            <span>Notes</span>
-            <textarea id="edit-notes" rows="2"></textarea>
-          </label>
-
-          <div class="modal-footer-actions">
-            <button type="button" class="btn btn-secondary" data-close-modal="item-modal">Cancel</button>
-            <button type="submit" class="btn btn-primary">Save Changes</button>
-          </div>
+          </details>
         </div>
       </form>
     </div>

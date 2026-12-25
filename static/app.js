@@ -201,6 +201,7 @@ const state = {
   scanQueue: [],
   editColors: [],
   editPhotoSide: "front",
+  editPhotoPreviewOriginal: false,
   pendingSaveOutfitIndex: null,
   pendingSwap: null,
   exploreCategory: "all",
@@ -2249,6 +2250,19 @@ async function requestStudioPhoto({
   return res;
 }
 
+function syncPhotoModeCards() {
+  const mode = getScanPhotoMode();
+  const selectEl = $("#scan-photo-mode");
+  if (selectEl && selectEl.value !== mode) {
+    selectEl.value = mode;
+  }
+  $$("[data-photo-mode-card]").forEach((btn) => {
+    const active = btn.dataset.photoModeCard === mode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-checked", active ? "true" : "false");
+  });
+}
+
 function syncStudioPhotoOptionUI() {
   const selectEl = $("#scan-photo-mode");
   const hint = $("#scan-studio-photo-hint");
@@ -2256,6 +2270,7 @@ function syncStudioPhotoOptionUI() {
   if (selectEl) {
     selectEl.value = mode;
   }
+  syncPhotoModeCards();
   if (!hint) return;
   const frontCount = state.stagedItems.length;
   const backCount = state.stagedItems.filter((s) => Boolean(s.back)).length;
@@ -3209,26 +3224,188 @@ function renderEditColorsList() {
     .join("");
 }
 
+const PDP_FORMALITY_NAMES = {
+  1: "Lounge / Athletic",
+  2: "Casual Everyday",
+  3: "Smart Casual",
+  4: "Business / Dressy",
+  5: "Formal Event",
+};
+
+function capFirst(str) {
+  const s = String(str || "").trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+}
+
+function formatWeatherTagLabel(tag) {
+  return String(tag || "")
+    .split("-")
+    .map(capFirst)
+    .join("-");
+}
+
+function renderPdpSummary(item) {
+  if (!item) return;
+  const brandEl = $("#pdp-brand");
+  const titleEl = $("#pdp-title");
+  const subEl = $("#pdp-sub");
+  const fbBadge = $("#pdp-fb-badge");
+  const tableEl = $("#pdp-specs-table");
+
+  const catLabel = capFirst(item.category || "");
+  const subLabel = String(item.subcategory || "").trim();
+
+  if (brandEl) {
+    const brandText = String(item.brand || "").trim();
+    brandEl.textContent = brandText;
+    brandEl.classList.toggle("hidden", !brandText);
+  }
+  if (titleEl) {
+    titleEl.textContent = item.name || "Untitled Piece";
+  }
+  if (subEl) {
+    subEl.textContent = [catLabel, subLabel].filter(Boolean).join(" / ");
+  }
+  if (fbBadge) {
+    fbBadge.classList.toggle("hidden", !item.back_image_data);
+  }
+
+  if (tableEl) {
+    const tbody = tableEl.querySelector("tbody") || tableEl;
+    const rows = [];
+    rows.push(["Category", [catLabel, subLabel].filter(Boolean).join(" · ") || "—"]);
+    rows.push(["Pattern", String(item.pattern || "").trim() || "—"]);
+    rows.push([getMaterialLabel(item.category), String(item.fabric || "").trim() || "—"]);
+    if (categoryUsesFit(item.category)) {
+      rows.push(["Fit / Cut", String(item.fit || "").trim() || "—"]);
+    }
+    const formLvl = Math.min(5, Math.max(1, Number(item.formality) || 2));
+    rows.push(["Formality", `${formLvl} / 5 — ${PDP_FORMALITY_NAMES[formLvl] || "Casual"}`]);
+    const tmin = Number.isFinite(Number(item.temp_min_f)) ? Number(item.temp_min_f) : 55;
+    const tmax = Number.isFinite(Number(item.temp_max_f)) ? Number(item.temp_max_f) : 75;
+    rows.push(["Temp Range", `${toDisplayTemp(tmin)} – ${toDisplayTemp(tmax)}`]);
+    const seasons = Array.isArray(item.seasons) && item.seasons.length
+      ? item.seasons.map(capFirst).join(", ")
+      : "—";
+    rows.push(["Seasons", seasons]);
+    const weather = Array.isArray(item.weather_tags) && item.weather_tags.length
+      ? item.weather_tags.map(formatWeatherTagLabel).join(", ")
+      : "—";
+    rows.push(["Weather", weather]);
+    const styles = Array.isArray(item.style_tags) && item.style_tags.length
+      ? item.style_tags.join(", ")
+      : "—";
+    rows.push(["Style Tags", styles]);
+    const notesText = String(item.notes || "").trim();
+    if (notesText) {
+      rows.push(["Notes", notesText]);
+    }
+    tbody.innerHTML = rows
+      .map(
+        ([k, v]) => `<tr><th scope="row">${esc(k)}</th><td>${esc(v)}</td></tr>`
+      )
+      .join("");
+  }
+}
+
+function getDraftEditItemFromForm(baseItem) {
+  const cat = $("#edit-category")?.value || baseItem?.category || "tops";
+  const subRaw = $("#edit-subcategory")?.value || "";
+  const subcat = subRaw && subRaw !== "__new__" ? subRaw : baseItem?.subcategory || "";
+  return {
+    ...(baseItem || {}),
+    name: $("#edit-name")?.value.trim() || baseItem?.name || "",
+    brand: $("#edit-brand")?.value.trim() || "",
+    category: cat,
+    subcategory: subcat,
+    pattern: $("#edit-pattern")?.value.trim() || "",
+    fabric: $("#edit-fabric")?.value.trim() || "",
+    fit: categoryUsesFit(cat) ? ($("#edit-fit")?.value || "") : "",
+    formality: Number($("#edit-formality")?.value || baseItem?.formality || 2),
+    temp_min_f: Number($("#edit-tmin")?.value ?? baseItem?.temp_min_f ?? 55),
+    temp_max_f: Number($("#edit-tmax")?.value ?? baseItem?.temp_max_f ?? 75),
+    seasons: $$("#edit-seasons input:checked").map((c) => c.value),
+    weather_tags: $$("#edit-weather-tags input:checked").map((c) => c.value),
+    style_tags: ($("#edit-style-tags")?.value || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    notes: $("#edit-notes")?.value.trim() || "",
+  };
+}
+
 function syncEditModalPhotoUI(item) {
   const hasBack = Boolean(item?.back_image_data);
   const tabs = $("#edit-photo-tabs");
   const backBtn = $("#edit-back-photo-btn");
   const rmBackBtn = $("#edit-remove-back-btn");
-  if (tabs) tabs.classList.toggle("hidden", !hasBack);
+  if (tabs) tabs.classList.add("hidden");
   if (backBtn) backBtn.textContent = hasBack ? "↻ Replace Back Photo" : "+ Add Back Photo";
   if (rmBackBtn) rmBackBtn.classList.toggle("hidden", !hasBack);
   if (!hasBack) state.editPhotoSide = "front";
   const side = state.editPhotoSide === "back" && hasBack ? "back" : "front";
   $$("#edit-photo-tabs [data-edit-photo-side]").forEach((btn) => {
-    const active = btn.dataset.editPhotoSide === side;
+    const active = btn.dataset.editPhotoSide === side && !state.editPhotoPreviewOriginal;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-pressed", String(active));
   });
+
+  const activeUrl = side === "back" ? item?.back_image_data : item?.image_data;
+  const origUrl = side === "back" ? item?.original_back_image_data : item?.original_image_data;
+  const hasDistinctOrig = Boolean(origUrl && origUrl !== activeUrl);
+  if (!hasDistinctOrig) state.editPhotoPreviewOriginal = false;
+  const isViewingOrig = Boolean(state.editPhotoPreviewOriginal && hasDistinctOrig);
+
   const imgEl = $("#edit-img");
   if (imgEl) {
-    imgEl.src = side === "back" ? item.back_image_data : item.image_data;
-    imgEl.alt = `${item.name || "Garment"} (${side === "back" ? "Back" : "Front"})`;
+    imgEl.src = (isViewingOrig ? origUrl : activeUrl) || WARDROBE_PLACEHOLDER_IMG;
+    const labelSide = isViewingOrig ? "Original" : side === "back" ? "Back" : "Front";
+    imgEl.alt = `${item?.name || "Garment"} (${labelSide})`;
   }
+
+  const badgeEl = $("#pdp-photo-badge");
+  if (badgeEl) {
+    const isStudio = side === "back" ? Boolean(item?.studio_generated_back) : Boolean(item?.studio_generated_front);
+    const photoMode = side === "back" ? item?.photo_mode_back : item?.photo_mode_front;
+    let badgeText = "";
+    if (isViewingOrig) {
+      badgeText = "Original";
+    } else if (isStudio || photoMode === "ai-studio") {
+      badgeText = "Studio Photo";
+    } else if (photoMode === "free-cutout") {
+      badgeText = "Free Cutout · $0";
+    } else if (hasDistinctOrig) {
+      badgeText = "Original";
+    }
+    badgeEl.textContent = badgeText;
+    badgeEl.classList.toggle("hidden", !badgeText);
+  }
+
+  const rail = $("#pdp-thumb-rail");
+  if (rail && item) {
+    const parts = [];
+    const frontActive = side === "front" && !isViewingOrig;
+    parts.push(
+      `<button type="button" class="pdp-thumb-btn${frontActive ? " is-active" : ""}" data-pdp-thumb="front" role="tab" aria-selected="${frontActive ? "true" : "false"}" aria-label="Front photo" title="Front"><img src="${esc(item.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="Front" /></button>`
+    );
+    if (hasBack) {
+      const backActive = side === "back" && !isViewingOrig;
+      parts.push(
+        `<button type="button" class="pdp-thumb-btn${backActive ? " is-active" : ""}" data-pdp-thumb="back" role="tab" aria-selected="${backActive ? "true" : "false"}" aria-label="Back photo" title="Back"><img src="${esc(item.back_image_data)}" alt="Back" /></button>`
+      );
+    } else {
+      parts.push(
+        `<button type="button" class="pdp-thumb-btn pdp-thumb-add" data-pdp-thumb="add-back" aria-label="Add back photo" title="Add back photo"><span>+ Back</span></button>`
+      );
+    }
+    if (hasDistinctOrig) {
+      parts.push(
+        `<button type="button" class="pdp-thumb-btn${isViewingOrig ? " is-active" : ""}" data-pdp-thumb="original" role="tab" aria-selected="${isViewingOrig ? "true" : "false"}" aria-label="Preview original photo" title="Original"><img src="${esc(origUrl)}" alt="Original" /></button>`
+      );
+    }
+    rail.innerHTML = parts.join("");
+  }
+
   const cutoutBtn = $("#edit-cutout-photo-btn");
   if (cutoutBtn) {
     cutoutBtn.textContent = side === "back" ? "✂ Free Cutout Back ($0)" : "✂ Free Cutout Front ($0)";
@@ -3237,9 +3414,9 @@ function syncEditModalPhotoUI(item) {
   if (rebuildBtn) {
     rebuildBtn.textContent = side === "back" ? "✨ Rebuild Back Photo" : "✨ Rebuild Front Photo";
   }
-  const origUrl = side === "back" ? item?.original_back_image_data : item?.original_image_data;
-  const curUrl = side === "back" ? item?.back_image_data : item?.image_data;
-  $("#edit-rebuild-revert-btn")?.classList.toggle("hidden", !origUrl || origUrl === curUrl);
+  $("#edit-rebuild-revert-btn")?.classList.toggle("hidden", !hasDistinctOrig);
+  const fbBadge = $("#pdp-fb-badge");
+  if (fbBadge) fbBadge.classList.toggle("hidden", !hasBack);
 }
 
 function syncEditCategoryMetadataFields(category) {
@@ -3262,8 +3439,17 @@ function openItemModal(itemId) {
   $("#edit-id").value = item.id;
   $("#delete-confirm-box")?.classList.add("hidden");
   $("#delete-item-btn")?.classList.remove("hidden");
+  $("#edit-rebuild-photo-box")?.classList.add("hidden");
+  if ($("#edit-rebuild-context")) $("#edit-rebuild-context").value = "";
+  ["pdp-acc-studio", "pdp-acc-edit", "pdp-acc-danger"].forEach((accId) => {
+    const el = $(`#${accId}`);
+    if (el) el.open = false;
+  });
+
   state.editPhotoSide = "front";
+  state.editPhotoPreviewOriginal = false;
   syncEditModalPhotoUI(item);
+  renderPdpSummary(item);
   $("#edit-wear-count").textContent = item.wear_count || 0;
   if ($("#wear-dec-btn")) $("#wear-dec-btn").disabled = (item.wear_count || 0) <= 0;
   $("#edit-name").value = item.name;
@@ -7976,11 +8162,30 @@ function bindEvents() {
   });
 
   // Edit modal: Multi-color picker live label updates, add (opens picker first), and remove
+  async function persistInlineEditColors() {
+    const id = $("#edit-id")?.value;
+    if (!id) return;
+    const existing = state.wardrobe.find((i) => i.id === id);
+    if (!existing) return;
+    const colors = normalizeItemColors({ colors: state.editColors });
+    const updated = {
+      ...existing,
+      colors,
+      primary_hex: colors[0].hex,
+      primary_color: colors[0].name,
+      updated_at: new Date().toISOString(),
+    };
+    await persistItem(updated);
+    renderPdpSummary(updated);
+    renderWardrobe();
+  }
+
   $("#edit-add-color-btn").addEventListener("click", (e) => {
-    pickNewColor(e.currentTarget, (picked) => {
+    pickNewColor(e.currentTarget, async (picked) => {
       if (!state.editColors.some((c) => c.hex === picked.hex)) {
         state.editColors.push(picked);
         renderEditColorsList();
+        await persistInlineEditColors();
       }
     });
   });
@@ -7997,13 +8202,74 @@ function bindEvents() {
     if (labelEl) labelEl.textContent = name;
   });
 
-  $("#edit-colors-list").addEventListener("click", (e) => {
+  $("#edit-colors-list").addEventListener("change", async (e) => {
+    if (e.target.type !== "color") return;
+    await persistInlineEditColors();
+  });
+
+  $("#edit-colors-list").addEventListener("click", async (e) => {
     const rm = e.target.closest("[data-remove-edit-color]");
     if (!rm) return;
     const idx = Number(rm.dataset.removeEditColor);
     if (idx >= 0 && state.editColors.length > 1) {
       state.editColors.splice(idx, 1);
       renderEditColorsList();
+      await persistInlineEditColors();
+    }
+  });
+
+  // PDP quick CTAs
+  $("#pdp-style-with-btn")?.addEventListener("click", () => {
+    const id = $("#edit-id")?.value;
+    if (!id) return;
+    closeModal("item-modal");
+    switchView("stylist");
+    const anchorSel = $("#anchor-select");
+    if (anchorSel) anchorSel.value = id;
+    generateOutfits();
+  });
+
+  $("#pdp-log-calendar-btn")?.addEventListener("click", () => {
+    const id = $("#edit-id")?.value;
+    if (!id) return;
+    closeModal("item-modal");
+    const todayStr = todayPlainDateStr();
+    const p = parsePlainDate(todayStr);
+    state.calendarSelectedDate = todayStr;
+    if (p) {
+      state.calendarYear = p.year;
+      state.calendarMonth = p.month;
+    }
+    state.calendarMode = "custom";
+    state.calendarCustomSelectedIds = [id];
+    state.calendarCustomSearch = "";
+    if ($("#calendar-piece-search")) $("#calendar-piece-search").value = "";
+    switchView("calendar");
+    $("#calendar-day-panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+
+  // PDP thumbnail rail (Front / Back / + Back / Original preview)
+  $("#pdp-thumb-rail")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-pdp-thumb]");
+    if (!btn) return;
+    const action = btn.dataset.pdpThumb;
+    if (action === "add-back") {
+      $("#edit-back-photo-input")?.click();
+      return;
+    }
+    const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
+    if (!item) return;
+    if (action === "front") {
+      state.editPhotoSide = "front";
+      state.editPhotoPreviewOriginal = false;
+      syncEditModalPhotoUI(item);
+    } else if (action === "back" && item.back_image_data) {
+      state.editPhotoSide = "back";
+      state.editPhotoPreviewOriginal = false;
+      syncEditModalPhotoUI(item);
+    } else if (action === "original") {
+      state.editPhotoPreviewOriginal = true;
+      syncEditModalPhotoUI(item);
     }
   });
 
@@ -8046,6 +8312,7 @@ function bindEvents() {
       updated_at: new Date().toISOString(),
     };
     await persistItem(updated);
+    renderPdpSummary(updated);
     closeModal("item-modal");
     renderWardrobe();
     renderStats();
@@ -8115,6 +8382,7 @@ function bindEvents() {
       }
       $("#edit-style-tags").value = (a.style_tags || []).join(", ");
       $("#edit-notes").value = a.notes || "";
+      renderPdpSummary(getDraftEditItemFromForm(item));
       if (a.ai_warning) {
         toast(`${a.ai_warning} Used Local Fallback instead. Review and click Save Changes.`, true);
       } else {
@@ -8141,6 +8409,7 @@ function bindEvents() {
     await persistItem(updated);
     $("#edit-wear-count").textContent = updated.wear_count;
     if ($("#wear-dec-btn")) $("#wear-dec-btn").disabled = updated.wear_count <= 0;
+    renderPdpSummary(updated);
     renderWardrobe();
     renderStats();
     toast(delta > 0 ? "Wear logged!" : "Wear removed.");
@@ -8209,6 +8478,7 @@ function bindEvents() {
     const item = state.wardrobe.find((i) => i.id === $("#edit-id").value);
     if (!item) return;
     state.editPhotoSide = btn.dataset.editPhotoSide;
+    state.editPhotoPreviewOriginal = false;
     syncEditModalPhotoUI(item);
   });
 
@@ -8224,6 +8494,7 @@ function bindEvents() {
       const updated = { ...item, back_image_data: processed.dataUrl, updated_at: new Date().toISOString() };
       await persistItem(updated);
       state.editPhotoSide = "back";
+      state.editPhotoPreviewOriginal = false;
       syncEditModalPhotoUI(updated);
       renderWardrobe();
       toast("Back photo added to piece!");
@@ -8238,6 +8509,7 @@ function bindEvents() {
     const updated = { ...item, back_image_data: "", original_back_image_data: "", studio_generated_back: false, updated_at: new Date().toISOString() };
     await persistItem(updated);
     state.editPhotoSide = "front";
+    state.editPhotoPreviewOriginal = false;
     syncEditModalPhotoUI(updated);
     renderWardrobe();
     toast("Removed back photo.");
@@ -8284,6 +8556,7 @@ function bindEvents() {
         updated_at: new Date().toISOString(),
       };
       await persistItem(updated);
+      state.editPhotoPreviewOriginal = false;
       syncEditModalPhotoUI(updated);
       renderWardrobe();
       toast(`Created free ${side} blank-BG cutout ($0 on-device)!`);
@@ -8323,6 +8596,7 @@ function bindEvents() {
       updated_at: new Date().toISOString(),
     };
     await persistItem(updated);
+    state.editPhotoPreviewOriginal = false;
     syncEditModalPhotoUI(updated);
     renderWardrobe();
     toast(`Reverted ${side} photo to original.`);
@@ -8372,6 +8646,7 @@ function bindEvents() {
         updated_at: new Date().toISOString(),
       };
       await persistItem(updated);
+      state.editPhotoPreviewOriginal = false;
       syncEditModalPhotoUI(updated);
       renderWardrobe();
       $("#edit-rebuild-photo-box")?.classList.add("hidden");
@@ -10584,6 +10859,20 @@ function bindEvents() {
     syncStudioPhotoOptionUI();
     await persistSettingsOnly();
   });
+
+  $("#studio-photo-option-bar")?.addEventListener("click", (e) => {
+    const card = e.target.closest("[data-photo-mode-card]");
+    if (!card) return;
+    const mode = card.dataset.photoModeCard;
+    if (!["free-cutout", "ai-studio", "original"].includes(mode)) return;
+    const selectEl = $("#scan-photo-mode");
+    if (selectEl) {
+      selectEl.value = mode;
+      selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    syncPhotoModeCards();
+  });
+  syncPhotoModeCards();
 
   $("#gemini-key-modal-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
