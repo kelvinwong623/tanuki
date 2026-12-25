@@ -3265,15 +3265,22 @@ function formatWeatherTagLabel(tag) {
 
 function renderPdpSummary(item) {
   if (!item) return;
+  const breadcrumbEl = $("#pdp-breadcrumb");
   const brandEl = $("#pdp-brand");
   const titleEl = $("#pdp-title");
   const subEl = $("#pdp-sub");
   const fbBadge = $("#pdp-fb-badge");
+  const fbCornerBtn = $("#pdp-fb-corner-btn");
+  const tminLabelEl = $("#edit-tmin-label");
+  const tmaxLabelEl = $("#edit-tmax-label");
   const tableEl = $("#pdp-specs-table");
 
   const catLabel = capFirst(item.category || "");
   const subLabel = String(item.subcategory || "").trim();
 
+  if (breadcrumbEl) {
+    breadcrumbEl.textContent = ["← Wardrobe", catLabel, item.name || "Untitled Piece"].filter(Boolean).join(" / ");
+  }
   if (brandEl) {
     const brandText = String(item.brand || "").trim();
     brandEl.textContent = brandText;
@@ -3285,9 +3292,20 @@ function renderPdpSummary(item) {
   if (subEl) {
     subEl.textContent = [catLabel, subLabel].filter(Boolean).join(" / ");
   }
+  const hasBack = Boolean(item.back_image_data);
   if (fbBadge) {
-    fbBadge.classList.toggle("hidden", !item.back_image_data);
+    fbBadge.classList.toggle("hidden", !hasBack);
   }
+  if (fbCornerBtn) {
+    const showBack = hasBack && state.editPhotoSide === "back" && !state.editPhotoPreviewOriginal;
+    fbCornerBtn.classList.toggle("hidden", !hasBack);
+    fbCornerBtn.classList.toggle("is-back", showBack);
+    fbCornerBtn.setAttribute("aria-pressed", String(showBack));
+    fbCornerBtn.title = showBack ? "Showing back — click for front" : "Showing front — click for back";
+  }
+  const isCelsius = state.settings?.preferred_unit === "C";
+  if (tminLabelEl) tminLabelEl.textContent = isCelsius ? "Min °C" : "Min °F";
+  if (tmaxLabelEl) tmaxLabelEl.textContent = isCelsius ? "Max °C" : "Max °F";
 
   if (tableEl) {
     const tbody = tableEl.querySelector("tbody") || tableEl;
@@ -3436,6 +3454,14 @@ function syncEditModalPhotoUI(item) {
   $("#edit-rebuild-revert-btn")?.classList.toggle("hidden", !hasDistinctOrig);
   const fbBadge = $("#pdp-fb-badge");
   if (fbBadge) fbBadge.classList.toggle("hidden", !hasBack);
+  const fbCornerBtn = $("#pdp-fb-corner-btn");
+  if (fbCornerBtn) {
+    const showBack = hasBack && side === "back" && !isViewingOrig;
+    fbCornerBtn.classList.toggle("hidden", !hasBack);
+    fbCornerBtn.classList.toggle("is-back", showBack);
+    fbCornerBtn.setAttribute("aria-pressed", String(showBack));
+    fbCornerBtn.title = showBack ? "Showing back — click for front" : "Showing front — click for back";
+  }
 }
 
 function syncEditCategoryMetadataFields(category) {
@@ -4717,63 +4743,65 @@ function renderStylistResults() {
   }
 
   root.innerHTML = outfits
-    .map(
-      (outfit, oIdx) => `
+    .map((outfit, oIdx) => {
+      const itemsList = Array.isArray(outfit.items) ? outfit.items : [];
+      const firstSwapPiece = itemsList.find((p) => ((outfit.swap_options && outfit.swap_options[p.category]) || []).length > 0);
+      const firstSwapCat = firstSwapPiece ? firstSwapPiece.category : "";
+      const pieceNames = itemsList.map((p) => String(p.name || "").trim()).filter(Boolean);
+      const cardTitle = pieceNames.length ? pieceNames.slice(0, 2).join(" & ") : `Look #${oIdx + 1}`;
+      const paletteDots = (outfit.color_palette || [])
+        .map((c) => `<span class="palette-dot" title="${esc(c.name)}" style="background:${esc(c.hex)}"></span>`)
+        .join("");
+      const tilesHtml = itemsList
+        .slice(0, 4)
+        .map((piece) => {
+          const alts = (outfit.swap_options && outfit.swap_options[piece.category]) || [];
+          return `
+            <div class="outfit-collage-tile">
+              <img src="${esc(piece.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(piece.name)}" />
+              ${
+                alts.length
+                  ? `<button type="button" class="outfit-tile-swap-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(piece.category)}" title="Swap ${esc(piece.name)}" aria-label="Swap ${esc(piece.subcategory || piece.category)} (${alts.length} options)">↻</button>`
+                  : ""
+              }
+            </div>
+          `;
+        })
+        .join("");
+      return `
       <article class="outfit-card" data-outfit-idx="${oIdx}">
-        <div class="outfit-card-head">
-          <div class="outfit-badges">
-            <span class="score-pill">Look #${oIdx + 1} · ${Math.round(outfit.score)}/100 Match</span>
-            <span class="harmony-pill">${esc(outfit.harmony_type)}</span>
-            <span class="palette-dots">
-              ${(outfit.color_palette || [])
-                .map((c) => `<span class="palette-dot" title="${esc(c.name)}" style="background:${esc(c.hex)}"></span>`)
-                .join("")}
-            </span>
-          </div>
-          <div class="outfit-card-actions">
-            <button type="button" class="btn btn-secondary btn-sm" data-log-stylist-outfit="${oIdx}" title="Log this outfit to today's calendar">📅 Log</button>
-            <button type="button" class="btn btn-primary btn-sm" data-open-save-outfit="${oIdx}">★ Save This Outfit</button>
-          </div>
+        <div class="outfit-collage-plate">
+          ${oIdx === 0 ? `<span class="outfit-best-badge">BEST MATCH</span>` : ""}
+          ${tilesHtml}
         </div>
-
-        <div class="outfit-pieces-grid">
-          ${outfit.items
-            .map((piece) => {
-              const alts = (outfit.swap_options && outfit.swap_options[piece.category]) || [];
-              const pColors = normalizeItemColors(piece);
-              const colorDesc = pColors.map((c) => c.name).join(" + ");
-              return `
-                <div class="outfit-piece">
-                  <div class="outfit-piece-img">
-                    <img src="${esc(piece.image_data)}" alt="${esc(piece.name)}" />
-                  </div>
-                  <div class="outfit-piece-info">
-                    <span class="outfit-piece-slot">${esc(piece.subcategory || piece.category)}</span>
-                    <span class="outfit-piece-name">${esc(piece.name)}</span>
-                    <span class="garment-meta">${esc(colorDesc)}</span>
-                    ${
-                      alts.length
-                        ? `<button type="button" class="swap-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(piece.category)}">↻ Swap (${alts.length})</button>`
-                        : ""
-                    }
-                  </div>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-
-        <div class="why-box">
-          <p><strong>Stylist Take:</strong> ${esc(outfit.stylist_note)}</p>
-          ${
-            (outfit.tips_applied || []).length
-              ? `<details class="tips-details"><summary>Why it works (${outfit.tips_applied.length})</summary><ul class="tips-list">${outfit.tips_applied.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>`
-              : ""
-          }
+        <div class="outfit-card-body">
+          <div class="outfit-meta-line">
+            <span class="outfit-meta-text">${esc(outfit.harmony_type)} · ${Math.round(outfit.score)}/100</span>
+            ${paletteDots ? `<span class="palette-dots">${paletteDots}</span>` : ""}
+          </div>
+          <h3 class="outfit-card-title">${esc(cardTitle)}</h3>
+          <div class="why-box">
+            <p class="outfit-stylist-note">${esc(outfit.stylist_note)}</p>
+            ${
+              (outfit.tips_applied || []).length
+                ? `<details class="tips-details"><summary>Why it works (${outfit.tips_applied.length})</summary><ul class="tips-list">${outfit.tips_applied.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>`
+                : ""
+            }
+          </div>
+          <hr class="outfit-card-divider" />
+          <div class="outfit-inline-actions">
+            ${
+              firstSwapCat
+                ? `<button type="button" class="outfit-inline-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(firstSwapCat)}">Swap Piece</button>`
+                : ""
+            }
+            <button type="button" class="outfit-inline-btn is-primary" data-open-save-outfit="${oIdx}">Save Look</button>
+            <button type="button" class="outfit-inline-btn" data-log-stylist-outfit="${oIdx}" title="Log this outfit to today's calendar">Log to Calendar</button>
+          </div>
         </div>
       </article>
-    `
-    )
+    `;
+    })
     .join("");
 }
 
@@ -5349,7 +5377,7 @@ function renderSavedOutfits() {
     .map((o) => {
       const hydratedItems = (o.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
       return `
-      <article class="saved-card" data-saved-id="${esc(o.id)}">
+      <article class="saved-card editorial-section-block" data-saved-id="${esc(o.id)}">
         <div class="saved-head">
           <div>
             <h3>${esc(o.name)}</h3>
@@ -5395,8 +5423,14 @@ function renderStats() {
   const items = state.wardrobe;
   const total = items.length;
   const activeYearMonth = todayPlainDateStr().slice(0, 7);
-  const habitsHtml = renderStatsHabitsHtml(activeYearMonth);
+  const insights = computeOutfitWearInsights(
+    state.calendarLogs,
+    state.outfits,
+    state.wardrobe,
+    activeYearMonth
+  );
   if (total === 0) {
+    const habitsHtml = renderStatsHabitsHtml(activeYearMonth);
     root.innerHTML = `
       <div class="empty-state">
         <h3>No wardrobe data yet</h3>
@@ -5579,255 +5613,494 @@ function renderStats() {
     { label: "Unworn", value: Math.max(0, total - wornAtLeastOnce), color: "var(--border)" },
   ];
 
+  const fp = insights.formalityProfile || {
+    casual: { count: 0, pct: 0 },
+    semi_formal: { count: 0, pct: 0 },
+    formal: { count: 0, pct: 0 },
+    dominant: "balanced",
+    basis: "wardrobe",
+  };
+  const casualPct = Number(fp.casual?.pct || 0);
+  const semiPct = Number(fp.semi_formal?.pct || 0);
+  const formalPct = Number(fp.formal?.pct || 0);
+  const dominantLabel =
+    fp.dominant === "casual"
+      ? "CASUAL"
+      : fp.dominant === "semi_formal"
+      ? "SMART CASUAL"
+      : fp.dominant === "formal"
+      ? "FORMAL"
+      : "BALANCED";
+  const basisLabel =
+    fp.basis === "calendar_and_outfits"
+      ? "Based on logged outfits"
+      : "Based on wardrobe baseline";
+
+  let styleTakeaway = "Log a few daily outfits to reveal your true style lean.";
+  const totalFormCount = (fp.casual?.count || 0) + (fp.semi_formal?.count || 0) + (fp.formal?.count || 0);
+  if (totalFormCount > 0) {
+    const domMap = {
+      casual: { label: "Casual", pct: casualPct },
+      semi_formal: { label: "Semi-Formal", pct: semiPct },
+      formal: { label: "Formal", pct: formalPct },
+    };
+    const dom = domMap[fp.dominant];
+    const basisPhrase = fp.basis === "calendar_and_outfits" ? "of logged looks" : "of your wardrobe";
+    if (dom) {
+      styleTakeaway = `You lean ${dom.label} (${dom.pct}% ${basisPhrase}).`;
+    } else {
+      styleTakeaway = `Your style is balanced across formality levels (${casualPct}% Casual, ${semiPct}% Semi-Formal, ${formalPct}% Formal).`;
+    }
+  }
+
+  const wardrobeById = new Map(state.wardrobe.map((i) => [i.id, i]));
+  const allFavorites = Array.isArray(insights.favoriteOutfits) ? insights.favoriteOutfits : [];
+  const topThreeFavs = allFavorites.slice(0, 3);
+  const extraFavs = allFavorites.length > 3 ? allFavorites : [];
+  const rawGoToColors = Array.isArray(insights.goToColors) ? insights.goToColors : [];
+  const heroColorBlocks = (
+    rawGoToColors.length
+      ? rawGoToColors.slice(0, 6).map((c) => ({
+          name: c.name || "Color",
+          hex: c.hex || "#3F3F46",
+          pct: Number(c.pct || 0),
+        }))
+      : topColors.slice(0, 6).map((c) => ({
+          name: c.name || "Color",
+          hex: c.hex || "#3F3F46",
+          pct: Math.round((c.count / total) * 100),
+        }))
+  );
+
+  const favGridHtml = topThreeFavs.length
+    ? `<div class="stats-fav-grid">
+        ${topThreeFavs
+          .map((fav) => {
+            const thumbs = (fav.itemIds || [])
+              .map((id) => wardrobeById.get(id))
+              .filter(Boolean)
+              .slice(0, 3);
+            return `
+              <article class="stats-fav-card">
+                <div class="stats-fav-trio">
+                  ${
+                    thumbs.length
+                      ? thumbs
+                          .map(
+                            (it) =>
+                              `<div class="stats-fav-tile"><img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(it.name)}" /></div>`
+                          )
+                          .join("")
+                      : `<div class="stats-fav-tile is-empty"></div>`
+                  }
+                </div>
+                <strong class="stats-fav-name">${esc(fav.name || "Outfit")}</strong>
+                <span class="stats-fav-sub">Logged ${Number(fav.count || 0)}×${fav.formalityLabel ? ` · ${esc(fav.formalityLabel)}` : ""}</span>
+                <button type="button" class="stats-link-btn" data-stat-log-favorite-key="${esc(fav.key || "")}">Log Again</button>
+              </article>
+            `;
+          })
+          .join("")}
+      </div>`
+    : `<p class="stats-empty-inline">No repeated outfits logged yet. Click <strong>Log</strong> on any outfit or open the Outfit Calendar to track your rotation.</p>`;
+
+  const top3Brands = topBrands.slice(0, 3);
+  const otherBrandsCount = topBrands.slice(3).reduce((acc, [, cnt]) => acc + cnt, 0) + unbrandedCount;
+  const brandSegPalette = ["var(--brand-seg-0, #18181B)", "var(--brand-seg-1, #52525B)", "var(--brand-seg-2, #A1A1AA)", "var(--brand-seg-3, #D4D4D8)"];
+  const brandStripSegments = [
+    ...top3Brands.map(([brand, cnt], idx) => ({
+      brand,
+      label: brand,
+      cnt,
+      pct: Math.round((cnt / total) * 100),
+      color: brandSegPalette[idx] || "#52525B",
+      clickable: true,
+    })),
+    ...(otherBrandsCount > 0
+      ? [
+          {
+            brand: "",
+            label: "Other / Unbranded",
+            cnt: otherBrandsCount,
+            pct: Math.round((otherBrandsCount / total) * 100),
+            color: brandSegPalette[3],
+            clickable: false,
+          },
+        ]
+      : []),
+  ];
+
   root.innerHTML = `
-    <div class="stats-kpi-grid">
-      <div class="kpi-card">
-        <span class="kpi-label">Total Wardrobe</span>
-        <strong class="kpi-value">${total}</strong>
-        <span class="kpi-sub">${topSubcats.length} subcategories · ${multiColorCount} multi-color</span>
+    <div class="stats-kpi-strip">
+      <div class="stats-kpi-cell">
+        <strong class="stats-kpi-value">${total}</strong>
+        <span class="stats-kpi-label">TOTAL PIECES</span>
       </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Tops &amp; Bottoms</span>
-        <strong class="kpi-value">${catCounts.tops} / ${catCounts.bottoms}</strong>
-        <span class="kpi-sub">${catCounts.outerwear} outerwear · ${catCounts.shoes} shoes</span>
+      <div class="stats-kpi-cell">
+        <strong class="stats-kpi-value">${totalWears}</strong>
+        <span class="stats-kpi-label">TOTAL WEARS</span>
       </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Winter / Summer</span>
-        <strong class="kpi-value">${seasonCounts.winter} / ${seasonCounts.summer}</strong>
-        <span class="kpi-sub">${seasonCounts.spring} spring · ${seasonCounts.fall} fall pieces</span>
+      <div class="stats-kpi-cell">
+        <strong class="stats-kpi-value">${utilizationPct}%</strong>
+        <span class="stats-kpi-label">CLOSET UTILIZED</span>
       </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Closet Utilization</span>
-        <strong class="kpi-value">${utilizationPct}%</strong>
-        <span class="kpi-sub">${totalWears} wears · ${state.outfits.length} saved (${favOutfits} ★)</span>
+      <div class="stats-kpi-cell">
+        <strong class="stats-kpi-value is-label">${esc(dominantLabel)}</strong>
+        <span class="stats-kpi-label">STYLE LEAN</span>
       </div>
     </div>
 
-    ${habitsHtml}
-
-    <div class="stats-grid-2">
-      <!-- Category Donut Chart & Subcategories -->
-      <div class="card stats-card">
-        <h3>By Category &amp; Subcategory</h3>
-        <p class="stats-card-sub">Click any category or subcategory to filter your closet.</p>
-        <div class="stats-donut-wrap">
-          ${buildDonutSvg(catSegments, total, "Pieces")}
-          <div class="stats-legend-list">
-            ${catSegments
-              .map((seg) => {
-                const wPct = pct(seg.value);
-                return `
-                  <div class="stats-legend-row clickable" data-stat-jump-cat="${seg.key}">
-                    <span><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)}</span>
-                    <strong>${seg.value} <span class="muted">(${wPct}%)</span></strong>
-                  </div>
-                `;
-              })
-              .join("")}
-          </div>
+    <div class="stats-spotlight-grid">
+      <div class="stats-spotlight-col">
+        <h3 class="stats-eyebrow">STYLE LEAN</h3>
+        <div class="stats-lean-bar" role="img" aria-label="Casual ${casualPct}%, Semi-Formal ${semiPct}%, Formal ${formalPct}%">
+          <div class="stats-lean-seg is-casual" style="width:${casualPct}%"></div>
+          <div class="stats-lean-seg is-semi" style="width:${semiPct}%"></div>
+          <div class="stats-lean-seg is-formal" style="width:${formalPct}%"></div>
         </div>
-        <div class="stat-pill-grid">
-          ${topSubcats
-            .slice(0, 10)
+        <div class="stats-lean-legend">
+          <span class="stats-lean-legend-item"><span class="stats-habits-legend-dot is-casual"></span>Casual ${casualPct}%</span>
+          <span class="stats-lean-sep" aria-hidden="true">·</span>
+          <span class="stats-lean-legend-item"><span class="stats-habits-legend-dot is-semi"></span>Semi-Formal ${semiPct}%</span>
+          <span class="stats-lean-sep" aria-hidden="true">·</span>
+          <span class="stats-lean-legend-item"><span class="stats-habits-legend-dot is-formal"></span>Formal ${formalPct}%</span>
+        </div>
+        <p class="stats-lean-takeaway">${esc(styleTakeaway)} · ${esc(basisLabel)}</p>
+      </div>
+
+      <div class="stats-spotlight-col">
+        <h3 class="stats-eyebrow">GO-TO COLORS</h3>
+        <div class="stats-color-blocks">
+          ${heroColorBlocks
             .map(
-              ([sc, cnt]) =>
-                `<button type="button" class="stat-pill clickable" data-stat-jump-subcat="${esc(sc)}">${esc(sc)} · <strong>${cnt}</strong></button>`
+              (c) => `
+                <div class="stats-color-block">
+                  <span class="stats-color-swatch" style="background:${esc(c.hex)}"></span>
+                  <div class="stats-color-label">
+                    <strong>${esc(c.name)}</strong>
+                    <span>${Number(c.pct || 0)}%</span>
+                  </div>
+                </div>
+              `
             )
             .join("")}
         </div>
       </div>
+    </div>
 
-      <!-- Seasonal Column Graph & Weather Readiness -->
-      <div class="card stats-card">
-        <h3>Seasonal &amp; Weather Coverage</h3>
-        <p class="stats-card-sub">
-          Temp span: <strong>${minTempF <= maxTempF ? `${toDisplayTemp(minTempF)} to ${toDisplayTemp(maxTempF)}` : "N/A"}</strong>. Click a season bar to filter.
-        </p>
-        <div class="stats-col-chart">
-          ${[
-            ["spring", "Spring"],
-            ["summer", "Summer"],
-            ["fall", "Fall"],
-            ["winter", "Winter"],
-          ]
-            .map(([sKey, sLabel]) => {
-              const c = seasonCounts[sKey];
-              const hPct = Math.round((c / maxSeasonCount) * 100);
-              return `
-                <div class="stats-col-item clickable" data-stat-jump-season="${sKey}">
-                  <span class="stats-col-val">${c}</span>
-                  <div class="stats-col-track">
-                    <div class="stats-col-bar sage-fill" style="height:${c > 0 ? Math.max(8, hPct) : 0}%"></div>
-                  </div>
-                  <span class="stats-col-lbl">${sLabel}</span>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-        <div class="stat-pill-grid">
-          <span class="stat-pill">Breathable: <strong>${weatherCounts.breathable}</strong></span>
-          <span class="stat-pill">Insulated: <strong>${weatherCounts.insulated}</strong></span>
-          <span class="stat-pill">Windproof: <strong>${weatherCounts.windproof}</strong></span>
-          <span class="stat-pill">Waterproof / Resistant: <strong>${rainReady}</strong></span>
-        </div>
+    <section class="stats-fav-section" aria-label="Favorite outfits">
+      <div class="stats-fav-head">
+        <h3 class="stats-eyebrow">FAVORITE OUTFITS</h3>
+        <button type="button" class="stats-link-btn" data-view-jump="calendar">Open Outfit Calendar →</button>
       </div>
+      ${favGridHtml}
+    </section>
 
-      <!-- Color Palette & Capsule Ratio -->
-      <div class="card stats-card">
-        <h3>Color Palette &amp; Capsule Ratio</h3>
-        <p class="stats-card-sub">
-          <strong>${neutralPct}% Neutrals</strong> vs <strong>${accentPct}% Accents</strong> · Undertones: ${undertoneCounts.warm} Warm, ${undertoneCounts.cool} Cool, ${undertoneCounts.neutral} Pure Neutral
-        </p>
-        <div class="capsule-stacked-bar" title="Neutrals ${neutralPct}% vs Accents ${accentPct}%">
-          <div class="capsule-seg-neutral" style="width:${neutralPct}%"></div>
-          <div class="capsule-seg-accent" style="width:${accentPct}%"></div>
-        </div>
-        <div class="stat-bar-list">
-          ${topColors
-            .map((c) => {
-              const wPct = Math.min(100, Math.round((c.count / total) * 100));
-              return `
-                <div class="stat-bar-row">
-                  <div class="stat-bar-top">
-                    <span class="stat-bar-label">
-                      <span class="swatch-mini" style="background:${esc(c.hex)}"></span>
-                      ${esc(c.name)}
-                    </span>
-                    <span class="stat-bar-count">${c.count} ${c.count === 1 ? "piece" : "pieces"}</span>
-                  </div>
-                  <div class="stat-bar-track">
-                    <div class="stat-bar-fill neutral-fill" style="width:${wPct}%;background:${esc(c.hex === "#FAFAFA" || c.hex === "#F5F0E6" ? "#A8A29E" : c.hex)}"></div>
-                  </div>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
+    <section class="stats-brand-strip-section" aria-label="Brand breakdown">
+      <h3 class="stats-eyebrow">BRAND BREAKDOWN</h3>
+      <div class="stats-brand-bar" role="img" aria-label="Top brands distribution">
+        ${brandStripSegments
+          .map(
+            (seg) =>
+              `<div class="stats-brand-seg" style="width:${Math.max(seg.cnt > 0 ? 2 : 0, seg.pct)}%;background:${seg.color}" title="${esc(seg.label)}: ${seg.cnt} (${seg.pct}%)"></div>`
+          )
+          .join("")}
       </div>
-
-      <!-- Formality Column Graph & Materials -->
-      <div class="card stats-card">
-        <h3>Formality Spectrum &amp; Materials</h3>
-        <p class="stats-card-sub">Average closet formality: <strong>${avgFormality} / 5</strong></p>
-        <div class="stats-col-chart">
-          ${[1, 2, 3, 4, 5]
-            .map((lvl) => {
-              const c = formalityCounts[lvl];
-              const hPct = Math.round((c / maxFormalityCount) * 100);
-              return `
-                <div class="stats-col-item">
-                  <span class="stats-col-val">${c}</span>
-                  <div class="stats-col-track">
-                    <div class="stats-col-bar" style="height:${c > 0 ? Math.max(8, hPct) : 0}%"></div>
-                  </div>
-                  <span class="stats-col-lbl">${lvl}·${formalityLabels[lvl]}</span>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-        <div class="stat-pill-grid">
-          ${topFabrics.map(([fab, cnt]) => `<span class="stat-pill">${esc(fab)} · <strong>${cnt}</strong></span>`).join("")}
-        </div>
+      <div class="stats-brand-legend">
+        ${brandStripSegments
+          .map((seg) =>
+            seg.clickable
+              ? `<button type="button" class="stats-brand-legend-item clickable" data-stat-jump-brand="${esc(seg.brand)}"><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)} <strong>${seg.cnt}</strong> (${seg.pct}%)</button>`
+              : `<span class="stats-brand-legend-item"><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)} <strong>${seg.cnt}</strong> (${seg.pct}%)</span>`
+          )
+          .join("")}
       </div>
+    </section>
 
-      <!-- Stylist Closet Audit -->
-      <div class="card stats-card">
-        <h3>By Brand</h3>
-        <p class="stats-card-sub">
-          ${topBrands.length ? `${topBrands.length} ${topBrands.length === 1 ? "brand" : "brands"} tagged${unbrandedCount ? ` · ${unbrandedCount} unbranded` : ""}. Click a brand to filter your closet.` : "No brands tagged yet — add a Brand when scanning or editing pieces."}
-        </p>
+    <details class="stats-more-details">
+      <summary>Detailed Analytics, Calendar Coverage &amp; Closet Audit</summary>
+      <div class="stats-more-body">
+        <div class="stats-habits-kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Logged Outfits</span>
+            <strong class="kpi-value">${Number(insights.totalLogs || 0)}</strong>
+            <span class="kpi-sub">${insights.mostRepeatedOutfit ? `Top: ${esc(insights.mostRepeatedOutfit.name)} (${insights.mostRepeatedOutfit.count}×)` : "Start logging daily looks"}</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">This Month</span>
+            <strong class="kpi-value">${Number(insights.activeMonthLogs || 0)}</strong>
+            <span class="kpi-sub">${Number(insights.calendarCoveragePct || 0)}% of ${esc(formatMonthLabel(Number(activeYearMonth.slice(0, 4)), Number(activeYearMonth.slice(5, 7))))} logged</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Unique Outfits</span>
+            <strong class="kpi-value">${Number(insights.uniqueOutfitsLogged || 0)}</strong>
+            <span class="kpi-sub">${insights.unmatchedDetectedCount ? `${insights.unmatchedDetectedCount} unmatched item${insights.unmatchedDetectedCount === 1 ? "" : "s"} spotted` : "All matched pieces tracked"}</span>
+          </div>
+        </div>
+
         ${
-          topBrands.length
-            ? `<div class="stat-bar-list">
-                ${topBrands
-                  .map(([brand, cnt]) => {
-                    const wPct = Math.min(100, Math.round((cnt / total) * 100));
+          extraFavs.length
+            ? `<div class="stats-card stats-detail-block">
+                <h3>All Favorite / Most-Repeated Outfits</h3>
+                <p class="stats-card-sub">Full list of your frequently worn combinations from the calendar.</p>
+                <div class="stats-favorites-list">
+                  ${extraFavs
+                    .map((fav) => {
+                      const thumbs = (fav.itemIds || [])
+                        .map((id) => wardrobeById.get(id))
+                        .filter(Boolean)
+                        .slice(0, 4);
+                      const lastStr = fav.lastDate ? formatReadableDate(fav.lastDate) : "";
+                      return `
+                        <div class="stats-fav-row">
+                          <div class="stats-fav-main">
+                            ${
+                              thumbs.length
+                                ? `<div class="stats-fav-thumbs">${thumbs
+                                    .map((it) => `<img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(it.name)}" />`)
+                                    .join("")}</div>`
+                                : ""
+                            }
+                            <div class="stats-fav-meta">
+                              <strong>${esc(fav.name || "Outfit")}</strong>
+                              <span>${Number(fav.count || 0)}× logged${fav.formalityLabel ? ` · ${esc(fav.formalityLabel)}` : ""}${lastStr ? ` · Last: ${esc(lastStr)}` : ""}</span>
+                            </div>
+                          </div>
+                          <button type="button" class="btn btn-secondary btn-sm" data-stat-log-favorite-key="${esc(fav.key || "")}">Log Again</button>
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
+        <div class="stats-grid-2">
+          <!-- Category Donut Chart & Subcategories -->
+          <div class="card stats-card">
+            <h3>By Category &amp; Subcategory</h3>
+            <p class="stats-card-sub">Click any category or subcategory to filter your closet.</p>
+            <div class="stats-donut-wrap">
+              ${buildDonutSvg(catSegments, total, "Pieces")}
+              <div class="stats-legend-list">
+                ${catSegments
+                  .map((seg) => {
+                    const wPct = pct(seg.value);
                     return `
-                      <div class="stat-bar-row clickable" data-stat-jump-brand="${esc(brand)}" title="View ${esc(brand)} pieces in Wardrobe">
-                        <div class="stat-bar-top">
-                          <span class="stat-bar-label"><strong>${esc(brand)}</strong></span>
-                          <span class="stat-bar-count">${cnt} ${cnt === 1 ? "piece" : "pieces"}</span>
-                        </div>
-                        <div class="stat-bar-track">
-                          <div class="stat-bar-fill" style="width:${wPct}%"></div>
-                        </div>
+                      <div class="stats-legend-row clickable" data-stat-jump-cat="${seg.key}">
+                        <span><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)}</span>
+                        <strong>${seg.value} <span class="muted">(${wPct}%)</span></strong>
                       </div>
                     `;
                   })
                   .join("")}
-              </div>`
-            : ""
-        }
-      </div>
-
-      <!-- Stylist Closet Audit -->
-      <div class="card stats-card">
-        <h3>Stylist Closet Audit</h3>
-        <p class="stats-card-sub">Automated checks on versatility, weather readiness, and color balance.</p>
-        <ul class="audit-list">
-          ${auditNotes
-            .map((n) => `<li class="audit-item ${n.good ? "good" : ""}">${esc(n.text)}</li>`)
-            .join("")}
-        </ul>
-      </div>
-
-      <!-- Wear Rotation Donut + Most/Unworn -->
-      <div class="card stats-card">
-        <h3>Wear Rotation</h3>
-        <p class="stats-card-sub">${wornAtLeastOnce} of ${total} pieces logged worn at least once.</p>
-        <div class="stats-donut-wrap" style="margin-bottom:12px;">
-          ${buildDonutSvg(utilSegments, `${utilizationPct}%`, "Utilized")}
-          <div class="stats-legend-list">
-            <div class="stats-legend-row">
-              <span><span class="stats-legend-dot" style="background:var(--sage)"></span>Worn (1+ times)</span>
-              <strong>${wornAtLeastOnce}</strong>
+              </div>
             </div>
-            <div class="stats-legend-row">
-              <span><span class="stats-legend-dot" style="background:var(--border)"></span>Unworn yet</span>
-              <strong>${Math.max(0, total - wornAtLeastOnce)}</strong>
+            <div class="stat-pill-grid">
+              ${topSubcats
+                .slice(0, 10)
+                .map(
+                  ([sc, cnt]) =>
+                    `<button type="button" class="stat-pill clickable" data-stat-jump-subcat="${esc(sc)}">${esc(sc)} · <strong>${cnt}</strong></button>`
+                )
+                .join("")}
             </div>
           </div>
+
+          <!-- Seasonal Column Graph & Weather Readiness -->
+          <div class="card stats-card">
+            <h3>Seasonal &amp; Weather Coverage</h3>
+            <p class="stats-card-sub">
+              Temp span: <strong>${minTempF <= maxTempF ? `${toDisplayTemp(minTempF)} to ${toDisplayTemp(maxTempF)}` : "N/A"}</strong>. Click a season bar to filter.
+            </p>
+            <div class="stats-col-chart">
+              ${[
+                ["spring", "Spring"],
+                ["summer", "Summer"],
+                ["fall", "Fall"],
+                ["winter", "Winter"],
+              ]
+                .map(([sKey, sLabel]) => {
+                  const c = seasonCounts[sKey];
+                  const hPct = Math.round((c / maxSeasonCount) * 100);
+                  return `
+                    <div class="stats-col-item clickable" data-stat-jump-season="${sKey}">
+                      <span class="stats-col-val">${c}</span>
+                      <div class="stats-col-track">
+                        <div class="stats-col-bar sage-fill" style="height:${c > 0 ? Math.max(8, hPct) : 0}%"></div>
+                      </div>
+                      <span class="stats-col-lbl">${sLabel}</span>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+            <div class="stat-pill-grid">
+              <span class="stat-pill">Breathable: <strong>${weatherCounts.breathable}</strong></span>
+              <span class="stat-pill">Insulated: <strong>${weatherCounts.insulated}</strong></span>
+              <span class="stat-pill">Windproof: <strong>${weatherCounts.windproof}</strong></span>
+              <span class="stat-pill">Waterproof / Resistant: <strong>${rainReady}</strong></span>
+            </div>
+          </div>
+
+          <!-- Color Palette & Capsule Ratio -->
+          <div class="card stats-card">
+            <h3>Color Palette &amp; Capsule Ratio</h3>
+            <p class="stats-card-sub">
+              <strong>${neutralPct}% Neutrals</strong> vs <strong>${accentPct}% Accents</strong> · Undertones: ${undertoneCounts.warm} Warm, ${undertoneCounts.cool} Cool, ${undertoneCounts.neutral} Pure Neutral · ${multiColorCount} multi-color · ${state.outfits.length} saved (${favOutfits} ★)
+            </p>
+            <div class="capsule-stacked-bar" title="Neutrals ${neutralPct}% vs Accents ${accentPct}%">
+              <div class="capsule-seg-neutral" style="width:${neutralPct}%"></div>
+              <div class="capsule-seg-accent" style="width:${accentPct}%"></div>
+            </div>
+            <div class="stat-bar-list">
+              ${topColors
+                .map((c) => {
+                  const wPct = Math.min(100, Math.round((c.count / total) * 100));
+                  return `
+                    <div class="stat-bar-row">
+                      <div class="stat-bar-top">
+                        <span class="stat-bar-label">
+                          <span class="swatch-mini" style="background:${esc(c.hex)}"></span>
+                          ${esc(c.name)}
+                        </span>
+                        <span class="stat-bar-count">${c.count} ${c.count === 1 ? "piece" : "pieces"}</span>
+                      </div>
+                      <div class="stat-bar-track">
+                        <div class="stat-bar-fill neutral-fill" style="width:${wPct}%;background:${esc(c.hex === "#FAFAFA" || c.hex === "#F5F0E6" ? "#A8A29E" : c.hex)}"></div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          </div>
+
+          <!-- Formality Column Graph & Materials -->
+          <div class="card stats-card">
+            <h3>Formality Spectrum &amp; Materials</h3>
+            <p class="stats-card-sub">Average closet formality: <strong>${avgFormality} / 5</strong></p>
+            <div class="stats-col-chart">
+              ${[1, 2, 3, 4, 5]
+                .map((lvl) => {
+                  const c = formalityCounts[lvl];
+                  const hPct = Math.round((c / maxFormalityCount) * 100);
+                  return `
+                    <div class="stats-col-item">
+                      <span class="stats-col-val">${c}</span>
+                      <div class="stats-col-track">
+                        <div class="stats-col-bar" style="height:${c > 0 ? Math.max(8, hPct) : 0}%"></div>
+                      </div>
+                      <span class="stats-col-lbl">${lvl}·${formalityLabels[lvl]}</span>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+            <div class="stat-pill-grid">
+              ${topFabrics.map(([fab, cnt]) => `<span class="stat-pill">${esc(fab)} · <strong>${cnt}</strong></span>`).join("")}
+            </div>
+          </div>
+
+          <!-- Full Brand List -->
+          <div class="card stats-card">
+            <h3>By Brand</h3>
+            <p class="stats-card-sub">
+              ${topBrands.length ? `${topBrands.length} ${topBrands.length === 1 ? "brand" : "brands"} tagged${unbrandedCount ? ` · ${unbrandedCount} unbranded` : ""}. Click a brand to filter your closet.` : "No brands tagged yet — add a Brand when scanning or editing pieces."}
+            </p>
+            ${
+              topBrands.length
+                ? `<div class="stat-bar-list">
+                    ${topBrands
+                      .map(([brand, cnt]) => {
+                        const wPct = Math.min(100, Math.round((cnt / total) * 100));
+                        return `
+                          <div class="stat-bar-row clickable" data-stat-jump-brand="${esc(brand)}" title="View ${esc(brand)} pieces in Wardrobe">
+                            <div class="stat-bar-top">
+                              <span class="stat-bar-label"><strong>${esc(brand)}</strong></span>
+                              <span class="stat-bar-count">${cnt} ${cnt === 1 ? "piece" : "pieces"}</span>
+                            </div>
+                            <div class="stat-bar-track">
+                              <div class="stat-bar-fill" style="width:${wPct}%"></div>
+                            </div>
+                          </div>
+                        `;
+                      })
+                      .join("")}
+                  </div>`
+                : ""
+            }
+          </div>
+
+          <!-- Stylist Closet Audit -->
+          <div class="card stats-card">
+            <h3>Stylist Closet Audit</h3>
+            <p class="stats-card-sub">Automated checks on versatility, weather readiness, and color balance.</p>
+            <ul class="audit-list">
+              ${auditNotes
+                .map((n) => `<li class="audit-item ${n.good ? "good" : ""}">${esc(n.text)}</li>`)
+                .join("")}
+            </ul>
+          </div>
+
+          <!-- Wear Rotation Donut + Most/Unworn -->
+          <div class="card stats-card">
+            <h3>Wear Rotation</h3>
+            <p class="stats-card-sub">${wornAtLeastOnce} of ${total} pieces logged worn at least once.</p>
+            <div class="stats-donut-wrap" style="margin-bottom:12px;">
+              ${buildDonutSvg(utilSegments, `${utilizationPct}%`, "Utilized")}
+              <div class="stats-legend-list">
+                <div class="stats-legend-row">
+                  <span><span class="stats-legend-dot" style="background:var(--sage)"></span>Worn (1+ times)</span>
+                  <strong>${wornAtLeastOnce}</strong>
+                </div>
+                <div class="stats-legend-row">
+                  <span><span class="stats-legend-dot" style="background:var(--border)"></span>Unworn yet</span>
+                  <strong>${Math.max(0, total - wornAtLeastOnce)}</strong>
+                </div>
+              </div>
+            </div>
+            ${
+              mostWorn.length
+                ? `<div class="wear-mini-list" style="margin-bottom:12px;">
+                    ${mostWorn
+                      .map(
+                        (it) => `
+                      <div class="wear-mini-item" data-stat-open-item="${esc(it.id)}">
+                        <img src="${esc(it.image_data)}" alt="${esc(it.name)}" />
+                        <div class="wear-mini-meta">
+                          <strong>${esc(it.name)}</strong>
+                          <span>Most Worn · ${it.wear_count}×</span>
+                        </div>
+                      </div>`
+                      )
+                      .join("")}
+                   </div>`
+                : ""
+            }
+            ${
+              unworn.length
+                ? `<div class="wear-mini-list">
+                    ${unworn
+                      .map(
+                        (it) => `
+                      <div class="wear-mini-item" data-stat-open-item="${esc(it.id)}">
+                        <img src="${esc(it.image_data)}" alt="${esc(it.name)}" />
+                        <div class="wear-mini-meta">
+                          <strong>${esc(it.name)}</strong>
+                          <span>Unworn (0×) — try anchoring an outfit around this!</span>
+                        </div>
+                      </div>`
+                      )
+                      .join("")}
+                   </div>`
+                : `<p class="muted" style="margin:0;font-size:0.86rem;">Every piece in your closet has been worn at least once!</p>`
+            }
+          </div>
         </div>
-        ${
-          mostWorn.length
-            ? `<div class="wear-mini-list" style="margin-bottom:12px;">
-                ${mostWorn
-                  .map(
-                    (it) => `
-                  <div class="wear-mini-item" data-stat-open-item="${esc(it.id)}">
-                    <img src="${esc(it.image_data)}" alt="${esc(it.name)}" />
-                    <div class="wear-mini-meta">
-                      <strong>${esc(it.name)}</strong>
-                      <span>Most Worn · ${it.wear_count}×</span>
-                    </div>
-                  </div>`
-                  )
-                  .join("")}
-               </div>`
-            : ""
-        }
-        ${
-          unworn.length
-            ? `<div class="wear-mini-list">
-                ${unworn
-                  .map(
-                    (it) => `
-                  <div class="wear-mini-item" data-stat-open-item="${esc(it.id)}">
-                    <img src="${esc(it.image_data)}" alt="${esc(it.name)}" />
-                    <div class="wear-mini-meta">
-                      <strong>${esc(it.name)}</strong>
-                      <span>Unworn (0×) — try anchoring an outfit around this!</span>
-                    </div>
-                  </div>`
-                  )
-                  .join("")}
-               </div>`
-            : `<p class="muted" style="margin:0;font-size:0.86rem;">Every piece in your closet has been worn at least once!</p>`
-        }
       </div>
-    </div>
+    </details>
   `;
 }
 
@@ -6967,6 +7240,7 @@ async function handleShopCheckFile(file) {
     setShopCheckMode("photo");
     renderShopCheckPreview();
     $("#shopcheck-results")?.classList.add("hidden");
+    $("#shopcheck-empty-placeholder")?.classList.remove("hidden");
   } catch (err) {
     toast(err?.message || "Could not load store photo.", true);
   }
@@ -7096,6 +7370,7 @@ async function runShopFitCheck({ useOverride = false } = {}) {
         res.error ||
         "This store blocks automated link previews. Take a quick screenshot or save the product image and upload it in the Photo tab instead.";
       $("#shopcheck-results")?.classList.add("hidden");
+      $("#shopcheck-empty-placeholder")?.classList.remove("hidden");
       renderShopCheckBlockedNotice();
       $("#shopcheck-switch-photo-btn")?.focus();
       return;
@@ -7156,14 +7431,17 @@ async function runShopFitCheck({ useOverride = false } = {}) {
 function renderShopCheckResults() {
   const sc = state.shopCheck;
   const resultsEl = $("#shopcheck-results");
+  const placeholderEl = $("#shopcheck-empty-placeholder");
   if (!resultsEl) return;
   const res = sc.result;
   if (!res) {
     resultsEl.classList.add("hidden");
+    placeholderEl?.classList.remove("hidden");
     return;
   }
 
   resultsEl.classList.remove("hidden");
+  placeholderEl?.classList.add("hidden");
   const wardrobeById = new Map(state.wardrobe.map((item) => [item.id, item]));
   const candidate = sc.candidate || res.candidate || {};
   const candHex = getCandidatePrimaryHex(candidate, sc.photo?.dominantHex);
@@ -7237,35 +7515,35 @@ function renderShopCheckResults() {
 
   const verdictCard = $("#shopcheck-verdict-card");
   if (verdictCard) {
-    verdictCard.className = `card shopcheck-verdict-card level-${level}`;
+    verdictCard.className = `shopcheck-verdict-strip level-${level}`;
     verdictCard.innerHTML = `
       <div class="shopcheck-verdict-top">
+        ${
+          verdictScore !== null && level !== "empty"
+            ? `<div class="shopcheck-score-pill" aria-label="Closet match score ${verdictScore} out of 100">${verdictScore}<small>/ 100</small></div>`
+            : ""
+        }
         <div class="shopcheck-verdict-title-wrap">
           <div class="shopcheck-verdict-badges">
             <span class="shopcheck-verdict-badge level-${level}">
-              <span aria-hidden="true">${levelMeta.icon}</span>
-              <span>${esc(verdictTitle)}</span>
+              <span class="shopcheck-status-dot" aria-hidden="true"></span>
+              <span>${esc(verdictTitle.toUpperCase())}</span>
             </span>
             <span class="source-pill">${esc(formatShopCheckSourceLabel(aiSource))}</span>
             ${productPrice ? `<span class="shopcheck-price-badge">${esc(productPrice)}</span>` : ""}
             ${safeProductUrl ? `<a class="shopcheck-product-link" href="${esc(safeProductUrl)}" target="_blank" rel="noopener noreferrer">View Product ↗</a>` : ""}
           </div>
           <h3 class="shopcheck-verdict-heading">${esc(candidate.name || productMeta?.title || "Store Piece")}${productBrand ? ` <span class="muted" style="font-family:var(--font-sans);font-size:0.86rem;font-weight:500;">· ${esc(productBrand)}</span>` : ""}</h3>
+          ${verdict.summary ? `<p class="shopcheck-verdict-summary">${esc(verdict.summary)}</p>` : ""}
+          <div class="shopcheck-verdict-stats">
+            <span class="stat-pill"><strong>${outfitCount}</strong> ${outfitCount === 1 ? "Outfit" : "Outfits"}</span>
+            <span class="stat-pill"><strong>${compatCount}</strong> Compatible ${compatCount === 1 ? "Piece" : "Pieces"}</span>
+            <span class="stat-pill">
+              <span class="swatch-mini" style="background:${esc(candHex)}"></span>
+              <span>${esc(candColorName)}</span>
+            </span>
+          </div>
         </div>
-        ${
-          verdictScore !== null && level !== "empty"
-            ? `<div class="shopcheck-score-pill" aria-label="Closet match score ${verdictScore} out of 100">${verdictScore}<small>/ 100</small></div>`
-            : ""
-        }
-      </div>
-      ${verdict.summary ? `<p class="shopcheck-verdict-summary">${esc(verdict.summary)}</p>` : ""}
-      <div class="shopcheck-verdict-stats">
-        <span class="stat-pill"><strong>${outfitCount}</strong> ${outfitCount === 1 ? "Outfit" : "Outfits"} Found</span>
-        <span class="stat-pill"><strong>${compatCount}</strong> Compatible Closet ${compatCount === 1 ? "Piece" : "Pieces"}</span>
-        <span class="stat-pill">
-          <span class="swatch-mini" style="background:${esc(candHex)}"></span>
-          <span>${esc(candColorName)}</span>
-        </span>
       </div>
       ${urlWarning ? `<div class="shopcheck-info-note" role="note">${esc(urlWarning)}</div>` : ""}
       ${res.ai_warning ? `<div class="shopcheck-warning-banner" role="alert"><strong>Note:</strong> ${esc(res.ai_warning)}</div>` : ""}
@@ -7325,7 +7603,15 @@ function renderShopCheckResults() {
           const palette = Array.isArray(outfit.color_palette) ? outfit.color_palette : [];
           const tips = Array.isArray(outfit.tips_applied) ? outfit.tips_applied : [];
           const score = Math.round(Number(outfit.score || 0));
-          const piecesHtml = items
+          const orderedItems = [...items].sort((a, b) => {
+            const aStore = a.id === "__shop_candidate__" || Boolean(a.is_shop_candidate);
+            const bStore = b.id === "__shop_candidate__" || Boolean(b.is_shop_candidate);
+            return Number(bStore) - Number(aStore);
+          });
+          const displayItems = orderedItems.slice(0, 3);
+          const pieceNames = items.map((p) => String(p.name || "").trim()).filter(Boolean);
+          const rowTitle = pieceNames.length ? pieceNames.slice(0, 2).join(" + ") : `Pairing #${oIdx + 1}`;
+          const tilesHtml = displayItems
             .map((rawPiece) => {
               const isStore = rawPiece.id === "__shop_candidate__" || Boolean(rawPiece.is_shop_candidate);
               const owned = isStore ? null : wardrobeById.get(rawPiece.id);
@@ -7333,77 +7619,46 @@ function renderShopCheckResults() {
               const imgSrc = isStore
                 ? sc.photo?.dataUrl || WARDROBE_PLACEHOLDER_IMG
                 : owned?.image_data || rawPiece.image_data || WARDROBE_PLACEHOLDER_IMG;
-              const pHex = getCandidatePrimaryHex(piece, isStore ? candHex : "#3F3F46");
-              const pColors = normalizeItemColors({ ...piece, primary_hex: pHex });
-              const colorDesc = pColors.map((c) => c.name).join(" + ") || piece.primary_color || "";
-              const slotLabel = piece.subcategory || piece.category || "";
 
               if (isStore) {
                 return `
-                  <div class="outfit-piece is-store-piece">
-                    <div class="outfit-piece-img">
-                      <img src="${esc(imgSrc)}" alt="${esc(piece.name || "Store piece")}" />
-                      <span class="shopcheck-instore-badge">IN STORE</span>
-                    </div>
-                    <div class="outfit-piece-info">
-                      <span class="outfit-piece-slot">${esc(slotLabel)}</span>
-                      <span class="outfit-piece-name">${esc(piece.name || "Store Piece")}</span>
-                      <span class="garment-meta">${esc(colorDesc)}</span>
-                    </div>
+                  <div class="shopcheck-outfit-tile is-store-piece">
+                    <img src="${esc(imgSrc)}" alt="${esc(piece.name || "Store piece")}" />
+                    <span class="shopcheck-instore-badge">IN STORE</span>
                   </div>
                 `;
               }
 
               const clickableAttr = owned ? `data-shopcheck-open-item="${esc(owned.id)}"` : "";
-              return `
-                <div class="outfit-piece${owned ? " is-closet-piece" : ""}">
-                  ${
-                    owned
-                      ? `<button type="button" class="shopcheck-piece-reset-btn" ${clickableAttr} aria-label="Inspect ${esc(piece.name || "wardrobe piece")} in your closet">`
-                      : ""
-                  }
-                  <div class="outfit-piece-img">
-                    <img src="${esc(imgSrc)}" alt="${esc(piece.name || "Wardrobe piece")}" />
-                  </div>
-                  <div class="outfit-piece-info">
-                    <span class="outfit-piece-slot">${esc(slotLabel)}</span>
-                    <span class="outfit-piece-name">${esc(piece.name || "Wardrobe Piece")}</span>
-                    <span class="garment-meta">${esc(colorDesc)}</span>
-                  </div>
-                  ${owned ? `</button>` : ""}
-                </div>
-              `;
+              return owned
+                ? `<button type="button" class="shopcheck-outfit-tile is-closet-piece" ${clickableAttr} title="Inspect ${esc(piece.name || "wardrobe piece")}" aria-label="Inspect ${esc(piece.name || "wardrobe piece")} in your closet"><img src="${esc(imgSrc)}" alt="${esc(piece.name || "Wardrobe piece")}" /></button>`
+                : `<div class="shopcheck-outfit-tile"><img src="${esc(imgSrc)}" alt="${esc(piece.name || "Wardrobe piece")}" /></div>`;
             })
             .join("");
 
           return `
-            <article class="outfit-card shopcheck-outfit-card">
-              <div class="outfit-card-head">
-                <div class="outfit-badges">
-                  <span class="score-pill">Look #${oIdx + 1} · ${score}/100 Match</span>
-                  ${outfit.harmony_type ? `<span class="harmony-pill">${esc(outfit.harmony_type)}</span>` : ""}
-                  <span class="palette-dots">
-                    ${palette
-                      .map((c) => `<span class="palette-dot" title="${esc(c.name || "")}" style="background:${esc(c.hex || "#3F3F46")}"></span>`)
-                      .join("")}
-                  </span>
+            <article class="shopcheck-outfit-row">
+              <div class="shopcheck-outfit-tiles">${tilesHtml}</div>
+              <div class="shopcheck-outfit-meta">
+                <div class="shopcheck-outfit-meta-top">
+                  <h4 class="shopcheck-outfit-title">${esc(rowTitle)}</h4>
+                  <div class="shopcheck-outfit-score-meta">
+                    <span>${score}/100</span>
+                    ${outfit.harmony_type ? `<span class="harmony-pill">${esc(outfit.harmony_type)}</span>` : ""}
+                    <span class="palette-dots">
+                      ${palette
+                        .map((c) => `<span class="palette-dot" title="${esc(c.name || "")}" style="background:${esc(c.hex || "#3F3F46")}"></span>`)
+                        .join("")}
+                    </span>
+                  </div>
                 </div>
+                ${outfit.stylist_note ? `<p class="shopcheck-outfit-note">${esc(outfit.stylist_note)}</p>` : ""}
+                ${
+                  tips.length
+                    ? `<details class="tips-details"><summary>Styling details (${tips.length})</summary><ul class="tips-list">${tips.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>`
+                    : ""
+                }
               </div>
-              <div class="outfit-pieces-grid">${piecesHtml}</div>
-              ${
-                outfit.stylist_note || tips.length
-                  ? `
-                    <div class="why-box">
-                      ${outfit.stylist_note ? `<p><strong>Why It Pairs:</strong> ${esc(outfit.stylist_note)}</p>` : ""}
-                      ${
-                        tips.length
-                          ? `<details class="tips-details"><summary>Styling details (${tips.length})</summary><ul class="tips-list">${tips.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>`
-                          : ""
-                      }
-                    </div>
-                  `
-                  : ""
-              }
             </article>
           `;
         })
@@ -7566,6 +7821,7 @@ function resetShopCheckState({ focusPicker = false, preserveMode = true } = {}) 
   clearShopCheckUrlError();
   renderShopCheckBlockedNotice();
   $("#shopcheck-results")?.classList.add("hidden");
+  $("#shopcheck-empty-placeholder")?.classList.remove("hidden");
   setShopCheckMode(nextMode, { focusControl: false });
   if (focusPicker) {
     $("#view-shopcheck")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -8304,6 +8560,26 @@ function bindEvents() {
     if ($("#calendar-piece-search")) $("#calendar-piece-search").value = "";
     switchView("calendar");
     $("#calendar-day-panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
+
+  $("#pdp-fb-corner-btn")?.addEventListener("click", () => {
+    const item = state.wardrobe.find((i) => i.id === $("#edit-id")?.value);
+    if (!item || !item.back_image_data) return;
+    const nextSide = state.editPhotoSide === "back" && !state.editPhotoPreviewOriginal ? "front" : "back";
+    state.editPhotoSide = nextSide;
+    state.editPhotoPreviewOriginal = false;
+    syncEditModalPhotoUI(item);
+  });
+
+  $("#pdp-rebuild-shortcut-link")?.addEventListener("click", () => {
+    const acc = $("#pdp-acc-studio");
+    const box = $("#edit-rebuild-photo-box");
+    if (acc) acc.open = true;
+    if (box) {
+      box.classList.remove("hidden");
+      box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    $("#edit-rebuild-context")?.focus();
   });
 
   // PDP thumbnail rail (Front / Back / + Back / Original preview)
