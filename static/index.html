@@ -57,7 +57,10 @@
     </header>
     <section class="blocked-shell">
       <div id="gate-lock-icon" class="blocked-emblem" aria-hidden="true">
-        <img class="brand-logo brand-logo-sm" src="/tanuki-logo.jpg" alt="Tanuki mascot logo" width="36" height="36" />
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4" y="11" width="16" height="10" rx="2" />
+          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
       </div>
       <div class="blocked-eyebrow">PRIVATE ACCESS</div>
       <h1 id="gate-title">Website Locked</h1>
@@ -150,7 +153,7 @@
         </div>
 
         <!-- GOOGLE (GMAIL) SIGN-IN -->
-        <div id="panel-gdrive" class="auth-form" style="margin-top:16px;">
+        <div id="panel-gdrive" class="auth-form">
           <p id="gdrive-error" class="form-error hidden"></p>
           <button type="button" id="connect-gdrive-btn" class="btn btn-primary btn-full">
             Sign In with Google (Gmail)
@@ -168,7 +171,7 @@
         <div class="auth-guest-box">
           <strong>Guest Mode (This Device Only · Up to 200 Items)</strong>
           <p>
-            Saves your closet only in this browser with Local Smart Scan and $0 Free Browser Cutout. Sign in with Google above for up to 400 items, cloud backup, Fashion Trends, and AI keys.
+            Saves only in this browser with free automatic labeling and background removal on this device. Sign in with Google for up to 400 items, Drive backup, Fashion Trends, and optional AI keys.
           </p>
           <button type="button" id="guest-signin-btn" class="btn btn-secondary btn-full">
             Continue as Guest
@@ -182,10 +185,23 @@
 
   <!-- FIRST-TIME ACCOUNT SETUP WIZARD -->
   <main id="setup-screen" class="blocked-screen hidden" aria-live="polite">
-    <section class="setup-card editorial-section-block">
-      <div class="brand-mark" style="margin-bottom:8px;">
-        <span class="brand-dot"></span>
-        <span>FIRST-TIME SETUP</span>
+    <header class="blocked-topbar">
+      <div class="blocked-topbar-inner">
+        <div class="brand-mark">
+          <img class="brand-logo brand-logo-sm" src="/tanuki-logo.jpg" alt="Tanuki mascot logo" />
+          <span>TANUKI WARDROBE</span>
+        </div>
+        <div class="quick-pills segmented-mode" id="setup-theme-pills" role="group" aria-label="Theme preference">
+          <button type="button" class="pill active" data-theme-choice="light">Light</button>
+          <button type="button" class="pill" data-theme-choice="dark">Dark</button>
+          <button type="button" class="pill" data-theme-choice="auto">Auto</button>
+        </div>
+      </div>
+    </header>
+    <section class="setup-card">
+      <div class="setup-eyebrow-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+        <div class="blocked-eyebrow">FIRST-TIME SETUP</div>
+        <button type="button" id="setup-signout-btn" class="btn btn-ghost btn-sm">Use a different account</button>
       </div>
       <h1>Set Up Your Wardrobe</h1>
       <p class="muted" style="margin:0;">
@@ -256,7 +272,7 @@
               <span>Personal Gemini API Key (Optional)</span>
               <input type="password" id="setup-gemini-key" placeholder="Paste Gemini API key or leave blank" autocomplete="off" />
               <small class="field-hint">
-                Want smarter AI? Paste a Gemini key below (or add <strong>Gemini</strong>, <strong>ChatGPT / OpenAI</strong>, or <strong>Claude</strong> later in Settings). Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio → API keys</a>, click <strong>+ Create API key</strong>, and copy the key (<code>AQ.</code> or <code>AIza</code>). Free Gemini keys power Photo Scan, Stylist, Trip Planner &amp; Look Concepts; blank-background Studio Photos, AI Lookbook photos &amp; Virtual Try-On require Paid Gemini or OpenAI API credits. Paid Tier (Tier 2) and Admin (Tier 3) accounts also include shared Owner AI keys.
+                Optional: paste a key from <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> for smarter photo scanning and styling notes (or add keys later in Settings).
               </small>
               <p id="setup-gemini-error" class="form-error hidden"></p>
             </label>
@@ -303,11 +319,6 @@
           </nav>
         </div>
         <div class="top-nav-right">
-          <div class="top-nav-search-wrap">
-            <svg viewBox="0 0 24 24" class="search-icon" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-            <input type="search" id="top-wardrobe-search" placeholder="Search wardrobe..." aria-label="Search wardrobe" />
-          </div>
-          <button type="button" class="btn btn-primary btn-sm top-nav-add-btn" data-view-jump="upload">+ Add</button>
           <button type="button" class="nav-btn top-nav-gear-btn" data-view="account" title="Settings" aria-label="Settings">
             <svg viewBox="0 0 24 24" class="nav-icon" style="width:17px;height:17px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74.02-1.25.4-1.51 1z"/></svg>
           </button>
@@ -325,7 +336,6 @@
       </div>
       <div class="mobile-header-actions">
         <span id="mobile-storage-badge" class="storage-mini-badge">Local</span>
-        <button type="button" class="btn btn-sm btn-primary" data-view-jump="upload">+ Add</button>
       </div>
     </header>
 
@@ -333,11 +343,12 @@
     <main class="main-content">
       <!-- 1. WARDROBE CATALOG -->
       <section id="view-wardrobe" class="view active">
-        <div class="wardrobe-mobile-search-wrap">
-          <div class="search-wrap">
+        <div class="wardrobe-top-bar">
+          <div class="search-wrap wardrobe-search-wrap">
             <svg viewBox="0 0 24 24" class="search-icon" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-            <input type="search" id="wardrobe-search" placeholder="Search navy, linen, jeans, quiet-luxury..." aria-label="Search wardrobe" />
+            <input type="search" id="wardrobe-search" placeholder="Search wardrobe — navy, linen, jeans, brand..." aria-label="Search wardrobe" />
           </div>
+          <button type="button" id="wardrobe-add-item-btn" class="btn btn-primary wardrobe-add-btn" data-view-jump="upload">+ Add Item to Wardrobe</button>
         </div>
 
         <div class="wardrobe-rail">
@@ -392,7 +403,7 @@
               <summary class="rail-more-btn" aria-label="More wardrobe actions" title="More actions">⋯</summary>
               <div class="wardrobe-more-popover">
                 <button type="button" id="wardrobe-select-mode-btn" class="popover-menu-btn">Select Multiple</button>
-                <button type="button" id="wardrobe-rescan-all-btn" class="popover-menu-btn">↻ Rescan All (Local Fallback)</button>
+                <button type="button" id="wardrobe-rescan-all-btn" class="popover-menu-btn">↻ Rescan All (Basic Scan)</button>
                 <div class="popover-menu-meta">Saved in <strong id="wardrobe-storage-label">this browser</strong></div>
               </div>
             </details>
@@ -411,7 +422,7 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" id="wardrobe-select-all-btn" class="btn btn-sm btn-secondary">Select All Shown</button>
             <button type="button" id="wardrobe-clear-sel-btn" class="btn btn-sm btn-ghost">Clear</button>
-            <button type="button" id="wardrobe-bulk-rescan-btn" class="btn btn-sm btn-secondary" disabled>↻ Rescan Selected (Local Fallback)</button>
+            <button type="button" id="wardrobe-bulk-rescan-btn" class="btn btn-sm btn-secondary" disabled>↻ Rescan Selected (Basic Scan)</button>
             <button type="button" id="wardrobe-bulk-delete-btn" class="btn btn-sm btn-danger" disabled>Delete Selected</button>
           </div>
         </div>
@@ -439,63 +450,9 @@
 
       <!-- 2. ADD & AI SCAN -->
       <section id="view-upload" class="view hidden">
-        <div class="upload-top-row">
-          <div>
-            <h2 id="upload-view-title">Add &amp; Scan Pieces</h2>
-            <p class="view-sub">Upload photos of your clothes — Tanuki detects the type, color, and seasons automatically.</p>
-          </div>
-          <details class="scan-guidelines-card scan-guidelines-inline">
-            <summary class="scan-guidelines-summary">
-              <span id="scan-guidelines-title">▸ Photo Guidelines</span>
-            </summary>
-            <div class="guidelines-grid">
-              <div class="guideline-tile is-good">
-                <div class="guideline-illus">
-                  <svg viewBox="0 0 80 80" aria-hidden="true">
-                    <rect x="6" y="6" width="68" height="68" rx="10" fill="#FAF8F5" stroke="#D6D3D1"/>
-                    <path d="M28 18c3 4 7 6 12 6s9-2 12-6l12 8-6 14-6-3v27H28V37l-6 3-6-14z" fill="#1E3A5F" stroke="#18181B" stroke-width="1.5" stroke-linejoin="round"/>
-                  </svg>
-                </div>
-                <span class="guideline-badge is-good">✓ Good: Centered &amp; Lit</span>
-                <p>Lay flat or hang against a plain background in even daylight.</p>
-              </div>
-              <div class="guideline-tile is-good">
-                <div class="guideline-illus">
-                  <svg viewBox="0 0 80 80" aria-hidden="true">
-                    <rect x="4" y="10" width="34" height="60" rx="7" fill="#FAF8F5" stroke="#D6D3D1"/>
-                    <rect x="42" y="10" width="34" height="60" rx="7" fill="#FAF8F5" stroke="#D6D3D1"/>
-                    <path d="M15 22h12l5 6-3 8-3-1v19H16V35l-3 1-3-8z" fill="#556B2F"/>
-                    <path d="M53 22h12l5 6-3 8-3-1v19H54V35l-3 1-3-8z" fill="#556B2F"/>
-                    <rect x="56" y="30" width="6" height="8" rx="1" fill="#F5F0E6"/>
-                  </svg>
-                </div>
-                <span class="guideline-badge is-good">✓ Optional: Front + Back</span>
-                <p>Pair 2 photos for tops, bottoms, outerwear, or dresses with back details.</p>
-              </div>
-              <div class="guideline-tile is-bad">
-                <div class="guideline-illus">
-                  <svg viewBox="0 0 80 80" aria-hidden="true">
-                    <rect x="6" y="6" width="68" height="68" rx="10" fill="#27272A" stroke="#52525B"/>
-                    <path d="M36 28l24 8-8 26-26-10z" fill="#3F3F46" opacity="0.55"/>
-                  </svg>
-                </div>
-                <span class="guideline-badge is-bad">✕ Avoid: Dark / Cut Off</span>
-                <p>Blurry, too dark, or heavily cropped shots may be rejected by AI.</p>
-              </div>
-              <div class="guideline-tile is-bad">
-                <div class="guideline-illus">
-                  <svg viewBox="0 0 80 80" aria-hidden="true">
-                    <rect x="6" y="6" width="68" height="68" rx="10" fill="#FAF8F5" stroke="#D6D3D1"/>
-                    <rect x="14" y="22" width="32" height="36" rx="4" fill="#9A3412" transform="rotate(-10 30 40)"/>
-                    <rect x="30" y="24" width="32" height="36" rx="4" fill="#1E3A5F" transform="rotate(14 46 42)"/>
-                    <circle cx="54" cy="24" r="7" fill="#C19A6B"/>
-                  </svg>
-                </div>
-                <span class="guideline-badge is-bad">✕ Avoid: Multiple Items</span>
-                <p>Photograph one piece per frame so colors and category stay accurate.</p>
-              </div>
-            </div>
-          </details>
+        <div class="upload-header">
+          <h2 id="upload-view-title">Add &amp; Scan Pieces</h2>
+          <p class="view-sub">Upload clothing photos to detect type, color, and season automatically.</p>
         </div>
 
         <div class="upload-panel">
@@ -509,7 +466,7 @@
                 </svg>
               </div>
               <h3>Drop Front &amp; Back photos here or browse</h3>
-              <p id="drop-zone-sub">Photos are staged here first so you can set types or pair Front + Back photos before running a scan.</p>
+              <p id="drop-zone-sub">JPG, PNG, WebP · Stage items and pair Front + Back before scanning.</p>
               <div class="upload-controls">
                 <button type="button" id="pick-photos-btn" class="btn btn-primary">Choose Photos / Camera</button>
               </div>
@@ -536,12 +493,12 @@
                   <span class="photo-mode-card-title">$0 Browser Cutout</span>
                   <span class="photo-mode-card-badge">Default · Private</span>
                 </div>
-                <span class="photo-mode-card-desc">On-device RMBG-1.4 on #F4F4F4</span>
+                <span class="photo-mode-card-desc">Removes background free on this device</span>
               </button>
               <button type="button" class="photo-mode-card" data-photo-mode-card="ai-studio" role="radio" aria-checked="false">
                 <div class="photo-mode-card-top">
                   <span class="photo-mode-card-title">Clean Studio Photo</span>
-                  <span class="photo-mode-card-badge">Paid / Owner Key</span>
+                  <span class="photo-mode-card-badge">Paid / Included</span>
                 </div>
                 <span class="photo-mode-card-desc">AI flat-lay shot (Front &amp; Back)</span>
               </button>
@@ -549,72 +506,163 @@
             <span id="scan-studio-photo-hint" class="muted" style="font-size:0.8rem;"></span>
           </div>
 
-          <div id="ai-status-banner" class="info-banner"></div>
-          <div id="ai-quota-disclaimer" class="ai-quota-disclaimer hidden"></div>
-          <div id="upload-quota-meter" class="quota-meter-card hidden" aria-live="polite"></div>
-          <div id="upload-api-reminder" class="info-banner api-reminder-banner hidden">
-            <span><strong>Want smarter photo scanning?</strong> Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings for richer garment, fabric, and style descriptions.</span>
-            <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
+          <div class="upload-accordions">
+            <details id="upload-guidelines-details" class="upload-accordion scan-guidelines-card">
+              <summary class="scan-guidelines-summary">
+                <span id="scan-guidelines-title">Photo Guidelines &amp; Setup Tips</span>
+                <span class="upload-acc-hint">Flat-lay, hanging, pants &amp; lighting</span>
+              </summary>
+              <div class="upload-accordion-body">
+                <div class="guidelines-grid">
+                  <div class="guideline-tile is-good">
+                    <div class="guideline-illus">
+                      <svg viewBox="0 0 80 80" aria-hidden="true">
+                        <rect x="6" y="6" width="68" height="68" rx="2" fill="#FAF8F5" stroke="#D6D3D1"/>
+                        <path d="M28 18c3 4 7 6 12 6s9-2 12-6l12 8-6 14-6-3v27H28V37l-6 3-6-14z" fill="#1E3A5F" stroke="#18181B" stroke-width="1.5" stroke-linejoin="round"/>
+                      </svg>
+                    </div>
+                    <span class="guideline-badge is-good">✓ Good: Centered &amp; Lit</span>
+                    <p>Shoot straight-on in even daylight with the entire garment inside the frame.</p>
+                  </div>
+                  <div class="guideline-tile is-good">
+                    <div class="guideline-illus">
+                      <svg viewBox="0 0 80 80" aria-hidden="true">
+                        <rect x="6" y="6" width="68" height="68" rx="2" fill="#FAF8F5" stroke="#D6D3D1"/>
+                        <path d="M18 22h18l4 8-3 6-3-1v23H20V35l-3 1-3-6z" fill="#556B2F"/>
+                        <path d="M44 22h18l4 8-3 6-3-1v23H46V35l-3 1-3-6z" fill="#556B2F"/>
+                        <rect x="49" y="34" width="6" height="8" rx="1" fill="#F5F0E6"/>
+                      </svg>
+                    </div>
+                    <span class="guideline-badge is-good">✓ Optional: Front + Back</span>
+                    <p>Pair 2 photos for tops, bottoms, outerwear, or dresses with back details.</p>
+                  </div>
+                  <div class="guideline-tile is-good">
+                    <div class="guideline-illus">
+                      <svg viewBox="0 0 80 80" aria-hidden="true">
+                        <rect x="6" y="6" width="68" height="68" rx="2" fill="#FAF8F5" stroke="#D6D3D1"/>
+                        <line x1="20" y1="22" x2="60" y2="22" stroke="#52525B" stroke-width="2"/>
+                        <path d="M26 22v10M54 22v10" stroke="#52525B" stroke-width="2"/>
+                        <rect x="26" y="32" width="28" height="24" rx="1" fill="#3F3F46"/>
+                      </svg>
+                    </div>
+                    <span class="guideline-badge is-good">✓ Flat-Lay vs. Hanging</span>
+                    <p>Flat-lay on a clean surface for the sharpest cutout. Hang structured coats on a plain wall with clear dark/light contrast.</p>
+                  </div>
+                  <div class="guideline-tile is-good">
+                    <div class="guideline-illus">
+                      <svg viewBox="0 0 80 80" aria-hidden="true">
+                        <rect x="6" y="6" width="68" height="68" rx="2" fill="#FAF8F5" stroke="#D6D3D1"/>
+                        <path d="M27 16h26l4 48H45l-5-34-5 34H23z" fill="#334155" stroke="#18181B" stroke-width="1.3" stroke-linejoin="round"/>
+                        <path d="M27 23h26" stroke="#CBD5E1" stroke-width="1.2"/>
+                      </svg>
+                    </div>
+                    <span class="guideline-badge is-good">✓ Pants &amp; Shoes Setup</span>
+                    <p>Lay pants full-length with legs separated or clip-hang from the waistband (avoid bar hangers). Shoot shoes side or 3/4 view.</p>
+                  </div>
+                  <div class="guideline-tile is-bad">
+                    <div class="guideline-illus">
+                      <svg viewBox="0 0 80 80" aria-hidden="true">
+                        <rect x="6" y="6" width="68" height="68" rx="2" fill="#27272A" stroke="#52525B"/>
+                        <path d="M36 28l24 8-8 26-26-10z" fill="#3F3F46" opacity="0.55"/>
+                      </svg>
+                    </div>
+                    <span class="guideline-badge is-bad">✕ Avoid: Dark / Cut Off</span>
+                    <p>Blurry, too dark, or heavily cropped shots may be rejected by AI.</p>
+                  </div>
+                  <div class="guideline-tile is-bad">
+                    <div class="guideline-illus">
+                      <svg viewBox="0 0 80 80" aria-hidden="true">
+                        <rect x="6" y="6" width="68" height="68" rx="2" fill="#FAF8F5" stroke="#D6D3D1"/>
+                        <rect x="14" y="22" width="32" height="36" rx="2" fill="#9A3412" transform="rotate(-10 30 40)"/>
+                        <rect x="30" y="24" width="32" height="36" rx="2" fill="#1E3A5F" transform="rotate(14 46 42)"/>
+                        <circle cx="54" cy="24" r="7" fill="#C19A6B"/>
+                      </svg>
+                    </div>
+                    <span class="guideline-badge is-bad">✕ Avoid: Multiple Items</span>
+                    <p>Photograph one piece per frame so colors and category stay accurate.</p>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <details id="upload-compare-details" class="upload-accordion scan-compare-card">
+              <summary class="scan-guidelines-summary">
+                <span>Local Smart Scan vs. AI Photo Scan</span>
+                <span class="upload-acc-hint">Accuracy, features &amp; pricing</span>
+              </summary>
+              <div class="upload-accordion-body">
+                <div class="ai-specs-table-wrap scan-compare-table-wrap">
+                  <table class="ai-specs-table scan-compare-table" aria-label="Comparison between Local Smart Scan and AI Photo Scan">
+                    <thead>
+                      <tr>
+                        <th>Feature</th>
+                        <th>Local Smart Scan (Free)</th>
+                        <th class="scan-compare-ai-th">AI Photo Scan <span class="scan-best-tag">BEST ACCURACY</span></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td><strong>Garment &amp; Subcategory Detection</strong></td>
+                        <td>Pixel &amp; aspect-ratio heuristics (broad garment guesses)</td>
+                        <td>Exact recognition (e.g. Air Force 1 Low sneakers vs. tee)</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Brand Detection</strong></td>
+                        <td>Not detected (manual entry)</td>
+                        <td>Logo &amp; silhouette detection (e.g. Nike, Uniqlo)</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Multi-Color Accuracy</strong></td>
+                        <td>Average hue extraction from image center</td>
+                        <td>Separates primary body color vs. accent &amp; trim colors</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Fabric, Fit &amp; Formality</strong></td>
+                        <td>Defaults / manual entry after scan</td>
+                        <td>Inferred from drape, texture, sheen &amp; cut</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Front + Back Understanding</strong></td>
+                        <td>Separate basic read per side</td>
+                        <td>Unified front + back detail extraction</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Outfit Photo Wardrobe Match</strong></td>
+                        <td>Basic color-band fallback</td>
+                        <td>Visual piece-by-piece closet matching</td>
+                      </tr>
+                      <tr>
+                        <td><strong>Cost &amp; Privacy</strong></td>
+                        <td><strong>$0 always, offline</strong> — photos never leave your device</td>
+                        <td><strong>$0 on Free Vision Key / BYOK</strong>; Studio Photo optional (~$0.04)</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div id="scan-compare-cta-wrap" class="scan-compare-cta hidden">
+                  <span class="muted">No active AI key detected. Add one anytime for exact garment, brand &amp; fabric recognition.</span>
+                  <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
+                </div>
+              </div>
+            </details>
+
+            <details id="upload-status-details" class="upload-accordion upload-status-details">
+              <summary class="scan-guidelines-summary">
+                <span>Scanner Status, Quota &amp; API Info</span>
+                <span id="upload-status-summary-pill" class="source-pill">Ready</span>
+              </summary>
+              <div class="upload-accordion-body">
+                <div id="ai-status-banner" class="info-banner"></div>
+                <div id="ai-quota-disclaimer" class="ai-quota-disclaimer hidden"></div>
+                <div id="upload-quota-meter" class="quota-meter-card hidden" aria-live="polite"></div>
+                <div id="upload-api-reminder" class="info-banner api-reminder-banner hidden">
+                  <span><strong>Want smarter photo scanning?</strong> Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings for richer garment, fabric, and style descriptions.</span>
+                  <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
+                </div>
+              </div>
+            </details>
           </div>
-          <details class="scan-compare-card">
-            <summary class="scan-guidelines-summary">
-              <span>Local Smart Scan (Free) vs. AI Photo Scan — What's the Difference?</span>
-              <small class="muted">Tap to collapse/expand</small>
-            </summary>
-            <div class="scan-compare-eyebrow">LOCAL SMART SCAN VS. AI PHOTO SCAN</div>
-            <div class="ai-specs-table-wrap scan-compare-table-wrap">
-              <table class="ai-specs-table scan-compare-table" aria-label="Comparison between Local Smart Scan and AI Photo Scan">
-                <thead>
-                  <tr>
-                    <th>Feature</th>
-                    <th>Local Smart Scan (Free)</th>
-                    <th class="scan-compare-ai-th">AI Photo Scan <span class="scan-best-tag">BEST ACCURACY</span></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td><strong>Garment &amp; Subcategory Detection</strong></td>
-                    <td>Pixel &amp; aspect-ratio heuristics (broad garment guesses)</td>
-                    <td>Exact recognition (e.g. Air Force 1 Low sneakers vs. tee)</td>
-                  </tr>
-                  <tr>
-                    <td><strong>Brand Detection</strong></td>
-                    <td>Not detected (manual entry)</td>
-                    <td>Logo &amp; silhouette detection (e.g. Nike, Uniqlo)</td>
-                  </tr>
-                  <tr>
-                    <td><strong>Multi-Color Accuracy</strong></td>
-                    <td>Average hue extraction from image center</td>
-                    <td>Separates primary body color vs. accent &amp; trim colors</td>
-                  </tr>
-                  <tr>
-                    <td><strong>Fabric, Fit &amp; Formality</strong></td>
-                    <td>Defaults / manual entry after scan</td>
-                    <td>Inferred from drape, texture, sheen &amp; cut</td>
-                  </tr>
-                  <tr>
-                    <td><strong>Front + Back Understanding</strong></td>
-                    <td>Separate basic read per side</td>
-                    <td>Unified front + back detail extraction</td>
-                  </tr>
-                  <tr>
-                    <td><strong>Outfit Photo Wardrobe Match</strong></td>
-                    <td>Basic color-band fallback</td>
-                    <td>Visual piece-by-piece closet matching</td>
-                  </tr>
-                  <tr>
-                    <td><strong>Cost &amp; Privacy</strong></td>
-                    <td><strong>$0 always, offline</strong> — photos never leave your device</td>
-                    <td><strong>$0 on Free Vision Key / BYOK</strong>; Studio Photo optional (~$0.04)</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div id="scan-compare-cta-wrap" class="scan-compare-cta hidden">
-              <span class="muted">No active AI key detected. Add one anytime for exact garment, brand &amp; fabric recognition.</span>
-              <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
-            </div>
-          </details>
+
           <div id="batch-progress-banner" class="batch-progress hidden" aria-live="polite">
             <div class="batch-progress-top">
               <strong id="batch-progress-text">Scanning photos...</strong>
@@ -636,7 +684,7 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" id="pair-staged-btn" class="btn btn-secondary" disabled>Pair Selected (Front + Back)</button>
               <button type="button" id="clear-staged-btn" class="btn btn-secondary">Clear Staged</button>
-              <button type="button" id="start-staged-scan-btn" class="btn btn-primary">Scan 0 Pieces (Local Fallback)</button>
+              <button type="button" id="start-staged-scan-btn" class="btn btn-primary">Scan 0 Pieces (Basic Scan)</button>
             </div>
           </div>
           <div id="staged-grid" class="staged-grid"></div>
@@ -802,7 +850,7 @@
               <button type="button" id="calendar-next-month" class="btn btn-secondary btn-sm" aria-label="Next month">›</button>
             </div>
             <button type="button" id="calendar-today-btn" class="btn btn-secondary btn-sm">Today</button>
-            <button type="button" id="calendar-log-today-btn" class="btn btn-primary btn-sm">+ Log Outfit</button>
+            <button type="button" id="calendar-log-today-btn" class="btn btn-primary btn-sm">+ Log Today</button>
           </div>
         </div>
 
@@ -1064,7 +1112,10 @@
               </div>
 
               <div class="shopcheck-actions-row">
-                <button type="submit" id="shopcheck-run-btn" class="btn btn-primary btn-full" disabled>CHECK MY WARDROBE</button>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <button type="submit" id="shopcheck-run-btn" class="btn btn-primary" style="flex:1;" disabled>CHECK MY WARDROBE</button>
+                  <button type="button" id="shopcheck-clear-btn" class="btn btn-secondary">Clear</button>
+                </div>
                 <p id="shopcheck-scan-status" class="shopcheck-scan-status" role="status"></p>
                 <p class="shopcheck-caption">Does not add to your closet automatically · $0 Free Smart Scan / Free Vision</p>
               </div>
@@ -1100,9 +1151,6 @@
                       <input type="text" id="shopcheck-hint" name="hint" placeholder="e.g. olive overshirt, wide-leg chinos..." />
                     </label>
                   </div>
-                  <div class="shopcheck-cta-group">
-                    <button type="button" id="shopcheck-clear-btn" class="btn btn-secondary btn-sm">Clear</button>
-                  </div>
                 </div>
               </details>
             </form>
@@ -1126,7 +1174,6 @@
                   </div>
                   <div class="shopcheck-edit-fields">
                     <div class="shopcheck-edit-head">
-                      <strong>Quick-Edit Detected Piece</strong>
                       <small class="muted">Spot a wrong guess? Tweak below and re-check outfits for $0 (no AI tokens).</small>
                     </div>
                     <div class="shopcheck-edit-grid">
@@ -1213,7 +1260,7 @@
             <p class="view-sub">10 weekly rotating looks — save your favorites anytime.</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" id="explore-weekly-ai-btn" class="btn btn-secondary">
+            <button type="button" id="explore-weekly-ai-btn" class="btn btn-secondary hidden">
               Refresh Weekly 10 (Site AI)
             </button>
             <button type="button" id="explore-generate-btn" class="btn btn-primary">
@@ -1279,9 +1326,6 @@
             </div>
           </div>
 
-          <div id="guest-trends-note" class="info-banner hidden" style="margin-bottom:12px;">
-            <strong>Preview Mode:</strong> Browse weekly trends and save style formulas. Connect a Google account on Tier 1+ for full access and AI features.
-          </div>
           <div id="explore-ai-notice" class="explore-ai-notice hidden" role="status" aria-live="polite"></div>
           <div id="explore-grid" class="explore-grid"></div>
         </div>
@@ -1292,7 +1336,7 @@
       <section id="view-trip" class="view hidden">
         <div class="view-header">
           <div>
-            <h2>Trip Planner &amp; Smart Packing <span class="source-pill">Tier 2 · Paid</span> <span id="trip-ai-pill" class="source-pill">Local Fallback</span></h2>
+            <h2>Trip Planner &amp; Smart Packing <span class="source-pill">Tier 2 · Paid</span> <span id="trip-ai-pill" class="source-pill">Basic Rules</span></h2>
             <p class="view-sub">Plan outfits for every day of your trip and get a compact packing list that reuses key pieces.</p>
           </div>
         </div>
@@ -1351,7 +1395,6 @@
                 </select>
               </label>
               <div class="field" style="justify-content:flex-end;">
-                <span>&nbsp;</span>
                 <button type="button" id="trip-fetch-wx-btn" class="btn btn-secondary">Fetch Destination Weather</button>
               </div>
             </div>
@@ -1372,6 +1415,8 @@
             </div>
           </form>
 
+          <div id="trip-results" class="stack-form"></div>
+
           <div id="saved-trips-section" class="editorial-section-block stack-form">
             <div class="trip-summary-top">
               <div>
@@ -1384,8 +1429,6 @@
             </div>
             <div id="saved-trips-list" class="saved-trips-grid"></div>
           </div>
-
-          <div id="trip-results" class="stack-form"></div>
         </div>
       </section>
 
@@ -1406,7 +1449,7 @@
         </div>
         <div class="view-header">
           <div>
-            <h2>Wardrobe Piece Suggester <span class="source-pill">Tier 2 · Paid</span> <span id="suggester-ai-pill" class="source-pill">Local Fallback</span></h2>
+            <h2>Wardrobe Piece Suggester <span class="source-pill">Tier 2 · Paid</span> <span id="suggester-ai-pill" class="source-pill">Basic Rules</span></h2>
             <p class="view-sub">Describe what you're looking for or pick a goal below to discover new pieces that pair with your closet.</p>
           </div>
         </div>
@@ -1542,7 +1585,7 @@
             <div class="settings-cols">
               <div class="settings-col">
                 <section class="settings-section">
-                  <h3>PROFILE &amp; CLOUD SYNC</h3>
+                  <h3 class="settings-section-label">PROFILE &amp; CLOUD SYNC</h3>
                   <div class="settings-identity-row">
                     <div id="sidebar-avatar" class="avatar-circle">A</div>
                     <div class="settings-identity-meta">
@@ -1569,11 +1612,10 @@
                     <button type="button" id="force-gdrive-sync-btn" class="btn btn-primary">↻ Sync Now with Google Drive</button>
                     <button type="button" id="copy-gdrive-to-local-btn" class="btn btn-secondary">Save Backup Copy to Local Browser</button>
                   </div>
-                  <button type="submit" class="btn btn-primary">Save Preferences</button>
                 </section>
 
                 <section class="settings-section">
-                  <h3>WEATHER &amp; LOCATION</h3>
+                  <h3 class="settings-section-label">WEATHER &amp; LOCATION</h3>
                   <div class="two-col">
                     <div class="field">
                       <span>Default City</span>
@@ -1593,7 +1635,7 @@
                 </section>
 
                 <section class="settings-section">
-                  <h3>DISPLAY PREFERENCES</h3>
+                  <h3 class="settings-section-label">DISPLAY PREFERENCES</h3>
                   <div class="two-col">
                     <label class="field">
                       <span>Font Size</span>
@@ -1643,7 +1685,7 @@
 
               <div class="settings-col">
                 <section class="settings-section">
-                  <h3>APPEARANCE &amp; THEMES</h3>
+                  <h3 class="settings-section-label">APPEARANCE &amp; THEMES</h3>
                   <div class="field">
                     <span>Mode</span>
                     <div class="quick-pills segmented-mode" id="theme-pills" role="group" aria-label="Theme mode">
@@ -1711,6 +1753,10 @@
                 </section>
               </div>
             </div>
+            <div class="settings-basic-footer" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:20px;padding-top:16px;border-top:1px solid var(--border);">
+              <small class="muted">Appearance &amp; display toggles save automatically; click Save Preferences for name, city, and unit.</small>
+              <button type="submit" class="btn btn-primary">Save Preferences</button>
+            </div>
           </div>
 
           <!-- ADVANCED SETTINGS PANEL -->
@@ -1718,18 +1764,18 @@
             <div class="settings-cols">
               <div class="settings-col">
                 <section class="settings-section">
-                  <h3>ACCOUNT TIER &amp; ACCESS</h3>
+                  <h3 class="settings-section-label">ACCOUNT TIER &amp; ACCESS</h3>
                   <div id="account-tier-banner" class="info-banner"></div>
                   <div id="storage-detail-box" class="info-banner"></div>
                 </section>
 
                 <section class="settings-section">
-                  <h3>AI QUOTA &amp; BUDGET</h3>
+                  <h3 class="settings-section-label">AI QUOTA &amp; BUDGET</h3>
                   <div id="account-quota-box" class="quota-meter-card hidden" aria-live="polite"></div>
                 </section>
 
                 <section class="settings-section">
-                  <h3>DATA &amp; BACKUP</h3>
+                  <h3 class="settings-section-label">DATA &amp; BACKUP</h3>
                   <div class="action-stack">
                     <button type="button" id="account-seed-btn" class="btn btn-secondary">Load 13 Starter Pieces</button>
                     <button type="button" id="export-btn" class="btn btn-secondary">Export Wardrobe Backup (JSON)</button>
@@ -1745,7 +1791,7 @@
 
               <div class="settings-col">
                 <section class="settings-section">
-                  <h3>DEVELOPER API KEYS (BYOK)</h3>
+                  <h3 class="settings-section-label">DEVELOPER API KEYS (BYOK)</h3>
                   <div id="gemini-key-field-wrap" class="ai-providers-stack">
                     <div id="ai-provider-routing" class="ai-provider-routing-grid hidden">
                       <label class="field">
@@ -1885,7 +1931,7 @@
                   <div id="guest-ai-notice" class="info-banner hidden">
                     <strong>Guest Mode:</strong> Uses built-in Local Smart Scan, $0 Free Browser Cutout, and deterministic outfit rules. Sign in with an allowlisted Google account to connect personal Gemini, ChatGPT (OpenAI), or Claude API keys (or use shared Owner AI on Paid Tier).
                   </div>
-                  <button type="submit" class="btn btn-secondary btn-sm">Save Provider Routing</button>
+                  <button type="submit" id="save-provider-routing-btn" class="btn btn-secondary btn-sm hidden">Save Provider Routing</button>
                 </section>
               </div>
 
@@ -1932,7 +1978,7 @@
     <nav class="mobile-nav" aria-label="Mobile navigation">
       <button type="button" class="mnav-btn active" data-view="wardrobe">
         <svg viewBox="0 0 24 24"><path d="M4 7h16v13H4zM9 7V5a3 3 0 0 1 6 0v2"/></svg>
-        <span>Closet</span>
+        <span>Wardrobe</span>
       </button>
       <button type="button" class="mnav-btn" data-view="calendar">
         <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -1989,7 +2035,10 @@
     <div class="modal-backdrop" data-close-modal="item-modal"></div>
     <div class="modal-sheet modal-lg pdp-modal-sheet">
       <div class="modal-header">
-        <div id="pdp-breadcrumb" class="pdp-breadcrumb">Wardrobe</div>
+        <div id="pdp-breadcrumb" class="pdp-breadcrumb">
+          <button type="button" class="pdp-breadcrumb-back" data-close-modal="item-modal">← Wardrobe</button>
+          <span id="pdp-breadcrumb-trail"></span>
+        </div>
         <h3 id="item-modal-title" class="sr-only">Piece Details</h3>
         <button type="button" class="icon-close" data-close-modal="item-modal" aria-label="Close">✕</button>
       </div>
@@ -2032,7 +2081,7 @@
           </div>
 
           <div class="wear-counter-row" role="group" aria-label="Wear count">
-            <span class="wear-counter-label">Wears</span>
+            <span class="wear-counter-label">Wears <small class="muted" style="font-weight:400;">· Saves automatically</small></span>
             <div class="wear-counter-controls">
               <button type="button" id="wear-dec-btn" class="btn btn-secondary btn-sm" aria-label="Decrease wear count">−</button>
               <span id="edit-wear-count" class="wear-counter-value">0</span>
@@ -2044,7 +2093,6 @@
             <button type="button" id="pdp-style-with-btn" class="btn btn-primary btn-full">STYLE WITH THIS</button>
             <button type="button" id="pdp-log-calendar-btn" class="btn btn-secondary btn-full">LOG TO CALENDAR</button>
           </div>
-          <button type="button" id="pdp-rebuild-shortcut-link" class="pdp-rebuild-link">Rebuild Studio Photo</button>
 
           <table id="pdp-specs-table" class="pdp-specs-table" aria-label="Piece specifications">
             <tbody></tbody>
@@ -2105,7 +2153,7 @@
                 </div>
               </div>
 
-              <div class="three-col" id="edit-meta-three-col">
+              <div class="two-col" id="edit-meta-three-col">
                 <label class="field">
                   <span>Pattern</span>
                   <input type="text" id="edit-pattern" />
@@ -2143,11 +2191,11 @@
                 <div class="two-col">
                   <label class="field">
                     <span id="edit-tmin-label">Min °F</span>
-                    <input type="number" id="edit-tmin" min="-10" max="110" />
+                    <input type="number" id="edit-tmin" min="-20" max="120" />
                   </label>
                   <label class="field">
                     <span id="edit-tmax-label">Max °F</span>
-                    <input type="number" id="edit-tmax" min="-10" max="115" />
+                    <input type="number" id="edit-tmax" min="-20" max="120" />
                   </label>
                 </div>
               </div>
@@ -2183,7 +2231,7 @@
                 <textarea id="edit-notes" rows="2"></textarea>
               </label>
 
-              <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Local Fallback)</button>
+              <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Basic Scan)</button>
 
               <div class="modal-footer-actions">
                 <button type="button" class="btn btn-secondary" data-close-modal="item-modal">Cancel</button>
@@ -2255,12 +2303,12 @@
     </div>
   </div>
 
-  <!-- MODAL: WARDROBE FILTERS & SORT -->
+  <!-- MODAL: WARDROBE FILTERS -->
   <div id="filter-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="filter-modal-title">
     <div class="modal-backdrop" data-close-modal="filter-modal"></div>
     <div class="modal-sheet modal-sm">
       <div class="modal-header">
-        <h3 id="filter-modal-title">Filter &amp; Sort Wardrobe</h3>
+        <h3 id="filter-modal-title">Filter Wardrobe</h3>
         <button type="button" class="icon-close" data-close-modal="filter-modal" aria-label="Close">✕</button>
       </div>
       <div class="modal-body stack-form">
@@ -2301,19 +2349,6 @@
             </select>
           </label>
         </div>
-        <div class="field">
-          <span>Sort By</span>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <select id="wardrobe-sort" aria-label="Sort wardrobe" style="flex:1;">
-              <option value="date">Date Added</option>
-              <option value="name">Name</option>
-              <option value="category">Category</option>
-              <option value="color">Color</option>
-              <option value="worn">Wear Count</option>
-            </select>
-            <button type="button" id="wardrobe-sort-dir-modal-btn" class="btn btn-secondary btn-sm wardrobe-sort-dir-btn" title="Toggle sort order" aria-label="Toggle sort order">↓ Newest</button>
-          </div>
-        </div>
         <div class="modal-footer-actions">
           <button type="button" id="reset-filters-btn" class="btn btn-secondary">Reset All</button>
           <button type="button" class="btn btn-primary" data-close-modal="filter-modal">Done</button>
@@ -2337,7 +2372,7 @@
           <small class="field-hint">Personal key saved only in your browser or Google Drive — never on Tanuki's server.</small>
           <p id="modal-gemini-error" class="form-error hidden"></p>
         </label>
-        <details id="gemini-key-instructions" class="setup-details" open>
+        <details id="gemini-key-instructions" class="setup-details">
           <summary id="gemini-key-instructions-summary">How to get a Gemini API key (1-minute setup)</summary>
           <ol id="gemini-key-instructions-list" style="margin:8px 0 0;padding-left:18px;font-size:0.84rem;line-height:1.5;">
             <li>Open <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio (aistudio.google.com/app/apikey)</a> and sign in with your Google account. <em>(If it opens the Build page, click <strong>Dashboard → API keys</strong> in the bottom-left.)</em></li>

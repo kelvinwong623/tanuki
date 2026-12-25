@@ -1103,7 +1103,7 @@ function applyAppearanceSettings() {
   localStorage.setItem("atelier_compact_grid", compact ? "true" : "false");
   localStorage.setItem("atelier_explore_gender", exploreGender);
 
-  $$("#theme-pills [data-theme-choice], #auth-theme-pills [data-theme-choice], #gate-theme-pills [data-theme-choice]").forEach((btn) => {
+  $$("#theme-pills [data-theme-choice], #auth-theme-pills [data-theme-choice], #gate-theme-pills [data-theme-choice], #setup-theme-pills [data-theme-choice]").forEach((btn) => {
     const btnMode = normalizeModePref(btn.dataset.themeChoice);
     const active = btnMode === resolved.mode;
     btn.classList.toggle("active", active);
@@ -2566,19 +2566,19 @@ function syncUserUI() {
     ? unlimitedAi
       ? "Free Vision ($0) · Unlimited"
       : "Owner Free Vision ($0)"
-    : "Local Fallback Scan";
+    : "Basic Scan";
 
   $("#gemini-key-field-wrap")?.classList.toggle("hidden", isGuest);
   $("#guest-ai-notice")?.classList.toggle("hidden", !isGuest);
   $("#setting-custom-model-wrap")?.classList.toggle("hidden", isGuest);
   $("#explore-generate-btn")?.classList.toggle("hidden", isGuest);
+  $("#explore-weekly-ai-btn")?.classList.toggle("hidden", !isAdminOrDeveloper());
   $("#explore-upload-photo-btn")?.classList.toggle("hidden", isGuest);
   if (isGuest) $("#explore-custom-model-chip")?.classList.add("hidden");
-  $("#guest-trends-note")?.classList.toggle("hidden", !isGuest);
 
   const showApiReminder = !isGuest && !hasEffectiveText;
   $("#upload-api-reminder")?.classList.toggle("hidden", !showApiReminder);
-  $("#scan-compare-cta-wrap")?.classList.toggle("hidden", !showApiReminder);
+  $("#scan-compare-cta-wrap")?.classList.add("hidden");
   $("#stylist-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   $("#explore-api-reminder")?.classList.toggle("hidden", !showApiReminder);
   renderExploreTierInfo();
@@ -2595,7 +2595,7 @@ function syncUserUI() {
       ? `${activeTxt.label} AI Enabled`
       : usingOwnerText
       ? "Owner Free Vision ($0)"
-      : "Local Fallback";
+      : "Basic Rules";
     pill.classList.toggle("ai-active-pill", hasEffectiveText);
     pill.classList.toggle("ai-fallback-pill", !hasEffectiveText);
   });
@@ -2611,7 +2611,7 @@ function syncUserUI() {
       : "Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings";
   }
   const instr = $("#gemini-key-instructions");
-  if (instr) instr.open = !hasPersonalText;
+  if (instr) instr.open = false;
 
   const hasFashionTrends = hasFashionTrendsAccess();
   const hasTripPlanner = hasTripPlannerAccess();
@@ -2695,7 +2695,8 @@ function syncUserUI() {
   $("#set-city").value = s.default_city || "";
 
   const connectedProviders = getConnectedProviders();
-  $("#ai-provider-routing")?.classList.toggle("hidden", connectedProviders.length === 0);
+  $("#ai-provider-routing")?.classList.toggle("hidden", isGuest || connectedProviders.length === 0);
+  $("#save-provider-routing-btn")?.classList.toggle("hidden", isGuest || connectedProviders.length === 0);
   if ($("#set-ai-provider")) $("#set-ai-provider").value = s.ai_provider || "auto";
   if ($("#set-image-provider")) $("#set-image-provider").value = s.image_provider || "auto";
 
@@ -2737,8 +2738,8 @@ function syncUserUI() {
           : " · no Paid Studio Image Key set (use $0 Free Browser Cutout or add a personal image key)"
       }${unlimitedAi ? " · <strong>Admin Unlimited</strong>" : ` · ${scanLimitCfg} scans/wk cap`}. ${ownerBadgeHtml}`
     : isGuest
-    ? "<strong>Local Fallback Scan (Guest):</strong> Works right away on this device with $0 Free Browser Cutout. Sign in with Google to connect personal Gemini, OpenAI, or Claude keys."
-    : `<strong>Local Fallback Scan Active:</strong> No personal AI API key is set${ownerKeyAccess && !hasFreeVision ? " (Owner Free Vision Key not configured)" : ""}, so Tanuki uses its built-in scanner alongside <strong>$0 Free Browser Cutout</strong>. ${ownerBadgeHtml}`;
+    ? "<strong>Basic Scan (Guest):</strong> Works right away on this device with $0 Free Browser Cutout. Sign in with Google to connect personal Gemini, OpenAI, or Claude keys."
+    : `<strong>Basic Scan Active:</strong> No personal AI API key is set${ownerKeyAccess && !hasFreeVision ? " (Owner Free Vision Key not configured)" : ""}, so Tanuki uses its built-in scanner alongside <strong>$0 Free Browser Cutout</strong>. ${ownerBadgeHtml}`;
 
   const quotaDisclaimer = $("#ai-quota-disclaimer");
   if (quotaDisclaimer) {
@@ -2755,34 +2756,46 @@ function syncUserUI() {
     }
   }
 
+  const uploadStatusPill = $("#upload-status-summary-pill");
+  if (uploadStatusPill) {
+    uploadStatusPill.textContent = hasPersonalText
+      ? `${activeTxt.label} AI Ready`
+      : usingOwnerText
+      ? "Owner Free Vision ($0)"
+      : isGuest
+      ? "Basic Scan (Guest)"
+      : "Basic Scan · No AI Key";
+    uploadStatusPill.classList.toggle("ai-active-pill", hasEffectiveText);
+    uploadStatusPill.classList.toggle("ai-fallback-pill", !hasEffectiveText);
+  }
   if ($("#upload-view-title")) {
     $("#upload-view-title").textContent = hasGemini ? "Add & AI Scan Pieces" : "Add & Local Scan Pieces";
   }
   if ($("#scan-guidelines-title")) {
-    $("#scan-guidelines-title").textContent = hasGemini ? "Photo Guidelines for Best AI Scan" : "Photo Guidelines for Best Local Scan";
+    $("#scan-guidelines-title").textContent = "Photo Guidelines & Setup Tips";
   }
   if ($("#drop-zone-sub")) {
     $("#drop-zone-sub").textContent = hasGemini
-      ? "Photos are staged here first so you can set types or pair Front + Back photos before running AI scan."
-      : "Photos are staged here first so you can set types or pair Front + Back photos before running Local Fallback scan.";
+      ? "JPG, PNG, WebP · Stage items and pair Front + Back before AI scan."
+      : "JPG, PNG, WebP · Stage items and pair Front + Back before Local Scan.";
   }
   if ($("#wardrobe-rescan-all-btn")) {
-    $("#wardrobe-rescan-all-btn").textContent = hasGemini ? "↻ Rescan All with AI" : "↻ Rescan All (Local Fallback)";
+    $("#wardrobe-rescan-all-btn").textContent = hasGemini ? "↻ Rescan All with AI" : "↻ Rescan All (Basic Scan)";
   }
   if ($("#rescan-item-btn")) {
-    $("#rescan-item-btn").textContent = hasGemini ? "↻ Re-scan with AI" : "↻ Re-scan (Local Fallback)";
+    $("#rescan-item-btn").textContent = hasGemini ? "↻ Re-scan with AI" : "↻ Re-scan (Basic Scan)";
   }
   const bulkRescanBtn = $("#wardrobe-bulk-rescan-btn");
   if (bulkRescanBtn) {
     const selCount = state.selectedWardrobeIds ? state.selectedWardrobeIds.size : 0;
-    const baseLabel = hasGemini ? "↻ Rescan Selected with AI" : "↻ Rescan Selected (Local Fallback)";
+    const baseLabel = hasGemini ? "↻ Rescan Selected with AI" : "↻ Rescan Selected (Basic Scan)";
     bulkRescanBtn.textContent = selCount > 0 ? `${baseLabel} (${selCount})` : baseLabel;
   }
   const stagedScanBtn = $("#start-staged-scan-btn");
   if (stagedScanBtn) {
     const n = state.stagedItems.length;
     const noun = n === 1 ? "Piece" : "Pieces";
-    stagedScanBtn.textContent = hasGemini ? `Scan ${n} ${noun} with AI` : `Scan ${n} ${noun} (Local Fallback)`;
+    stagedScanBtn.textContent = hasGemini ? `Scan ${n} ${noun} with AI` : `Scan ${n} ${noun} (Basic Scan)`;
   }
   if (state.stagedItems.length && typeof renderStagedItems === "function") {
     renderStagedItems();
@@ -2798,11 +2811,15 @@ function syncUserUI() {
 function syncUploadCalmDefaults() {
   const guidelines = $("#view-upload .scan-guidelines-card");
   if (guidelines) {
-    guidelines.open = state.wardrobe.length === 0;
+    guidelines.open = false;
   }
   const compare = $("#view-upload .scan-compare-card");
   if (compare) {
-    compare.open = !hasEffectiveTextAi();
+    compare.open = false;
+  }
+  const status = $("#upload-status-details");
+  if (status) {
+    status.open = false;
   }
 }
 
@@ -3018,8 +3035,7 @@ function updateFilterBadge() {
     (state.subcatFilter !== "all" ? 1 : 0) +
     (state.brandFilter !== "all" ? 1 : 0) +
     (state.seasonFilter !== "all" ? 1 : 0) +
-    (state.weatherFilter !== "all" ? 1 : 0) +
-    (state.sortBy !== "date" || state.sortDir !== "desc" ? 1 : 0);
+    (state.weatherFilter !== "all" ? 1 : 0);
   const badge = $("#active-filter-badge");
   if (!badge) return;
   badge.textContent = String(count);
@@ -3039,11 +3055,9 @@ function getSortDirLabel(sortBy, sortDir) {
 
 function syncWardrobeSortUI() {
   const sortVal = state.sortBy || "date";
-  if ($("#wardrobe-sort")) $("#wardrobe-sort").value = sortVal;
   if ($("#wardrobe-sort-bar")) $("#wardrobe-sort-bar").value = sortVal;
   const label = getSortDirLabel(sortVal, state.sortDir || "desc");
   if ($("#wardrobe-sort-dir-btn")) $("#wardrobe-sort-dir-btn").textContent = label;
-  if ($("#wardrobe-sort-dir-modal-btn")) $("#wardrobe-sort-dir-modal-btn").textContent = label;
 }
 
 function syncWardrobeBulkBar() {
@@ -3067,7 +3081,7 @@ function syncWardrobeBulkBar() {
   if (bar) bar.classList.toggle("hidden", !state.wardrobeSelectMode);
   if (countEl) countEl.textContent = `${count} selected`;
   if (rescanSelBtn) {
-    const baseLabel = isGeminiAiActive() ? "↻ Rescan Selected with AI" : "↻ Rescan Selected (Local Fallback)";
+    const baseLabel = isGeminiAiActive() ? "↻ Rescan Selected with AI" : "↻ Rescan Selected (Basic Scan)";
     rescanSelBtn.disabled = count === 0;
     rescanSelBtn.textContent = count > 0 ? `${baseLabel} (${count})` : baseLabel;
   }
@@ -3278,7 +3292,11 @@ function renderPdpSummary(item) {
   const catLabel = capFirst(item.category || "");
   const subLabel = String(item.subcategory || "").trim();
 
-  if (breadcrumbEl) {
+  const breadcrumbTrailEl = $("#pdp-breadcrumb-trail");
+  if (breadcrumbTrailEl) {
+    const trail = [catLabel, item.name || "Untitled Piece"].filter(Boolean).join(" / ");
+    breadcrumbTrailEl.textContent = trail ? ` / ${trail}` : "";
+  } else if (breadcrumbEl) {
     breadcrumbEl.textContent = ["← Wardrobe", catLabel, item.name || "Untitled Piece"].filter(Boolean).join(" / ");
   }
   if (brandEl) {
@@ -3306,6 +3324,16 @@ function renderPdpSummary(item) {
   const isCelsius = state.settings?.preferred_unit === "C";
   if (tminLabelEl) tminLabelEl.textContent = isCelsius ? "Min °C" : "Min °F";
   if (tmaxLabelEl) tmaxLabelEl.textContent = isCelsius ? "Max °C" : "Max °F";
+  const tminInput = $("#edit-tmin");
+  const tmaxInput = $("#edit-tmax");
+  if (tminInput) {
+    tminInput.min = isCelsius ? "-30" : "-20";
+    tminInput.max = isCelsius ? "50" : "120";
+  }
+  if (tmaxInput) {
+    tmaxInput.min = isCelsius ? "-30" : "-20";
+    tmaxInput.max = isCelsius ? "50" : "120";
+  }
 
   if (tableEl) {
     const tbody = tableEl.querySelector("tbody") || tableEl;
@@ -3359,8 +3387,14 @@ function getDraftEditItemFromForm(baseItem) {
     fabric: $("#edit-fabric")?.value.trim() || "",
     fit: categoryUsesFit(cat) ? ($("#edit-fit")?.value || "") : "",
     formality: Number($("#edit-formality")?.value || baseItem?.formality || 2),
-    temp_min_f: Number($("#edit-tmin")?.value ?? baseItem?.temp_min_f ?? 55),
-    temp_max_f: Number($("#edit-tmax")?.value ?? baseItem?.temp_max_f ?? 75),
+    temp_min_f:
+      $("#edit-tmin")?.value !== "" && $("#edit-tmin")?.value !== undefined
+        ? inputTempToF($("#edit-tmin").value)
+        : Number(baseItem?.temp_min_f ?? 55),
+    temp_max_f:
+      $("#edit-tmax")?.value !== "" && $("#edit-tmax")?.value !== undefined
+        ? inputTempToF($("#edit-tmax").value)
+        : Number(baseItem?.temp_max_f ?? 75),
     seasons: $$("#edit-seasons input:checked").map((c) => c.value),
     weather_tags: $$("#edit-weather-tags input:checked").map((c) => c.value),
     style_tags: ($("#edit-style-tags")?.value || "")
@@ -3471,8 +3505,8 @@ function syncEditCategoryMetadataFields(category) {
   const fabricLabel = $("#edit-fabric-label");
   if (fitField) fitField.classList.toggle("hidden", !usesFit);
   if (metaRow) {
-    metaRow.classList.toggle("three-col", usesFit);
-    metaRow.classList.toggle("two-col", !usesFit);
+    metaRow.classList.remove("three-col");
+    metaRow.classList.add("two-col");
   }
   if (fabricLabel) fabricLabel.textContent = getMaterialLabel(category);
 }
@@ -3513,8 +3547,8 @@ function openItemModal(itemId) {
   $("#edit-fit").value = item.fit || "Regular";
   syncEditCategoryMetadataFields(item.category);
   $("#edit-formality").value = String(item.formality || 2);
-  $("#edit-tmin").value = item.temp_min_f;
-  $("#edit-tmax").value = item.temp_max_f;
+  $("#edit-tmin").value = fToInputTemp(item.temp_min_f);
+  $("#edit-tmax").value = fToInputTemp(item.temp_max_f);
   $("#edit-style-tags").value = (item.style_tags || []).join(", ");
   $("#edit-notes").value = item.notes || "";
 
@@ -3553,7 +3587,7 @@ function openAiKeyModal(provider = "gemini") {
     input.placeholder = meta.placeholder;
   }
   const instr = $("#gemini-key-instructions");
-  if (instr) instr.open = !hasKey;
+  if (instr) instr.open = false;
   const summaryEl = $("#gemini-key-instructions-summary");
   if (summaryEl) summaryEl.textContent = meta.setupSummary;
   const listEl = $("#gemini-key-instructions-list");
@@ -3651,7 +3685,7 @@ function renderStagedItems() {
   if (scanBtn) {
     const n = state.stagedItems.length;
     const noun = n === 1 ? "Piece" : "Pieces";
-    scanBtn.textContent = hasGemini ? `Scan ${n} ${noun} with AI` : `Scan ${n} ${noun} (Local Fallback)`;
+    scanBtn.textContent = hasGemini ? `Scan ${n} ${noun} with AI` : `Scan ${n} ${noun} (Basic Scan)`;
     scanBtn.disabled = n === 0;
   }
 
@@ -3688,7 +3722,7 @@ function renderStagedItems() {
         <label class="field">
           <span>Type / Category (Optional)</span>
           <select data-staged-cat="${esc(item.stagedId)}">
-            <option value="" ${!item.userCategory ? "selected" : ""}>${hasGemini ? "Auto (Let AI decide)" : "Auto (Local Fallback decides)"}</option>
+            <option value="" ${!item.userCategory ? "selected" : ""}>${hasGemini ? "Auto (Let AI decide)" : "Auto (Basic Scan)"}</option>
             ${["tops", "bottoms", "outerwear", "dresses", "shoes", "accessories"]
               .map((c) => `<option value="${c}" ${item.userCategory === c ? "selected" : ""}>${c[0].toUpperCase() + c.slice(1)}</option>`)
               .join("")}
@@ -4111,18 +4145,20 @@ function renderScanQueue() {
     const showQuestion = q.clarificationQuestion && !q.clarificationAnswered && !q.qualityRejected;
     return `
       <div class="queue-card ${showDupWarning ? "is-duplicate" : ""}" data-q-idx="${idx}">
-        <div class="queue-thumb">
-          <div class="queue-thumb-stack">
-            <img src="${esc(q.image_data)}" alt="${esc(q.name)} (Front)" />
-            ${
-              q.back_image_data
-                ? `<div class="queue-back-thumb"><img src="${esc(q.back_image_data)}" alt="${esc(q.name)} (Back)" /><span class="staged-side-tag">Back</span></div>`
-                : ""
-            }
+        <div class="queue-media-col">
+          <div class="queue-thumb">
+            <div class="queue-thumb-stack">
+              <img src="${esc(q.image_data)}" alt="${esc(q.name)} (Front)" />
+              ${
+                q.back_image_data
+                  ? `<div class="queue-back-thumb"><img src="${esc(q.back_image_data)}" alt="${esc(q.name)} (Back)" /><span class="staged-side-tag">Back</span></div>`
+                  : ""
+              }
+            </div>
           </div>
           ${
             q.studio_generated_front || q.studio_generated_back || q.photo_mode_front === "free-cutout" || q.photo_mode_back === "free-cutout"
-              ? `<div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;">
+              ? `<div class="queue-badges" style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;">
                   ${q.photo_mode_front === "free-cutout" || q.photo_mode_back === "free-cutout" ? `<span class="cutout-badge">✂ Free Cutout ($0)</span>` : ""}
                   ${q.studio_generated_front || q.studio_generated_back ? `<span class="studio-badge">✓ Studio Clean</span>` : ""}
                 </div>`
@@ -4230,7 +4266,7 @@ function renderScanQueue() {
           }
           <div class="queue-top-row">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span class="source-pill">${q.manualBackup ? "Manual Entry" : q.usedQuotaFallback ? "Local Fallback (Quota)" : q.ai_source === "gemini" ? "Gemini Vision Scan" : q.ai_source === "openai" ? "OpenAI Vision Scan" : q.ai_source === "claude" ? "Claude Vision Scan" : "Color + Smart Scan"}</span>
+              <span class="source-pill">${q.manualBackup ? "Manual Entry" : q.usedQuotaFallback ? "Basic Scan (Quota Reached)" : q.ai_source === "gemini" ? "Gemini Vision Scan" : q.ai_source === "openai" ? "OpenAI Vision Scan" : q.ai_source === "claude" ? "Claude Vision Scan" : "Color + Smart Scan"}</span>
               ${q.back_image_data ? `<span class="source-pill">Front + Back</span>` : ""}
               ${
                 dup && q.duplicateConfirmed
@@ -4350,7 +4386,7 @@ function renderScanQueue() {
                 ${["breathable", "waterproof", "water-resistant", "windproof", "insulated"]
                   .map(
                     (w) =>
-                      `<label class="toggle-pill"><input type="checkbox" value="${w}" ${(q.weather_tags || []).includes(w) ? "checked" : ""} /><span>${w}</span></label>`
+                      `<label class="toggle-pill"><input type="checkbox" value="${w}" ${(q.weather_tags || []).includes(w) ? "checked" : ""} /><span>${formatWeatherTagLabel(w)}</span></label>`
                   )
                   .join("")}
               </div>
@@ -4810,13 +4846,13 @@ function openSwapModal(outfitIdx, category) {
   if (!outfit) return;
   const alts = (outfit.swap_options && outfit.swap_options[category]) || [];
   state.pendingSwap = { outfitIdx, category };
-  $("#swap-modal-title").textContent = `Swap ${category.toUpperCase()}`;
+  $("#swap-modal-title").textContent = `Swap ${capFirst(category)}`;
   $("#swap-options-list").innerHTML = alts
     .map((a) => {
       const cNames = normalizeItemColors(a).map((c) => c.name).join(" + ");
       return `
       <button type="button" class="swap-option" data-pick-swap-id="${esc(a.id)}">
-        <img src="${esc(a.image_data)}" alt="${esc(a.name)}" />
+        <img src="${esc(a.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(a.name)}" />
         <div>
           <strong>${esc(a.name)}</strong>
           <div class="garment-meta">${esc(a.subcategory || category)} · ${esc(cNames)}</div>
@@ -5187,7 +5223,7 @@ function renderExploreCardHtml(ex, { isSavedSection = false } = {}) {
       .replace(/^\/explore\//, "")
       .replace(/\.jpg$/, "") || "editorial-balanced";
   const imgSrc = tryOnImg || (isCustomDataImg ? ex.imageUrl : `/explore/${gender}/${slug}.jpg`);
-  const badgeText = tryOnImg ? "Try-On (My Photo)" : (ex.imageGeneratedByUserKey ? "My Gemini AI" : "AI Lookbook");
+  const badgeText = tryOnImg ? "Try-On (My Photo)" : (ex.imageGeneratedByUserKey ? "My AI Look" : "AI Lookbook");
   const saved = isTrendSaved(ex.id);
   const pieces = Array.isArray(ex.pieces) ? ex.pieces : [];
   const palette = Array.isArray(ex.palette) ? ex.palette : [];
@@ -5377,7 +5413,7 @@ function renderSavedOutfits() {
     .map((o) => {
       const hydratedItems = (o.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
       return `
-      <article class="saved-card editorial-section-block" data-saved-id="${esc(o.id)}">
+      <article class="saved-card" data-saved-id="${esc(o.id)}">
         <div class="saved-head">
           <div>
             <h3>${esc(o.name)}</h3>
@@ -5391,7 +5427,7 @@ function renderSavedOutfits() {
         <div class="saved-thumbs">
           ${hydratedItems
             .slice(0, 4)
-            .map((it) => `<div class="saved-thumb"><img src="${esc(it.image_data)}" alt="${esc(it.name)}" /></div>`)
+            .map((it) => `<div class="saved-thumb"><img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(it.name)}" /></div>`)
             .join("")}
         </div>
 
@@ -6068,7 +6104,7 @@ function renderStats() {
                       .map(
                         (it) => `
                       <div class="wear-mini-item" data-stat-open-item="${esc(it.id)}">
-                        <img src="${esc(it.image_data)}" alt="${esc(it.name)}" />
+                        <img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(it.name)}" />
                         <div class="wear-mini-meta">
                           <strong>${esc(it.name)}</strong>
                           <span>Most Worn · ${it.wear_count}×</span>
@@ -6086,7 +6122,7 @@ function renderStats() {
                       .map(
                         (it) => `
                       <div class="wear-mini-item" data-stat-open-item="${esc(it.id)}">
-                        <img src="${esc(it.image_data)}" alt="${esc(it.name)}" />
+                        <img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(it.name)}" />
                         <div class="wear-mini-meta">
                           <strong>${esc(it.name)}</strong>
                           <span>Unworn (0×) — try anchoring an outfit around this!</span>
@@ -6696,13 +6732,17 @@ function renderCalendarScanComposer() {
 
   previewWrap.classList.remove("hidden");
   previewImg.src = sc.imageData || WARDROBE_PLACEHOLDER_IMG;
+  const isScanError = sc.source === "error";
   sourcePill.textContent = sc.loading
     ? "Matching..."
+    : isScanError
+    ? "Scan Failed"
     : sc.source === "local"
     ? "Local Color-Band Match"
     : sc.source
     ? `${sc.source.toUpperCase()} Vision Match`
     : "Ready";
+  sourcePill.classList.toggle("is-error", !sc.loading && isScanError);
   statusEl.textContent = sc.loading
     ? "Scanning outfit photo against your wardrobe..."
     : sc.matchedItems.length
@@ -6766,7 +6806,6 @@ function renderCalendarScanComposer() {
             <strong>${esc(u.description || u.role || "Unmatched piece")}</strong>
             <small>${esc([u.role, u.color, u.category].filter(Boolean).join(" · "))}</small>
           </div>
-          <button type="button" class="btn btn-secondary btn-sm" data-view-jump="upload">+ Add Piece</button>
         </div>
       `;
     })
@@ -7997,31 +8036,10 @@ function bindEvents() {
 
   // Wardrobe filters
   let searchTimer = null;
-  const syncWardrobeSearchInputs = (val, sourceEl) => {
-    const mainSearch = $("#wardrobe-search");
-    const topSearch = $("#top-wardrobe-search");
-    if (mainSearch && sourceEl !== mainSearch) mainSearch.value = val;
-    if (topSearch && sourceEl !== topSearch) topSearch.value = val;
-  };
   $("#wardrobe-search").addEventListener("input", (e) => {
-    const val = e.target.value;
-    state.searchQuery = val;
-    syncWardrobeSearchInputs(val, e.target);
+    state.searchQuery = e.target.value;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(renderWardrobe, 140);
-  });
-  $("#top-wardrobe-search")?.addEventListener("input", (e) => {
-    const val = e.target.value;
-    state.searchQuery = val;
-    syncWardrobeSearchInputs(val, e.target);
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      if (state.activeView !== "wardrobe") {
-        switchView("wardrobe");
-      } else {
-        renderWardrobe();
-      }
-    }, 140);
   });
   $("#open-filters-btn").addEventListener("click", () => {
     $("#filter-modal").classList.remove("hidden");
@@ -8060,12 +8078,6 @@ function bindEvents() {
     state.weatherFilter = e.target.value;
     renderWardrobe();
   });
-  $("#wardrobe-sort").addEventListener("change", (e) => {
-    state.sortBy = e.target.value;
-    state.sortDir = getDefaultSortDir(state.sortBy);
-    syncWardrobeSortUI();
-    renderWardrobe();
-  });
   $("#wardrobe-sort-bar")?.addEventListener("change", (e) => {
     state.sortBy = e.target.value;
     state.sortDir = getDefaultSortDir(state.sortBy);
@@ -8078,7 +8090,6 @@ function bindEvents() {
     renderWardrobe();
   };
   $("#wardrobe-sort-dir-btn")?.addEventListener("click", toggleSortDirection);
-  $("#wardrobe-sort-dir-modal-btn")?.addEventListener("click", toggleSortDirection);
   $("#wardrobe-view-toggle")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-wardrobe-view]");
     if (!btn) return;
@@ -8261,7 +8272,7 @@ function bindEvents() {
       return;
     }
     const hadUserKey = isGeminiAiActive();
-    if (!window.confirm(`Rescan ${targetItems.length} ${targetItems.length === 1 ? "piece" : "pieces"} using ${hadUserKey ? "Gemini AI" : "Local Fallback"}? This will re-analyze their photos and update detected details.`)) {
+    if (!window.confirm(`Rescan ${targetItems.length} ${targetItems.length === 1 ? "piece" : "pieces"} using ${hadUserKey ? "AI" : "Basic Scan"}? This will re-analyze their photos and update detected details.`)) {
       return;
     }
     const prog = $("#wardrobe-rescan-progress");
@@ -8372,7 +8383,7 @@ function bindEvents() {
       toast(
         quotaHit
           ? `Rescanned ${updatedCount} pieces (Gemini quota reached mid-batch; remaining used Local Smart Scan).`
-          : `Rescanned ${updatedCount} ${updatedCount === 1 ? "piece" : "pieces"} (${hadUserKey ? "Gemini AI" : "Local Fallback"})!`
+          : `Rescanned ${updatedCount} ${updatedCount === 1 ? "piece" : "pieces"} (${hadUserKey ? "AI" : "Basic Scan"})!`
       );
     } finally {
       prog?.classList.add("hidden");
@@ -8571,17 +8582,6 @@ function bindEvents() {
     syncEditModalPhotoUI(item);
   });
 
-  $("#pdp-rebuild-shortcut-link")?.addEventListener("click", () => {
-    const acc = $("#pdp-acc-studio");
-    const box = $("#edit-rebuild-photo-box");
-    if (acc) acc.open = true;
-    if (box) {
-      box.classList.remove("hidden");
-      box.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-    $("#edit-rebuild-context")?.focus();
-  });
-
   // PDP thumbnail rail (Front / Back / + Back / Original preview)
   $("#pdp-thumb-rail")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-pdp-thumb]");
@@ -8635,8 +8635,8 @@ function bindEvents() {
       fabric: $("#edit-fabric").value.trim() || getDefaultMaterial(cat),
       fit: categoryUsesFit(cat) ? $("#edit-fit").value : "",
       formality: Number($("#edit-formality").value),
-      temp_min_f: Number($("#edit-tmin").value),
-      temp_max_f: Number($("#edit-tmax").value),
+      temp_min_f: inputTempToF($("#edit-tmin").value),
+      temp_max_f: inputTempToF($("#edit-tmax").value),
       seasons: $$("#edit-seasons input:checked").map((c) => c.value),
       weather_tags: $$("#edit-weather-tags input:checked").map((c) => c.value),
       style_tags: $("#edit-style-tags").value.split(",").map((s) => s.trim()).filter(Boolean),
@@ -8702,8 +8702,8 @@ function bindEvents() {
       if (Number.isFinite(Number(a.formality))) {
         $("#edit-formality").value = String(Math.min(5, Math.max(1, Number(a.formality))));
       }
-      if (Number.isFinite(Number(a.temp_min_f))) $("#edit-tmin").value = a.temp_min_f;
-      if (Number.isFinite(Number(a.temp_max_f))) $("#edit-tmax").value = a.temp_max_f;
+      if (Number.isFinite(Number(a.temp_min_f))) $("#edit-tmin").value = fToInputTemp(Number(a.temp_min_f));
+      if (Number.isFinite(Number(a.temp_max_f))) $("#edit-tmax").value = fToInputTemp(Number(a.temp_max_f));
       if (Array.isArray(a.seasons) && a.seasons.length) {
         $$("#edit-seasons input[type='checkbox']").forEach((cb) => {
           cb.checked = a.seasons.includes(cb.value);
@@ -8718,16 +8718,16 @@ function bindEvents() {
       $("#edit-notes").value = a.notes || "";
       renderPdpSummary(getDraftEditItemFromForm(item));
       if (a.ai_warning) {
-        toast(`${a.ai_warning} Used Local Fallback instead. Review and click Save Changes.`, true);
+        toast(`${a.ai_warning} Used Basic Scan instead. Review and click Save Changes.`, true);
       } else {
-        toast(a.ai_source === "gemini" ? "AI re-scanned piece. Review and click Save Changes." : "Local Fallback re-scanned piece. Review and click Save Changes.");
+        toast(["gemini", "openai", "claude"].includes(a.ai_source) ? "AI re-scanned piece. Review and click Save Changes." : "Basic Scan re-scanned piece. Review and click Save Changes.");
       }
     } catch (err) {
       toast(err.message, true);
     } finally {
       if (rescanBtn) {
         rescanBtn.disabled = false;
-        rescanBtn.textContent = isGeminiAiActive() ? "↻ Re-scan with AI" : "↻ Re-scan (Local Fallback)";
+        rescanBtn.textContent = isGeminiAiActive() ? "↻ Re-scan with AI" : "↻ Re-scan (Basic Scan)";
       }
     }
   });
@@ -8914,6 +8914,13 @@ function bindEvents() {
 
   $("#edit-rebuild-cancel-btn")?.addEventListener("click", () => {
     $("#edit-rebuild-photo-box")?.classList.add("hidden");
+  });
+
+  $("#edit-rebuild-context")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("#edit-rebuild-run-btn")?.click();
+    }
   });
 
   $("#edit-rebuild-revert-btn")?.addEventListener("click", async () => {
@@ -9743,10 +9750,6 @@ function bindEvents() {
   if ($("#stylist-date")) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const maxD = new Date(today);
-    maxD.setDate(maxD.getDate() + 14);
-    $("#stylist-date").min = toLocalIsoDate(today);
-    $("#stylist-date").max = toLocalIsoDate(maxD);
     $("#stylist-date").value = toLocalIsoDate(today);
     syncStylistDateUI();
   }
@@ -10326,18 +10329,25 @@ function bindEvents() {
       })
       .join("");
 
-    const showUpgradeCta = data.source !== "gemini" && !state.access?.is_guest && !getUserGeminiKey();
+    const aiSourceLabels = {
+      gemini: "Gemini AI",
+      openai: "OpenAI AI",
+      claude: "Claude AI",
+      owner: "Owner AI",
+    };
+    const isAiSource = Boolean(aiSourceLabels[data.source]);
+    const showUpgradeCta = !isAiSource && !state.access?.is_guest && !hasEffectiveTextAi();
     root.innerHTML = `
       <div class="suggester-results-head">
         <div>
           <h3 style="margin:0;">Recommended Additions (${suggestions.length})</h3>
           <p class="muted" style="margin:2px 0 0;font-size:0.84rem;">
-            ${data.source === "gemini" ? "Personalized with Gemini AI" : "Smart Wardrobe Gap & Trend Engine (Local Fallback)"} · Analyzed ${snap.total || 0} pieces (${snap.neutral_pct ?? 0}% Neutrals / ${snap.accent_pct ?? 0}% Accents)
+            ${isAiSource ? `Personalized with ${aiSourceLabels[data.source]}` : "Smart Wardrobe Gap & Trend Engine (Basic Rules)"} · Analyzed ${snap.total || 0} pieces (${snap.neutral_pct ?? 0}% Neutrals / ${snap.accent_pct ?? 0}% Accents)
           </p>
         </div>
         ${
           showUpgradeCta
-            ? `<button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Use Gemini AI in Settings →</button>`
+            ? `<button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add AI Key in Settings →</button>`
             : ""
         }
       </div>
@@ -10461,7 +10471,7 @@ function bindEvents() {
     const isHidden = panel.classList.toggle("hidden");
     const expanded = !isHidden;
     btn.setAttribute("aria-expanded", String(expanded));
-    btn.textContent = expanded ? "Advanced Options ▴" : "Advanced Options ▾";
+    btn.textContent = expanded ? "Advanced ▴" : "Advanced ▾";
   });
   $("#clear-inspiration-btn")?.addEventListener("click", () => {
     state.activeInspiration = null;
@@ -11069,7 +11079,8 @@ function bindEvents() {
     if (jumpGeminiBtn) {
       switchView("account");
       setSettingsTab("advanced");
-      openGeminiKeyModal();
+      const wrap = $("#gemini-key-field-wrap");
+      wrap?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     const checkGeminiBtn = e.target.closest("[data-check-gemini-features]");
@@ -11087,6 +11098,15 @@ function bindEvents() {
   });
 
   $("#gate-theme-pills")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-theme-choice]");
+    if (!btn) return;
+    const nextMode = normalizeModePref(btn.dataset.themeChoice);
+    state.settings.theme = nextMode;
+    state.settings.theme_mode = nextMode;
+    applyAppearanceSettings();
+  });
+
+  $("#setup-theme-pills")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-theme-choice]");
     if (!btn) return;
     const nextMode = normalizeModePref(btn.dataset.themeChoice);
@@ -11520,7 +11540,7 @@ function bindEvents() {
     }
   });
 
-  $("#switch-storage-btn").addEventListener("click", () => {
+  const signOutAndReturnToAuth = () => {
     if (state.gdrive) {
       state.gdrive.disconnect();
       state.gdrive = null;
@@ -11537,7 +11557,10 @@ function bindEvents() {
     state.adminUsage = null;
     renderQuotaMeters();
     showAuthScreen();
-  });
+  };
+
+  $("#setup-signout-btn")?.addEventListener("click", signOutAndReturnToAuth);
+  $("#switch-storage-btn").addEventListener("click", signOutAndReturnToAuth);
 
   $("#wipe-local-btn").addEventListener("click", async () => {
     if (!confirm("Erase all wardrobe items, photos, calendar logs, and outfits stored in this browser's IndexedDB?")) return;
