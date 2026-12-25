@@ -7287,10 +7287,27 @@ function renderStats() {
     }
   }
 
+  const casualCount = Number(fp.casual?.count || 0);
+  const semiCount = Number(fp.semi_formal?.count || 0);
+  const formalCount = Number(fp.formal?.count || 0);
+  const leanSegments = [
+    { key: "casual", cls: "is-casual", label: "Casual", pct: casualPct, count: casualCount },
+    { key: "semi_formal", cls: "is-semi", label: "Semi-Formal", pct: semiPct, count: semiCount },
+    { key: "formal", cls: "is-formal", label: "Formal", pct: formalPct, count: formalCount },
+  ];
+  const activeLeanSegments = leanSegments.filter((seg) => seg.pct > 0);
+  const leanBarInnerHtml = activeLeanSegments.length
+    ? activeLeanSegments
+        .map(
+          (seg) =>
+            `<div class="stats-lean-seg ${seg.cls}" style="flex:${seg.pct} 0 0" title="${esc(seg.label)}: ${seg.pct}% (${seg.count})"></div>`
+        )
+        .join("")
+    : `<div class="stats-lean-empty">No formality data yet</div>`;
+
   const wardrobeById = new Map(state.wardrobe.map((i) => [i.id, i]));
   const allFavorites = Array.isArray(insights.favoriteOutfits) ? insights.favoriteOutfits : [];
-  const topThreeFavs = allFavorites.slice(0, 3);
-  const extraFavs = allFavorites.length > 3 ? allFavorites : [];
+  const topFavorites = allFavorites.slice(0, 6);
   const rawGoToColors = Array.isArray(insights.goToColors) ? insights.goToColors : [];
   const heroColorBlocks = (
     rawGoToColors.length
@@ -7306,14 +7323,15 @@ function renderStats() {
         }))
   );
 
-  const favGridHtml = topThreeFavs.length
+  const favGridHtml = topFavorites.length
     ? `<div class="stats-fav-grid">
-        ${topThreeFavs
+        ${topFavorites
           .map((fav) => {
             const thumbs = (fav.itemIds || [])
               .map((id) => wardrobeById.get(id))
               .filter(Boolean)
               .slice(0, 3);
+            const lastStr = fav.lastDate ? formatReadableDate(fav.lastDate) : "";
             return `
               <article class="stats-fav-card">
                 <div class="stats-fav-trio">
@@ -7329,7 +7347,7 @@ function renderStats() {
                   }
                 </div>
                 <strong class="stats-fav-name">${esc(fav.name || "Outfit")}</strong>
-                <span class="stats-fav-sub">Logged ${Number(fav.count || 0)}×${fav.formalityLabel ? ` · ${esc(fav.formalityLabel)}` : ""}</span>
+                <span class="stats-fav-sub">Logged ${Number(fav.count || 0)}×${fav.formalityLabel ? ` · ${esc(fav.formalityLabel)}` : ""}${lastStr ? ` · Last: ${esc(lastStr)}` : ""}</span>
                 <button type="button" class="stats-link-btn" data-stat-log-favorite-key="${esc(fav.key || "")}">Log Again</button>
               </article>
             `;
@@ -7340,14 +7358,19 @@ function renderStats() {
 
   const top3Brands = topBrands.slice(0, 3);
   const otherBrandsCount = topBrands.slice(3).reduce((acc, [, cnt]) => acc + cnt, 0) + unbrandedCount;
-  const brandSegPalette = ["var(--brand-seg-0, #18181B)", "var(--brand-seg-1, #52525B)", "var(--brand-seg-2, #A1A1AA)", "var(--brand-seg-3, #D4D4D8)"];
+  const brandSegPalette = [
+    "var(--brand-seg-0, #18181B)",
+    "var(--brand-seg-1, #4B5563)",
+    "var(--brand-seg-2, #8B939E)",
+    "var(--brand-seg-3, #D4D4D8)",
+  ];
   const brandStripSegments = [
     ...top3Brands.map(([brand, cnt], idx) => ({
       brand,
       label: brand,
       cnt,
       pct: Math.round((cnt / total) * 100),
-      color: brandSegPalette[idx] || "#52525B",
+      color: brandSegPalette[idx] || "var(--brand-seg-1, #4B5563)",
       clickable: true,
     })),
     ...(otherBrandsCount > 0
@@ -7362,44 +7385,76 @@ function renderStats() {
           },
         ]
       : []),
-  ];
+  ].filter((seg) => seg.cnt > 0);
+
+  const activeCapsuleSegs = [
+    { cls: "capsule-seg-neutral", label: "Neutrals", pct: neutralPct },
+    { cls: "capsule-seg-accent", label: "Accents", pct: accentPct },
+  ].filter((seg) => seg.pct > 0);
+
+  const activeMonthLabel = formatMonthLabel(
+    Number(activeYearMonth.slice(0, 4)),
+    Number(activeYearMonth.slice(5, 7))
+  );
 
   root.innerHTML = `
-    <div class="stats-kpi-strip">
-      <div class="stats-kpi-cell">
-        <strong class="stats-kpi-value">${total}</strong>
-        <span class="stats-kpi-label">TOTAL PIECES</span>
+    <div class="stats-overview-group">
+      <div class="stats-kpi-strip">
+        <div class="stats-kpi-cell">
+          <strong class="stats-kpi-value">${total}</strong>
+          <span class="stats-kpi-label">TOTAL PIECES</span>
+        </div>
+        <div class="stats-kpi-cell">
+          <strong class="stats-kpi-value">${totalWears}</strong>
+          <span class="stats-kpi-label">TOTAL WEARS</span>
+        </div>
+        <div class="stats-kpi-cell">
+          <strong class="stats-kpi-value">${utilizationPct}%</strong>
+          <span class="stats-kpi-label">CLOSET UTILIZED</span>
+        </div>
+        <div class="stats-kpi-cell">
+          <strong class="stats-kpi-value is-label">${esc(dominantLabel)}</strong>
+          <span class="stats-kpi-label">STYLE LEAN</span>
+        </div>
       </div>
-      <div class="stats-kpi-cell">
-        <strong class="stats-kpi-value">${totalWears}</strong>
-        <span class="stats-kpi-label">TOTAL WEARS</span>
-      </div>
-      <div class="stats-kpi-cell">
-        <strong class="stats-kpi-value">${utilizationPct}%</strong>
-        <span class="stats-kpi-label">CLOSET UTILIZED</span>
-      </div>
-      <div class="stats-kpi-cell">
-        <strong class="stats-kpi-value is-label">${esc(dominantLabel)}</strong>
-        <span class="stats-kpi-label">STYLE LEAN</span>
+
+      <div class="stats-activity-strip" aria-label="Calendar activity summary">
+        <div class="stats-activity-cell">
+          <span class="stats-activity-label">LOGGED OUTFITS</span>
+          <strong class="stats-activity-value">${Number(insights.totalLogs || 0)}</strong>
+          <span class="stats-activity-sub">${insights.mostRepeatedOutfit ? `Top: ${esc(insights.mostRepeatedOutfit.name)} (${insights.mostRepeatedOutfit.count}×)` : "Start logging daily looks"}</span>
+        </div>
+        <div class="stats-activity-cell">
+          <span class="stats-activity-label">THIS MONTH</span>
+          <strong class="stats-activity-value">${Number(insights.activeMonthLogs || 0)}</strong>
+          <span class="stats-activity-sub">${Number(insights.calendarCoveragePct || 0)}% of ${esc(activeMonthLabel)} logged</span>
+        </div>
+        <div class="stats-activity-cell">
+          <span class="stats-activity-label">UNIQUE OUTFITS</span>
+          <strong class="stats-activity-value">${Number(insights.uniqueOutfitsLogged || 0)}</strong>
+          <span class="stats-activity-sub">${insights.unmatchedDetectedCount ? `${insights.unmatchedDetectedCount} unmatched item${insights.unmatchedDetectedCount === 1 ? "" : "s"} spotted` : "All matched pieces tracked"}</span>
+        </div>
       </div>
     </div>
 
     <div class="stats-spotlight-grid">
       <div class="stats-spotlight-col">
-        <h3 class="stats-eyebrow">STYLE LEAN</h3>
+        <div class="stats-spotlight-head">
+          <h3 class="stats-eyebrow">STYLE LEAN</h3>
+          <span class="stats-basis-note">${esc(basisLabel)}</span>
+        </div>
         <div class="stats-lean-bar" role="img" aria-label="Casual ${casualPct}%, Semi-Formal ${semiPct}%, Formal ${formalPct}%">
-          <div class="stats-lean-seg is-casual" style="width:${casualPct}%"></div>
-          <div class="stats-lean-seg is-semi" style="width:${semiPct}%"></div>
-          <div class="stats-lean-seg is-formal" style="width:${formalPct}%"></div>
+          ${leanBarInnerHtml}
         </div>
         <div class="stats-lean-legend">
-          <span class="stats-lean-legend-item"><span class="stats-habits-legend-dot is-casual"></span>Casual ${casualPct}%</span>
-          <span class="stats-lean-sep" aria-hidden="true">·</span>
-          <span class="stats-lean-legend-item"><span class="stats-habits-legend-dot is-semi"></span>Semi-Formal ${semiPct}%</span>
-          <span class="stats-lean-sep" aria-hidden="true">·</span>
-          <span class="stats-lean-legend-item"><span class="stats-habits-legend-dot is-formal"></span>Formal ${formalPct}%</span>
+          ${leanSegments
+            .map(
+              (seg) =>
+                `<span class="stats-lean-legend-item"><span class="stats-lean-dot ${seg.cls}" aria-hidden="true"></span>${esc(seg.label)} <strong>${seg.pct}%</strong> <span class="stats-lean-count">(${seg.count})</span></span>`
+            )
+            .join("")}
         </div>
-        <p class="stats-lean-takeaway">${esc(styleTakeaway)} · ${esc(basisLabel)}</p>
+        <p class="stats-lean-takeaway">${esc(styleTakeaway)}</p>
       </div>
 
       <div class="stats-spotlight-col">
@@ -7422,282 +7477,245 @@ function renderStats() {
       </div>
     </div>
 
-    <section class="stats-fav-section" aria-label="Favorite outfits">
-      <div class="stats-fav-head">
+    <section class="stats-section stats-fav-section" aria-label="Favorite outfits">
+      <div class="stats-section-head">
         <h3 class="stats-eyebrow">FAVORITE OUTFITS</h3>
         <button type="button" class="stats-link-btn" data-view-jump="calendar">Open Outfit Calendar →</button>
       </div>
       ${favGridHtml}
     </section>
 
-    <section class="stats-brand-strip-section" aria-label="Brand breakdown">
-      <h3 class="stats-eyebrow">BRAND BREAKDOWN</h3>
-      <div class="stats-brand-bar" role="img" aria-label="Top brands distribution">
-        ${brandStripSegments
-          .map(
-            (seg) =>
-              `<div class="stats-brand-seg" style="width:${Math.max(seg.cnt > 0 ? 2 : 0, seg.pct)}%;background:${seg.color}" title="${esc(seg.label)}: ${seg.cnt} (${seg.pct}%)"></div>`
-          )
-          .join("")}
+    <section class="stats-section" aria-label="Closet breakdown">
+      <div class="stats-section-head">
+        <h3 class="stats-eyebrow">CLOSET BREAKDOWN</h3>
+        <span class="stats-section-meta">${total} ${total === 1 ? "piece" : "pieces"} · ${state.outfits.length} saved (${favOutfits} ★)</span>
       </div>
-      <div class="stats-brand-legend">
-        ${brandStripSegments
-          .map((seg) =>
-            seg.clickable
-              ? `<button type="button" class="stats-brand-legend-item clickable" data-stat-jump-brand="${esc(seg.brand)}"><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)} <strong>${seg.cnt}</strong> (${seg.pct}%)</button>`
-              : `<span class="stats-brand-legend-item"><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)} <strong>${seg.cnt}</strong> (${seg.pct}%)</span>`
-          )
-          .join("")}
-      </div>
-    </section>
-
-    <details class="stats-more-details">
-      <summary>Detailed Analytics, Calendar Coverage &amp; Closet Audit</summary>
-      <div class="stats-more-body">
-        <div class="stats-habits-kpi-grid">
-          <div class="kpi-card">
-            <span class="kpi-label">Logged Outfits</span>
-            <strong class="kpi-value">${Number(insights.totalLogs || 0)}</strong>
-            <span class="kpi-sub">${insights.mostRepeatedOutfit ? `Top: ${esc(insights.mostRepeatedOutfit.name)} (${insights.mostRepeatedOutfit.count}×)` : "Start logging daily looks"}</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">This Month</span>
-            <strong class="kpi-value">${Number(insights.activeMonthLogs || 0)}</strong>
-            <span class="kpi-sub">${Number(insights.calendarCoveragePct || 0)}% of ${esc(formatMonthLabel(Number(activeYearMonth.slice(0, 4)), Number(activeYearMonth.slice(5, 7))))} logged</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">Unique Outfits</span>
-            <strong class="kpi-value">${Number(insights.uniqueOutfitsLogged || 0)}</strong>
-            <span class="kpi-sub">${insights.unmatchedDetectedCount ? `${insights.unmatchedDetectedCount} unmatched item${insights.unmatchedDetectedCount === 1 ? "" : "s"} spotted` : "All matched pieces tracked"}</span>
-          </div>
-        </div>
-
-        ${
-          extraFavs.length
-            ? `<div class="stats-card stats-detail-block">
-                <h3>All Favorite / Most-Repeated Outfits</h3>
-                <p class="stats-card-sub">Full list of your frequently worn combinations from the calendar.</p>
-                <div class="stats-favorites-list">
-                  ${extraFavs
-                    .map((fav) => {
-                      const thumbs = (fav.itemIds || [])
-                        .map((id) => wardrobeById.get(id))
-                        .filter(Boolean)
-                        .slice(0, 4);
-                      const lastStr = fav.lastDate ? formatReadableDate(fav.lastDate) : "";
-                      return `
-                        <div class="stats-fav-row">
-                          <div class="stats-fav-main">
-                            ${
-                              thumbs.length
-                                ? `<div class="stats-fav-thumbs">${thumbs
-                                    .map((it) => `<img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(it.name)}" />`)
-                                    .join("")}</div>`
-                                : ""
-                            }
-                            <div class="stats-fav-meta">
-                              <strong>${esc(fav.name || "Outfit")}</strong>
-                              <span>${Number(fav.count || 0)}× logged${fav.formalityLabel ? ` · ${esc(fav.formalityLabel)}` : ""}${lastStr ? ` · Last: ${esc(lastStr)}` : ""}</span>
-                            </div>
-                          </div>
-                          <button type="button" class="btn btn-secondary btn-sm" data-stat-log-favorite-key="${esc(fav.key || "")}">Log Again</button>
-                        </div>
-                      `;
-                    })
-                    .join("")}
-                </div>
-              </div>`
-            : ""
-        }
-
-        <div class="stats-grid-2">
-          <!-- Category Donut Chart & Subcategories -->
-          <div class="card stats-card">
+      <div class="stats-grid-2">
+        <!-- Category Donut Chart & Subcategories -->
+        <div class="stats-card">
+          <div class="stats-card-head">
             <h3>By Category &amp; Subcategory</h3>
             <p class="stats-card-sub">Click any category or subcategory to filter your closet.</p>
-            <div class="stats-donut-wrap">
-              ${buildDonutSvg(catSegments, total, "Pieces")}
-              <div class="stats-legend-list">
-                ${catSegments
-                  .map((seg) => {
-                    const wPct = pct(seg.value);
-                    return `
-                      <div class="stats-legend-row clickable" data-stat-jump-cat="${seg.key}">
-                        <span><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)}</span>
-                        <strong>${seg.value} <span class="muted">(${wPct}%)</span></strong>
-                      </div>
-                    `;
-                  })
-                  .join("")}
-              </div>
-            </div>
-            <div class="stat-pill-grid">
-              ${topSubcats
-                .slice(0, 10)
-                .map(
-                  ([sc, cnt]) =>
-                    `<button type="button" class="stat-pill clickable" data-stat-jump-subcat="${esc(sc)}">${esc(sc)} · <strong>${cnt}</strong></button>`
-                )
+          </div>
+          <div class="stats-donut-wrap">
+            ${buildDonutSvg(catSegments, total, "Pieces")}
+            <div class="stats-legend-list">
+              ${catSegments
+                .map((seg) => {
+                  const wPct = pct(seg.value);
+                  return `
+                    <div class="stats-legend-row clickable" data-stat-jump-cat="${seg.key}">
+                      <span><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)}</span>
+                      <strong>${seg.value} <span class="muted">(${wPct}%)</span></strong>
+                    </div>
+                  `;
+                })
                 .join("")}
             </div>
           </div>
+          <div class="stat-pill-grid">
+            ${topSubcats
+              .slice(0, 10)
+              .map(
+                ([sc, cnt]) =>
+                  `<button type="button" class="stat-pill clickable" data-stat-jump-subcat="${esc(sc)}">${esc(sc)} · <strong>${cnt}</strong></button>`
+              )
+              .join("")}
+          </div>
+        </div>
 
-          <!-- Seasonal Column Graph & Weather Readiness -->
-          <div class="card stats-card">
+        <!-- Seasonal Column Graph & Weather Readiness -->
+        <div class="stats-card">
+          <div class="stats-card-head">
             <h3>Seasonal &amp; Weather Coverage</h3>
             <p class="stats-card-sub">
               Temp span: <strong>${minTempF <= maxTempF ? `${toDisplayTemp(minTempF)} to ${toDisplayTemp(maxTempF)}` : "N/A"}</strong>. Click a season bar to filter.
             </p>
-            <div class="stats-col-chart">
-              ${[
-                ["spring", "Spring"],
-                ["summer", "Summer"],
-                ["fall", "Fall"],
-                ["winter", "Winter"],
-              ]
-                .map(([sKey, sLabel]) => {
-                  const c = seasonCounts[sKey];
-                  const hPct = Math.round((c / maxSeasonCount) * 100);
-                  return `
-                    <div class="stats-col-item clickable" data-stat-jump-season="${sKey}">
-                      <span class="stats-col-val">${c}</span>
-                      <div class="stats-col-track">
-                        <div class="stats-col-bar sage-fill" style="height:${c > 0 ? Math.max(8, hPct) : 0}%"></div>
-                      </div>
-                      <span class="stats-col-lbl">${sLabel}</span>
-                    </div>
-                  `;
-                })
-                .join("")}
-            </div>
-            <div class="stat-pill-grid">
-              <span class="stat-pill">Breathable: <strong>${weatherCounts.breathable}</strong></span>
-              <span class="stat-pill">Insulated: <strong>${weatherCounts.insulated}</strong></span>
-              <span class="stat-pill">Windproof: <strong>${weatherCounts.windproof}</strong></span>
-              <span class="stat-pill">Waterproof / Resistant: <strong>${rainReady}</strong></span>
-            </div>
           </div>
+          <div class="stats-col-chart">
+            ${[
+              ["spring", "Spring"],
+              ["summer", "Summer"],
+              ["fall", "Fall"],
+              ["winter", "Winter"],
+            ]
+              .map(([sKey, sLabel]) => {
+                const c = seasonCounts[sKey];
+                const hPct = Math.round((c / maxSeasonCount) * 100);
+                return `
+                  <div class="stats-col-item clickable" data-stat-jump-season="${sKey}">
+                    <span class="stats-col-val">${c}</span>
+                    <div class="stats-col-track">
+                      <div class="stats-col-bar sage-fill" style="height:${c > 0 ? Math.max(8, hPct) : 0}%"></div>
+                    </div>
+                    <span class="stats-col-lbl">${sLabel}</span>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+          <div class="stat-pill-grid">
+            <span class="stat-pill">Breathable: <strong>${weatherCounts.breathable}</strong></span>
+            <span class="stat-pill">Insulated: <strong>${weatherCounts.insulated}</strong></span>
+            <span class="stat-pill">Windproof: <strong>${weatherCounts.windproof}</strong></span>
+            <span class="stat-pill">Waterproof / Resistant: <strong>${rainReady}</strong></span>
+          </div>
+        </div>
 
-          <!-- Color Palette & Capsule Ratio -->
-          <div class="card stats-card">
+        <!-- Color Palette & Capsule Ratio -->
+        <div class="stats-card">
+          <div class="stats-card-head">
             <h3>Color Palette &amp; Capsule Ratio</h3>
             <p class="stats-card-sub">
-              <strong>${neutralPct}% Neutrals</strong> vs <strong>${accentPct}% Accents</strong> · Undertones: ${undertoneCounts.warm} Warm, ${undertoneCounts.cool} Cool, ${undertoneCounts.neutral} Pure Neutral · ${multiColorCount} multi-color · ${state.outfits.length} saved (${favOutfits} ★)
+              Undertones: ${undertoneCounts.warm} Warm, ${undertoneCounts.cool} Cool, ${undertoneCounts.neutral} Pure Neutral · ${multiColorCount} multi-color
             </p>
-            <div class="capsule-stacked-bar" title="Neutrals ${neutralPct}% vs Accents ${accentPct}%">
-              <div class="capsule-seg-neutral" style="width:${neutralPct}%"></div>
-              <div class="capsule-seg-accent" style="width:${accentPct}%"></div>
-            </div>
-            <div class="stat-bar-list">
-              ${topColors
-                .map((c) => {
-                  const wPct = Math.min(100, Math.round((c.count / total) * 100));
-                  return `
-                    <div class="stat-bar-row">
-                      <div class="stat-bar-top">
-                        <span class="stat-bar-label">
-                          <span class="swatch-mini" style="background:${esc(c.hex)}"></span>
-                          ${esc(c.name)}
-                        </span>
-                        <span class="stat-bar-count">${c.count} ${c.count === 1 ? "piece" : "pieces"}</span>
-                      </div>
-                      <div class="stat-bar-track">
-                        <div class="stat-bar-fill neutral-fill" style="width:${wPct}%;background:${esc(c.hex === "#FAFAFA" || c.hex === "#F5F0E6" ? "#A8A29E" : c.hex)}"></div>
-                      </div>
-                    </div>
-                  `;
-                })
-                .join("")}
-            </div>
           </div>
+          <div class="capsule-stacked-bar" role="img" aria-label="Neutrals ${neutralPct}%, Accents ${accentPct}%">
+            ${activeCapsuleSegs
+              .map(
+                (seg) =>
+                  `<div class="${seg.cls}" style="flex:${seg.pct} 0 0" title="${esc(seg.label)}: ${seg.pct}%"></div>`
+              )
+              .join("")}
+          </div>
+          <div class="stats-capsule-legend">
+            <span class="stats-capsule-legend-item"><span class="stats-capsule-dot is-neutral" aria-hidden="true"></span>Neutrals <strong>${neutralPct}%</strong></span>
+            <span class="stats-capsule-legend-item"><span class="stats-capsule-dot is-accent" aria-hidden="true"></span>Accents <strong>${accentPct}%</strong></span>
+          </div>
+          <div class="stat-bar-list">
+            ${topColors
+              .map((c) => {
+                const wPct = Math.min(100, Math.round((c.count / total) * 100));
+                return `
+                  <div class="stat-bar-row">
+                    <div class="stat-bar-top">
+                      <span class="stat-bar-label">
+                        <span class="swatch-mini" style="background:${esc(c.hex)}"></span>
+                        ${esc(c.name)}
+                      </span>
+                      <span class="stat-bar-count">${c.count} ${c.count === 1 ? "piece" : "pieces"}</span>
+                    </div>
+                    <div class="stat-bar-track">
+                      <div class="stat-bar-fill neutral-fill" style="width:${wPct}%;background:${esc(c.hex === "#FAFAFA" || c.hex === "#F5F0E6" ? "#A8A29E" : c.hex)}"></div>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
 
-          <!-- Formality Column Graph & Materials -->
-          <div class="card stats-card">
+        <!-- Formality Column Graph & Materials -->
+        <div class="stats-card">
+          <div class="stats-card-head">
             <h3>Formality Spectrum &amp; Materials</h3>
             <p class="stats-card-sub">Average closet formality: <strong>${avgFormality} / 5</strong></p>
-            <div class="stats-col-chart">
-              ${[1, 2, 3, 4, 5]
-                .map((lvl) => {
-                  const c = formalityCounts[lvl];
-                  const hPct = Math.round((c / maxFormalityCount) * 100);
-                  return `
-                    <div class="stats-col-item">
-                      <span class="stats-col-val">${c}</span>
-                      <div class="stats-col-track">
-                        <div class="stats-col-bar" style="height:${c > 0 ? Math.max(8, hPct) : 0}%"></div>
-                      </div>
-                      <span class="stats-col-lbl">${lvl}·${formalityLabels[lvl]}</span>
+          </div>
+          <div class="stats-col-chart">
+            ${[1, 2, 3, 4, 5]
+              .map((lvl) => {
+                const c = formalityCounts[lvl];
+                const hPct = Math.round((c / maxFormalityCount) * 100);
+                const tierCls = lvl <= 2 ? "is-casual" : lvl === 3 ? "is-semi" : "is-formal";
+                return `
+                  <div class="stats-col-item">
+                    <span class="stats-col-val">${c}</span>
+                    <div class="stats-col-track">
+                      <div class="stats-col-bar ${tierCls}" style="height:${c > 0 ? Math.max(8, hPct) : 0}%"></div>
                     </div>
-                  `;
-                })
-                .join("")}
-            </div>
-            <div class="stat-pill-grid">
-              ${topFabrics.map(([fab, cnt]) => `<span class="stat-pill">${esc(fab)} · <strong>${cnt}</strong></span>`).join("")}
-            </div>
+                    <span class="stats-col-lbl">${lvl}·${formalityLabels[lvl]}</span>
+                  </div>
+                `;
+              })
+              .join("")}
           </div>
-
-          <!-- Full Brand List -->
-          <div class="card stats-card">
-            <h3>By Brand</h3>
-            <p class="stats-card-sub">
-              ${topBrands.length ? `${topBrands.length} ${topBrands.length === 1 ? "brand" : "brands"} tagged${unbrandedCount ? ` · ${unbrandedCount} unbranded` : ""}. Click a brand to filter your closet.` : "No brands tagged yet — add a Brand when scanning or editing pieces."}
-            </p>
-            ${
-              topBrands.length
-                ? `<div class="stat-bar-list">
-                    ${topBrands
-                      .map(([brand, cnt]) => {
-                        const wPct = Math.min(100, Math.round((cnt / total) * 100));
-                        return `
-                          <div class="stat-bar-row clickable" data-stat-jump-brand="${esc(brand)}" title="View ${esc(brand)} pieces in Wardrobe">
-                            <div class="stat-bar-top">
-                              <span class="stat-bar-label"><strong>${esc(brand)}</strong></span>
-                              <span class="stat-bar-count">${cnt} ${cnt === 1 ? "piece" : "pieces"}</span>
-                            </div>
-                            <div class="stat-bar-track">
-                              <div class="stat-bar-fill" style="width:${wPct}%"></div>
-                            </div>
-                          </div>
-                        `;
-                      })
-                      .join("")}
-                  </div>`
-                : ""
-            }
+          <div class="stat-pill-grid">
+            ${topFabrics.map(([fab, cnt]) => `<span class="stat-pill">${esc(fab)} · <strong>${cnt}</strong></span>`).join("")}
           </div>
+        </div>
+      </div>
+    </section>
 
-          <!-- Stylist Closet Audit -->
-          <div class="card stats-card">
-            <h3>Stylist Closet Audit</h3>
-            <p class="stats-card-sub">Automated checks on versatility, weather readiness, and color balance.</p>
-            <ul class="audit-list">
-              ${auditNotes
-                .map((n) => `<li class="audit-item ${n.good ? "good" : ""}">${esc(n.text)}</li>`)
-                .join("")}
-            </ul>
-          </div>
+    <section class="stats-section stats-brand-strip-section" aria-label="Brand breakdown">
+      <div class="stats-section-head">
+        <h3 class="stats-eyebrow">BRAND BREAKDOWN</h3>
+        <span class="stats-section-meta">
+          ${topBrands.length ? `${topBrands.length} ${topBrands.length === 1 ? "brand" : "brands"} tagged${unbrandedCount ? ` · ${unbrandedCount} unbranded` : ""} · Click any brand to filter` : "No brands tagged yet"}
+        </span>
+      </div>
+      <div class="stats-brand-card">
+        <div class="stats-brand-bar" role="img" aria-label="Top brands distribution">
+          ${brandStripSegments
+            .map(
+              (seg) =>
+                `<div class="stats-brand-seg" style="flex:${seg.cnt} 0 0;background:${seg.color}" title="${esc(seg.label)}: ${seg.cnt} (${seg.pct}%)"></div>`
+            )
+            .join("")}
+        </div>
+        <div class="stats-brand-legend">
+          ${brandStripSegments
+            .map((seg) =>
+              seg.clickable
+                ? `<button type="button" class="stats-brand-legend-item clickable" data-stat-jump-brand="${esc(seg.brand)}"><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)} <strong>${seg.cnt}</strong> (${seg.pct}%)</button>`
+                : `<span class="stats-brand-legend-item"><span class="stats-legend-dot" style="background:${seg.color}"></span>${esc(seg.label)} <strong>${seg.cnt}</strong> (${seg.pct}%)</span>`
+            )
+            .join("")}
+        </div>
+        ${
+          topBrands.length
+            ? `<div class="stats-brand-list">
+                ${topBrands
+                  .map(([brand, cnt]) => {
+                    const wPct = Math.min(100, Math.round((cnt / total) * 100));
+                    return `
+                      <div class="stat-bar-row clickable" data-stat-jump-brand="${esc(brand)}" title="View ${esc(brand)} pieces in Wardrobe">
+                        <div class="stat-bar-top">
+                          <span class="stat-bar-label"><strong>${esc(brand)}</strong></span>
+                          <span class="stat-bar-count">${cnt} ${cnt === 1 ? "piece" : "pieces"} (${wPct}%)</span>
+                        </div>
+                        <div class="stat-bar-track">
+                          <div class="stat-bar-fill" style="width:${wPct}%"></div>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+            : `<p class="stats-empty-inline" style="margin-top:14px;">Add a Brand when scanning or editing pieces to unlock full brand distribution.</p>`
+        }
+      </div>
+    </section>
 
-          <!-- Wear Rotation Donut + Most/Unworn -->
-          <div class="card stats-card">
+    <section class="stats-section stats-bottom-section" aria-label="Wear rotation and closet audit">
+      <div class="stats-section-head">
+        <h3 class="stats-eyebrow">ROTATION &amp; CLOSET AUDIT</h3>
+        <span class="stats-section-meta">${wornAtLeastOnce} of ${total} pieces worn</span>
+      </div>
+      <div class="stats-grid-2">
+        <!-- Wear Rotation Donut + Most/Unworn -->
+        <div class="stats-card">
+          <div class="stats-card-head">
             <h3>Wear Rotation</h3>
             <p class="stats-card-sub">${wornAtLeastOnce} of ${total} pieces logged worn at least once.</p>
-            <div class="stats-donut-wrap" style="margin-bottom:12px;">
-              ${buildDonutSvg(utilSegments, `${utilizationPct}%`, "Utilized")}
-              <div class="stats-legend-list">
-                <div class="stats-legend-row">
-                  <span><span class="stats-legend-dot" style="background:var(--sage)"></span>Worn (1+ times)</span>
-                  <strong>${wornAtLeastOnce}</strong>
-                </div>
-                <div class="stats-legend-row">
-                  <span><span class="stats-legend-dot" style="background:var(--border)"></span>Unworn yet</span>
-                  <strong>${Math.max(0, total - wornAtLeastOnce)}</strong>
-                </div>
+          </div>
+          <div class="stats-donut-wrap">
+            ${buildDonutSvg(utilSegments, `${utilizationPct}%`, "Utilized")}
+            <div class="stats-legend-list">
+              <div class="stats-legend-row">
+                <span><span class="stats-legend-dot" style="background:var(--sage)"></span>Worn (1+ times)</span>
+                <strong>${wornAtLeastOnce}</strong>
+              </div>
+              <div class="stats-legend-row">
+                <span><span class="stats-legend-dot" style="background:var(--border)"></span>Unworn yet</span>
+                <strong>${Math.max(0, total - wornAtLeastOnce)}</strong>
               </div>
             </div>
-            ${
-              mostWorn.length
-                ? `<div class="wear-mini-list" style="margin-bottom:12px;">
+          </div>
+          ${
+            mostWorn.length
+              ? `<div class="stats-wear-group">
+                  <span class="stats-wear-group-label">MOST WORN</span>
+                  <div class="wear-mini-list">
                     ${mostWorn
                       .map(
                         (it) => `
@@ -7705,17 +7723,20 @@ function renderStats() {
                         <img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(it.name)}" />
                         <div class="wear-mini-meta">
                           <strong>${esc(it.name)}</strong>
-                          <span>Most Worn · ${it.wear_count}×</span>
+                          <span>${it.wear_count}× worn</span>
                         </div>
                       </div>`
                       )
                       .join("")}
-                   </div>`
-                : ""
-            }
-            ${
-              unworn.length
-                ? `<div class="wear-mini-list">
+                  </div>
+                </div>`
+              : ""
+          }
+          ${
+            unworn.length
+              ? `<div class="stats-wear-group">
+                  <span class="stats-wear-group-label">UNWORN (0×)</span>
+                  <div class="wear-mini-list">
                     ${unworn
                       .map(
                         (it) => `
@@ -7723,18 +7744,34 @@ function renderStats() {
                         <img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(it.name)}" />
                         <div class="wear-mini-meta">
                           <strong>${esc(it.name)}</strong>
-                          <span>Unworn (0×) — try anchoring an outfit around this!</span>
+                          <span>Try anchoring an outfit around this piece</span>
                         </div>
                       </div>`
                       )
                       .join("")}
-                   </div>`
-                : `<p class="muted" style="margin:0;font-size:0.86rem;">Every piece in your closet has been worn at least once!</p>`
-            }
+                  </div>
+                </div>`
+              : `<p class="stats-empty-inline">Every piece in your closet has been worn at least once!</p>`
+          }
+        </div>
+
+        <!-- Stylist Closet Audit -->
+        <div class="stats-card">
+          <div class="stats-card-head">
+            <h3>Stylist Closet Audit</h3>
+            <p class="stats-card-sub">Automated checks on versatility, weather readiness, and color balance.</p>
           </div>
+          <ul class="audit-list">
+            ${auditNotes
+              .map(
+                (n) =>
+                  `<li class="audit-item ${n.good ? "good" : "is-gap"}"><span class="audit-badge" aria-hidden="true">${n.good ? "✓" : "!"}</span><span>${esc(n.text)}</span></li>`
+              )
+              .join("")}
+          </ul>
         </div>
       </div>
-    </details>
+    </section>
   `;
 }
 

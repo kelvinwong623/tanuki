@@ -587,6 +587,68 @@ try {{
             self.assertIn(token, app_js)
         self.assertNotIn("progress: 78,", app_js)
 
+    def test_stats_single_page_layout_and_style_lean_color_parity(self) -> None:
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        css = (ROOT / "static" / "styles.css").read_text(encoding="utf-8")
+
+        start_idx = app_js.find("function renderStats()")
+        self.assertNotEqual(start_idx, -1, msg="function renderStats() not found in static/app.js")
+        end_idx = app_js.find("async function addStarterBundle()", start_idx)
+        self.assertNotEqual(end_idx, -1, msg="async function addStarterBundle() not found after renderStats()")
+        stats_slice = app_js[start_idx:end_idx]
+
+        # Zero minimized/collapsible sections inside Stats
+        self.assertNotIn("<details", stats_slice)
+        self.assertNotIn("stats-more-details", stats_slice)
+
+        # New clean single-page structure & matched legend/bar hooks
+        for token in (
+            "stats-activity-strip",
+            "stats-lean-dot",
+            "activeLeanSegments",
+            "stats-capsule-legend",
+            "stats-brand-list",
+            "audit-badge",
+            "data-stat-jump-cat",
+            "data-stat-jump-subcat",
+            "data-stat-jump-season",
+            "data-stat-jump-brand",
+            "data-stat-open-item",
+            "data-stat-log-favorite-key",
+        ):
+            self.assertIn(token, stats_slice)
+
+        # Unified Style Lean tokens across both Light & Dark themes
+        for token in (
+            "--lean-casual:",
+            "--lean-semi:",
+            "--lean-formal:",
+        ):
+            self.assertIn(token, css)
+
+        self.assertIn(
+            ".stats-lean-seg.is-casual,\n.stats-lean-dot.is-casual {\n  background: var(--lean-casual);\n}",
+            css.replace("\r\n", "\n"),
+        )
+        self.assertIsNone(
+            re.search(r"\.stats-lean-seg\.is-casual\s*\{\s*background:\s*var\(--ink\)", css),
+            msg=".stats-lean-seg.is-casual must not use black var(--ink) while legend dot is green",
+        )
+        self.assertNotIn(".stats-more-details", css)
+
+    def test_admin_no_quotas_card_rendering_guard(self) -> None:
+        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        start_idx = app_js.find("if (unlimited) {")
+        self.assertNotEqual(start_idx, -1, msg="if (unlimited) block not found in static/app.js")
+        end_idx = app_js.find("} else if (effectiveTier === 2)", start_idx)
+        self.assertNotEqual(end_idx, -1, msg="effectiveTier === 2 branch not found after unlimited block")
+        admin_slice = app_js[start_idx:end_idx]
+
+        self.assertIn("Admin Account — No Quotas", admin_slice)
+        self.assertIn("No weekly limits", admin_slice)
+        self.assertNotIn("Weekly AI Scans", admin_slice)
+        self.assertNotIn("resetText", admin_slice)
+
 
 if __name__ == "__main__":
     unittest.main()
