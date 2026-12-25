@@ -381,6 +381,10 @@
               <span id="active-filter-badge" class="nav-badge hidden">0</span>
             </button>
 
+            <button type="button" id="wardrobe-select-mode-btn" class="rail-text-btn" aria-pressed="false" title="Select multiple pieces to batch delete or rescan">
+              <span>Select</span>
+            </button>
+
             <div id="wardrobe-view-toggle" class="rail-icon-toggle" role="group" aria-label="Wardrobe layout mode">
               <button type="button" class="view-toggle-btn active" data-wardrobe-view="grid" aria-pressed="true" aria-label="Grid view" title="Grid view">
                 <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -402,7 +406,6 @@
             <details id="wardrobe-more-menu" class="wardrobe-more-menu">
               <summary class="rail-more-btn" aria-label="More wardrobe actions" title="More actions">⋯</summary>
               <div class="wardrobe-more-popover">
-                <button type="button" id="wardrobe-select-mode-btn" class="popover-menu-btn">Select Multiple</button>
                 <button type="button" id="wardrobe-rescan-all-btn" class="popover-menu-btn">↻ Rescan All (Basic Scan)</button>
                 <div class="popover-menu-meta">Saved in <strong id="wardrobe-storage-label">this browser</strong></div>
               </div>
@@ -418,12 +421,16 @@
         </div>
 
         <div id="wardrobe-bulk-bar" class="wardrobe-bulk-bar card hidden">
-          <strong id="wardrobe-bulk-count">0 selected</strong>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div class="wardrobe-bulk-left">
+            <strong id="wardrobe-bulk-count">0 selected</strong>
+            <span id="wardrobe-bulk-impact" class="wardrobe-bulk-impact hidden" aria-live="polite"></span>
+          </div>
+          <div class="wardrobe-bulk-actions">
             <button type="button" id="wardrobe-select-all-btn" class="btn btn-sm btn-secondary">Select All Shown</button>
             <button type="button" id="wardrobe-clear-sel-btn" class="btn btn-sm btn-ghost">Clear</button>
             <button type="button" id="wardrobe-bulk-rescan-btn" class="btn btn-sm btn-secondary" disabled>↻ Rescan Selected (Basic Scan)</button>
             <button type="button" id="wardrobe-bulk-delete-btn" class="btn btn-sm btn-danger" disabled>Delete Selected</button>
+            <button type="button" id="wardrobe-bulk-cancel-btn" class="btn btn-sm btn-ghost">Cancel</button>
           </div>
         </div>
 
@@ -2375,6 +2382,67 @@
           </details>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: BATCH DELETE CONFIRMATION -->
+  <div id="bulk-delete-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="bulk-delete-title">
+    <div class="modal-backdrop" data-close-modal="bulk-delete-modal"></div>
+    <div class="modal-sheet modal-sm">
+      <div class="modal-header">
+        <h3 id="bulk-delete-title">Confirm Batch Delete</h3>
+        <button type="button" class="icon-close" data-close-modal="bulk-delete-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body stack-form">
+        <div class="bulk-delete-summary" aria-live="polite">
+          <div class="bulk-delete-kpi">
+            <span class="bulk-delete-kpi-label">Pieces to Delete</span>
+            <strong id="bulk-delete-item-count" class="bulk-delete-kpi-value">0</strong>
+          </div>
+          <div class="bulk-delete-kpi">
+            <span class="bulk-delete-kpi-label">Saved Outfits Affected</span>
+            <strong id="bulk-delete-outfit-count" class="bulk-delete-kpi-value">0</strong>
+          </div>
+        </div>
+
+        <div id="bulk-delete-items-preview" class="bulk-delete-items-preview"></div>
+
+        <div id="bulk-delete-safe-note" class="info-banner hidden">
+          <span>None of your saved outfits use these selected pieces.</span>
+        </div>
+
+        <div id="bulk-delete-outfits-section" class="bulk-delete-outfits-section hidden">
+          <div class="bulk-delete-section-head">
+            <strong>Affected Saved Outfits</strong>
+            <small id="bulk-delete-outfits-sub" class="muted"></small>
+          </div>
+          <ul id="bulk-delete-outfits-list" class="bulk-delete-outfits-list"></ul>
+          <fieldset class="bulk-delete-mode-options">
+            <legend class="sr-only">How to handle affected saved outfits</legend>
+            <label class="bulk-delete-mode-option">
+              <input type="radio" name="bulk-delete-outfit-mode" id="bulk-delete-mode-delete" value="delete_affected" checked />
+              <span>
+                <strong id="bulk-delete-mode-delete-label">Also delete all affected saved outfits</strong>
+                <small class="muted">Removes incomplete saved looks that depend on these pieces.</small>
+              </span>
+            </label>
+            <label class="bulk-delete-mode-option">
+              <input type="radio" name="bulk-delete-outfit-mode" id="bulk-delete-mode-update" value="keep_updated" />
+              <span>
+                <strong id="bulk-delete-mode-update-label">Keep outfits &amp; remove only deleted pieces</strong>
+                <small id="bulk-delete-mode-update-hint" class="muted">Any outfit left with 0 pieces is automatically removed.</small>
+              </span>
+            </label>
+          </fieldset>
+        </div>
+
+        <small id="bulk-delete-calendar-note" class="bulk-delete-calendar-note muted hidden"></small>
+
+        <div class="modal-footer-actions">
+          <button type="button" class="btn btn-secondary" data-close-modal="bulk-delete-modal">Cancel</button>
+          <button type="button" id="bulk-delete-confirm-btn" class="btn btn-danger">Delete Selected</button>
+        </div>
+      </div>
     </div>
   </div>
 

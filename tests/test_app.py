@@ -3957,6 +3957,84 @@ console.log("ABOUT_ME_TRYON_PARITY_OK");
         self.assertEqual(proc.returncode, 0, msg=f"about_me/tryon JS parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("ABOUT_ME_TRYON_PARITY_OK", proc.stdout)
 
+    def test_wardrobe_batch_delete_utils_js(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        mod_uri = (ROOT / "static" / "wardrobe_utils.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ computeBatchDeleteImpact, applyBatchDelete }} from {json.dumps(mod_uri)};
+
+const wardrobe = [
+  {{ id: "w1", name: "Navy Coat" }},
+  {{ id: "w2", name: "White Tee" }},
+  {{ id: "w3", name: "Olive Pants" }},
+  {{ id: "w4", name: "Black Boots" }},
+];
+const outfits = [
+  {{ id: "o1", name: "All Selected Look", item_ids: ["w1", "w2"] }},
+  {{ id: "o2", name: "Partial Look", item_ids: ["w2", "w3"] }},
+  {{ id: "o3", name: "Untouched Look", item_ids: ["w3", "w4"] }},
+];
+const calendarLogs = [
+  {{ id: "c1", date: "2026-12-20", item_ids: ["w1", "w4"] }},
+  {{ id: "c2", date: "2026-12-21", item_ids: ["w3", "w4"] }},
+];
+
+// Deduplication + stale ID filtering + exact counts
+const impact = computeBatchDeleteImpact(["w1", "w2", "w2", "missing-id"], wardrobe, outfits, calendarLogs);
+assert.equal(impact.deleteCount, 2);
+assert.deepEqual(impact.deleteIds, ["w1", "w2"]);
+assert.equal(impact.affectedOutfitCount, 2);
+assert.equal(impact.emptiedOutfitCount, 1);
+assert.equal(impact.updatedOutfitCount, 1);
+assert.equal(impact.affectedCalendarCount, 1);
+assert.deepEqual(impact.affectedOutfits[0], {{
+  id: "o1", name: "All Selected Look", totalPieces: 2, removedCount: 2, remainingCount: 0, willBeEmpty: true,
+}});
+assert.deepEqual(impact.affectedOutfits[1], {{
+  id: "o2", name: "Partial Look", totalPieces: 2, removedCount: 1, remainingCount: 1, willBeEmpty: false,
+}});
+
+// Mode 1: delete_affected (removes both o1 and o2, keeps o3)
+const resDel = applyBatchDelete(["w1", "w2", "missing-id"], wardrobe, outfits, {{ outfitMode: "delete_affected" }});
+assert.equal(resDel.deletedItemCount, 2);
+assert.equal(resDel.deletedOutfitCount, 2);
+assert.equal(resDel.updatedOutfitCount, 0);
+assert.deepEqual(resDel.wardrobe.map((i) => i.id), ["w3", "w4"]);
+assert.deepEqual(resDel.outfits.map((o) => o.id), ["o3"]);
+
+// Mode 2: keep_updated (drops emptied o1, strips w2 from o2, leaves o3 untouched)
+const resUpd = applyBatchDelete(["w1", "w2"], wardrobe, outfits, {{ outfitMode: "keep_updated" }});
+assert.equal(resUpd.deletedItemCount, 2);
+assert.equal(resUpd.deletedOutfitCount, 1);
+assert.equal(resUpd.updatedOutfitCount, 1);
+assert.deepEqual(resUpd.wardrobe.map((i) => i.id), ["w3", "w4"]);
+assert.deepEqual(resUpd.outfits, [
+  {{ id: "o2", name: "Partial Look", item_ids: ["w3"] }},
+  {{ id: "o3", name: "Untouched Look", item_ids: ["w3", "w4"] }},
+]);
+
+// Empty / unknown selection is a clean no-op
+const noop = applyBatchDelete(["nope"], wardrobe, outfits, {{ outfitMode: "delete_affected" }});
+assert.equal(noop.deletedItemCount, 0);
+assert.equal(noop.deletedOutfitCount, 0);
+assert.equal(noop.wardrobe.length, 4);
+assert.equal(noop.outfits.length, 3);
+
+console.log("BATCH_DELETE_UTILS_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"batch delete utils test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("BATCH_DELETE_UTILS_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

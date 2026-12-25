@@ -22,6 +22,10 @@ import {
   loadSavedAppearance,
   watchSystemTheme,
 } from "./theme_system.js";
+import {
+  computeBatchDeleteImpact,
+  applyBatchDelete,
+} from "./wardrobe_utils.js";
 
 function normalizeModePref(rawMode) {
   const clean = String(rawMode || "").trim().toLowerCase();
@@ -3573,10 +3577,17 @@ function syncWardrobeSortUI() {
 function syncWardrobeBulkBar() {
   const bar = $("#wardrobe-bulk-bar");
   const countEl = $("#wardrobe-bulk-count");
+  const impactEl = $("#wardrobe-bulk-impact");
   const delBtn = $("#wardrobe-bulk-delete-btn");
   const rescanSelBtn = $("#wardrobe-bulk-rescan-btn");
   const rescanAllBtn = $("#wardrobe-rescan-all-btn");
   const modeBtn = $("#wardrobe-select-mode-btn");
+  const validIds = new Set(state.wardrobe.map((i) => String(i.id)));
+  if (state.selectedWardrobeIds) {
+    for (const id of Array.from(state.selectedWardrobeIds)) {
+      if (!validIds.has(String(id))) state.selectedWardrobeIds.delete(id);
+    }
+  }
   const hasItems = state.wardrobe.length > 0;
   if (!hasItems) {
     state.wardrobeSelectMode = false;
@@ -3586,10 +3597,35 @@ function syncWardrobeBulkBar() {
   if (rescanAllBtn) rescanAllBtn.disabled = !hasItems;
   if (modeBtn) {
     modeBtn.disabled = !hasItems;
-    modeBtn.textContent = state.wardrobeSelectMode ? "Done Selecting" : "Select Multiple";
+    modeBtn.classList.toggle("is-active", Boolean(state.wardrobeSelectMode));
+    modeBtn.setAttribute("aria-pressed", String(Boolean(state.wardrobeSelectMode)));
+    const labelSpan = modeBtn.querySelector("span");
+    const modeLabel = state.wardrobeSelectMode ? (count > 0 ? `Done (${count})` : "Done") : "Select";
+    if (labelSpan) labelSpan.textContent = modeLabel;
+    else modeBtn.textContent = modeLabel;
   }
   if (bar) bar.classList.toggle("hidden", !state.wardrobeSelectMode);
   if (countEl) countEl.textContent = `${count} selected`;
+  if (impactEl) {
+    if (count > 0) {
+      const impact = computeBatchDeleteImpact(
+        state.selectedWardrobeIds,
+        state.wardrobe,
+        state.outfits,
+        state.calendarLogs
+      );
+      impactEl.classList.remove("hidden");
+      impactEl.classList.toggle("has-impact", impact.affectedOutfitCount > 0);
+      impactEl.textContent =
+        impact.affectedOutfitCount > 0
+          ? `Affects ${impact.affectedOutfitCount} saved ${impact.affectedOutfitCount === 1 ? "outfit" : "outfits"}`
+          : "No saved outfits affected";
+    } else {
+      impactEl.classList.add("hidden");
+      impactEl.classList.remove("has-impact");
+      impactEl.textContent = "";
+    }
+  }
   if (rescanSelBtn) {
     const baseLabel = isGeminiAiActive() ? "↻ Rescan Selected with AI" : "↻ Rescan Selected (Basic Scan)";
     rescanSelBtn.disabled = count === 0;
@@ -9077,29 +9113,206 @@ function bindEvents() {
     rescanWardrobeItems(selected);
   });
 
-  $("#wardrobe-bulk-delete-btn")?.addEventListener("click", async () => {
-    const ids = state.selectedWardrobeIds ? Array.from(state.selectedWardrobeIds) : [];
-    if (!ids.length) return;
-    const idSet = new Set(ids);
-    const affectedOutfits = state.outfits.filter((o) => (o.item_ids || []).some((oid) => idSet.has(oid)));
-    const msg = affectedOutfits.length
-      ? `Delete ${ids.length} selected ${ids.length === 1 ? "piece" : "pieces"}?\n\nWarning: ${affectedOutfits.length} saved ${affectedOutfits.length === 1 ? "outfit uses" : "outfits use"} one or more of these pieces and will be updated.`
-      : `Delete ${ids.length} selected ${ids.length === 1 ? "piece" : "pieces"} from your wardrobe?`;
-    if (!window.confirm(msg)) return;
-
-    state.wardrobe = state.wardrobe.filter((it) => !idSet.has(it.id));
-    state.outfits = state.outfits.map((o) => ({
-      ...o,
-      item_ids: (o.item_ids || []).filter((oid) => !idSet.has(oid)),
-    }));
+  $("#wardrobe-bulk-cancel-btn")?.addEventListener("click", () => {
     state.wardrobeSelectMode = false;
     state.selectedWardrobeIds = new Set();
-    await persistAll();
     renderWardrobe();
-    renderSavedOutfits();
-    renderStats();
-    updateStorageIndicators();
-    toast(`Deleted ${ids.length} ${ids.length === 1 ? "piece" : "pieces"}.`);
+  });
+
+  function syncBulkDeleteConfirmLabel(impact) {
+    const btn = $("#bulk-delete-confirm-btn");
+    if (!btn || !impact) return;
+    const itemWord = impact.deleteCount === 1 ? "Piece" : "Pieces";
+    if (impact.affectedOutfitCount === 0) {
+      btn.textContent = `Delete ${impact.deleteCount} ${itemWord}`;
+      return;
+    }
+    const mode = document.querySelector('input[name="bulk-delete-outfit-mode"]:checked')?.value || "delete_affected";
+    if (mode === "keep_updated") {
+      btn.textContent =
+        impact.emptiedOutfitCount > 0
+          ? `Delete ${impact.deleteCount} ${itemWord} & Remove ${impact.emptiedOutfitCount} Empty`
+          : `Delete ${impact.deleteCount} ${itemWord} & Update Outfits`;
+    } else {
+      const outfitWord = impact.affectedOutfitCount === 1 ? "Outfit" : "Outfits";
+      btn.textContent = `Delete ${impact.deleteCount} ${itemWord} & ${impact.affectedOutfitCount} ${outfitWord}`;
+    }
+  }
+
+  function openBulkDeleteModal() {
+    const ids = state.selectedWardrobeIds ? Array.from(state.selectedWardrobeIds) : [];
+    const impact = computeBatchDeleteImpact(ids, state.wardrobe, state.outfits, state.calendarLogs);
+    if (!impact.deleteCount) return;
+
+    state.pendingBulkDeleteImpact = impact;
+
+    if ($("#bulk-delete-item-count")) {
+      $("#bulk-delete-item-count").textContent = String(impact.deleteCount);
+    }
+    const outfitCountEl = $("#bulk-delete-outfit-count");
+    if (outfitCountEl) {
+      outfitCountEl.textContent = String(impact.affectedOutfitCount);
+      outfitCountEl.classList.toggle("has-impact", impact.affectedOutfitCount > 0);
+    }
+
+    const previewEl = $("#bulk-delete-items-preview");
+    if (previewEl) {
+      const shown = impact.selectedItems.slice(0, 6);
+      const extra = impact.deleteCount - shown.length;
+      previewEl.innerHTML =
+        shown
+          .map(
+            (it) =>
+              `<span class="bulk-delete-item-chip"><img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="" /><span>${esc(it.name || "Untitled Piece")}</span></span>`
+          )
+          .join("") + (extra > 0 ? `<span class="bulk-delete-item-more">+${extra} more</span>` : "");
+    }
+
+    const safeNote = $("#bulk-delete-safe-note");
+    const outfitsSection = $("#bulk-delete-outfits-section");
+    if (impact.affectedOutfitCount === 0) {
+      safeNote?.classList.remove("hidden");
+      outfitsSection?.classList.add("hidden");
+    } else {
+      safeNote?.classList.add("hidden");
+      outfitsSection?.classList.remove("hidden");
+
+      const subEl = $("#bulk-delete-outfits-sub");
+      if (subEl) {
+        const parts = [`${impact.affectedOutfitCount} saved ${impact.affectedOutfitCount === 1 ? "look" : "looks"}`];
+        if (impact.emptiedOutfitCount > 0) {
+          parts.push(`${impact.emptiedOutfitCount} would have 0 pieces left`);
+        }
+        subEl.textContent = parts.join(" · ");
+      }
+
+      const listEl = $("#bulk-delete-outfits-list");
+      if (listEl) {
+        listEl.innerHTML = impact.affectedOutfits
+          .map(
+            (o) =>
+              `<li class="bulk-delete-outfit-row">` +
+              `<span class="bulk-delete-outfit-name">${esc(o.name)}</span>` +
+              `<span class="bulk-delete-outfit-meta${o.willBeEmpty ? " is-empty-warn" : ""}">${
+                o.willBeEmpty
+                  ? "All pieces removed"
+                  : `${o.removedCount} of ${o.totalPieces} ${o.totalPieces === 1 ? "piece" : "pieces"} removed`
+              }</span>` +
+              `</li>`
+          )
+          .join("");
+      }
+
+      const delRadio = $("#bulk-delete-mode-delete");
+      if (delRadio) delRadio.checked = true;
+
+      const delLabel = $("#bulk-delete-mode-delete-label");
+      if (delLabel) {
+        delLabel.textContent = `Also delete ${impact.affectedOutfitCount === 1 ? "the 1 affected saved outfit" : `all ${impact.affectedOutfitCount} affected saved outfits`}`;
+      }
+      const updLabel = $("#bulk-delete-mode-update-label");
+      if (updLabel) {
+        updLabel.textContent =
+          impact.updatedOutfitCount > 0
+            ? `Keep ${impact.updatedOutfitCount} updated ${impact.updatedOutfitCount === 1 ? "outfit" : "outfits"} & remove only deleted pieces`
+            : "Remove only deleted pieces (all affected outfits become empty)";
+      }
+      const updHint = $("#bulk-delete-mode-update-hint");
+      if (updHint) {
+        updHint.textContent =
+          impact.emptiedOutfitCount > 0
+            ? `${impact.emptiedOutfitCount} saved ${impact.emptiedOutfitCount === 1 ? "outfit" : "outfits"} left with 0 pieces will be removed automatically.`
+            : "No affected saved outfit will be left empty.";
+      }
+    }
+
+    const calNote = $("#bulk-delete-calendar-note");
+    if (calNote) {
+      if (impact.affectedCalendarCount > 0) {
+        calNote.classList.remove("hidden");
+        calNote.textContent = `${impact.affectedCalendarCount} past Outfit Calendar ${impact.affectedCalendarCount === 1 ? "entry mentions" : "entries mention"} these pieces — your calendar wear history will be kept intact.`;
+      } else {
+        calNote.classList.add("hidden");
+        calNote.textContent = "";
+      }
+    }
+
+    syncBulkDeleteConfirmLabel(impact);
+    const confirmBtn = $("#bulk-delete-confirm-btn");
+    if (confirmBtn) confirmBtn.disabled = false;
+    $("#bulk-delete-modal")?.classList.remove("hidden");
+  }
+
+  $$('input[name="bulk-delete-outfit-mode"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      syncBulkDeleteConfirmLabel(state.pendingBulkDeleteImpact);
+    });
+  });
+
+  $("#wardrobe-bulk-delete-btn")?.addEventListener("click", () => {
+    openBulkDeleteModal();
+  });
+
+  $("#bulk-delete-confirm-btn")?.addEventListener("click", async () => {
+    const btn = $("#bulk-delete-confirm-btn");
+    const ids = state.pendingBulkDeleteImpact?.deleteIds?.length
+      ? state.pendingBulkDeleteImpact.deleteIds
+      : state.selectedWardrobeIds
+      ? Array.from(state.selectedWardrobeIds)
+      : [];
+    if (!ids.length) {
+      closeModal("bulk-delete-modal");
+      return;
+    }
+    const outfitMode =
+      document.querySelector('input[name="bulk-delete-outfit-mode"]:checked')?.value === "keep_updated"
+        ? "keep_updated"
+        : "delete_affected";
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Deleting...";
+    }
+    try {
+      const result = applyBatchDelete(ids, state.wardrobe, state.outfits, { outfitMode });
+      const deletedSet = new Set(ids.map(String));
+      state.wardrobe = result.wardrobe;
+      state.outfits = result.outfits;
+      if (state.wardrobeBackViewIds) {
+        deletedSet.forEach((id) => state.wardrobeBackViewIds.delete(id));
+      }
+      if (Array.isArray(state.recommendations) && state.recommendations.length) {
+        state.recommendations = state.recommendations.filter(
+          (r) => !(r.item_ids || []).some((oid) => deletedSet.has(String(oid)))
+        );
+      }
+      state.wardrobeSelectMode = false;
+      state.selectedWardrobeIds = new Set();
+      state.pendingBulkDeleteImpact = null;
+      await persistAll();
+      closeModal("bulk-delete-modal");
+      renderWardrobe();
+      renderSavedOutfits();
+      renderStats();
+      renderCalendarView();
+      populateAnchorSelect();
+      renderStylistResults();
+      updateStorageIndicators();
+
+      const piecesPhrase = `${result.deletedItemCount} ${result.deletedItemCount === 1 ? "piece" : "pieces"}`;
+      const parts = [];
+      if (result.deletedOutfitCount > 0) {
+        parts.push(`removed ${result.deletedOutfitCount} affected saved ${result.deletedOutfitCount === 1 ? "outfit" : "outfits"}`);
+      }
+      if (result.updatedOutfitCount > 0) {
+        parts.push(`updated ${result.updatedOutfitCount} saved ${result.updatedOutfitCount === 1 ? "outfit" : "outfits"}`);
+      }
+      toast(parts.length ? `Deleted ${piecesPhrase} and ${parts.join(", ")}.` : `Deleted ${piecesPhrase}.`);
+    } catch (err) {
+      toast(err.message || "Could not complete batch delete.", true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
 
   // Close modals
