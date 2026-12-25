@@ -42,50 +42,95 @@
 
   <!-- 1. BLOCKED / PASSWORD GATE PAGE -->
   <main id="blocked-screen" class="blocked-screen hidden" aria-live="polite">
-    <section class="blocked-card">
-      <div id="gate-lock-icon" class="blocked-logo-wrap" aria-hidden="true">
-        <img class="brand-logo brand-logo-lg" src="/tanuki-logo.jpg" alt="Tanuki mascot logo" />
+    <header class="blocked-topbar">
+      <div class="blocked-topbar-inner">
+        <div class="brand-mark">
+          <img class="brand-logo brand-logo-sm" src="/tanuki-logo.jpg" alt="Tanuki mascot logo" />
+          <span>TANUKI WARDROBE</span>
+        </div>
+        <div class="quick-pills segmented-mode" id="gate-theme-pills" role="group" aria-label="Theme preference">
+          <button type="button" class="pill active" data-theme-choice="light">Light</button>
+          <button type="button" class="pill" data-theme-choice="dark">Dark</button>
+          <button type="button" class="pill" data-theme-choice="auto">Auto</button>
+        </div>
       </div>
-      <div class="brand-mark" style="justify-content:center;margin-bottom:6px;">
-        <span>TANUKI WARDROBE</span>
+    </header>
+    <section class="blocked-shell">
+      <div id="gate-lock-icon" class="blocked-emblem" aria-hidden="true">
+        <img class="brand-logo brand-logo-sm" src="/tanuki-logo.jpg" alt="Tanuki mascot logo" width="36" height="36" />
       </div>
+      <div class="blocked-eyebrow">PRIVATE ACCESS</div>
       <h1 id="gate-title">Website Locked</h1>
       <p id="blocked-reason" class="muted" style="margin:0;">
         Enter the access password to continue to the sign-in page.
       </p>
-      <form id="site-unlock-form" class="auth-form" style="text-align:left;margin-top:8px;">
+      <hr class="blocked-divider" />
+      <form id="site-unlock-form" class="auth-form">
         <label class="field">
           <span>Access Password</span>
           <input type="password" id="site-password-input" required placeholder="Enter password" autocomplete="current-password" />
         </label>
         <p id="site-password-error" class="form-error hidden"></p>
         <button type="submit" id="site-unlock-btn" class="btn btn-primary btn-full">
-          Unlock Website
+          UNLOCK WEBSITE
         </button>
       </form>
+      <p class="blocked-footer-note">Zero photos stored on our server · Private Google Drive or local browser storage.</p>
     </section>
   </main>
 
   <!-- 2. SIGN-IN PAGE (SHOWN AFTER UNLOCKING) -->
   <main id="auth-screen" class="auth-screen hidden" aria-live="polite">
-    <div class="auth-topbar">
-      <div class="quick-pills" id="auth-theme-pills" role="group" aria-label="Theme preference">
-        <button type="button" class="pill active" data-theme-choice="light">☀ Light</button>
-        <button type="button" class="pill" data-theme-choice="dark">☾ Dark</button>
-        <button type="button" class="pill" data-theme-choice="auto">◐ Auto (Device)</button>
-      </div>
-    </div>
-    <div class="auth-shell">
-      <section class="auth-hero">
+    <header class="auth-topbar-full">
+      <div class="auth-topbar-inner">
         <div class="brand-mark">
-          <img class="brand-logo" src="/tanuki-logo.jpg" alt="Tanuki mascot logo" />
+          <img class="brand-logo brand-logo-sm" src="/tanuki-logo.jpg" alt="Tanuki mascot logo" />
           <span>TANUKI WARDROBE</span>
         </div>
+        <div class="quick-pills segmented-mode" id="auth-theme-pills" role="group" aria-label="Theme preference">
+          <button type="button" class="pill active" data-theme-choice="light">Light</button>
+          <button type="button" class="pill" data-theme-choice="dark">Dark</button>
+          <button type="button" class="pill" data-theme-choice="auto">Auto</button>
+        </div>
+      </div>
+    </header>
+    <div class="auth-split">
+      <section class="auth-hero-col">
         <h1>Your Smart Wardrobe &amp; Outfit Stylist.</h1>
         <p class="auth-lead">
           Organize your closet from photos, get daily outfits matched to your weather and plans, and keep full control of your data.
         </p>
-        <ul class="auth-features">
+        <div class="auth-editorial-plate" aria-hidden="true">
+          <div class="auth-plate-slot">
+            <svg viewBox="0 0 80 96" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" style="width:100%;max-width:60px;height:auto;display:block;margin:0 auto;">
+              <path d="M29 14l11 6 11-6 14 11-7 15-7-3v45H29V37l-7 3-7-15z" />
+              <path d="M40 20v62" stroke-opacity="0.45" />
+              <path d="M31 28l9 14 9-14" stroke-opacity="0.65" />
+            </svg>
+          </div>
+          <div class="auth-plate-slot">
+            <svg viewBox="0 0 80 96" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" style="width:100%;max-width:60px;height:auto;display:block;margin:0 auto;">
+              <path d="M30 22c3 4 17 4 20 0l16 10-6 16-8-4v32H28V44l-8 4-6-16z" />
+              <path d="M28 68h24" stroke-opacity="0.45" />
+              <path d="M31 22c3 8 15 8 18 0" stroke-opacity="0.65" />
+            </svg>
+          </div>
+          <div class="auth-plate-slot">
+            <svg viewBox="0 0 80 96" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" style="width:100%;max-width:60px;height:auto;display:block;margin:0 auto;">
+              <path d="M25 18h30l4 64H45l-5-38-5 38H21z" />
+              <path d="M25 25h30" stroke-opacity="0.45" />
+              <path d="M40 18v16" stroke-opacity="0.65" />
+            </svg>
+          </div>
+          <div class="auth-plate-slot">
+            <svg viewBox="0 0 80 96" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round" style="width:100%;max-width:60px;height:auto;display:block;margin:0 auto;">
+              <path d="M16 56l10-16 12 8c6 3 15 4 23 6 4 1 6 5 5 10H14c-1-3 0-6 2-8z" />
+              <path d="M14 60h52" stroke-opacity="0.45" />
+              <path d="M32 45l6-4M38 49l6-4" stroke-opacity="0.65" />
+            </svg>
+          </div>
+        </div>
+        <ul class="auth-feature-grid">
           <li><strong>Snap &amp; Catalog</strong> — Upload clothing photos and Tanuki fills in the type, color, and season for you.</li>
           <li><strong>Daily Outfit Ideas</strong> — Get outfit pairings matched to your weather, occasion, and personal style.</li>
           <li><strong>Private by Design</strong> — Your photos stay in your Google Drive or on this device, never on our server.</li>
@@ -93,9 +138,11 @@
         </ul>
       </section>
 
-      <section class="auth-card">
+      <div class="auth-divider-v" aria-hidden="true"></div>
+
+      <section class="auth-form-col">
         <div class="gate-header">
-          <h2 style="margin:0;font-family:var(--font-serif);font-weight:400;">Sign In</h2>
+          <h2 style="margin:0;font-family:var(--font-sans);font-size:1.65rem;font-weight:700;letter-spacing:-0.025em;">Sign In</h2>
           <p id="auth-status-msg" class="muted" style="margin:4px 0 0;font-size:0.9rem;">
             Sign in with Google to save and sync your closet, or try Guest Mode on this device.
           </p>
@@ -116,9 +163,9 @@
           </div>
         </div>
 
-        <div class="auth-divider"><span>or try without signing in</span></div>
+        <div class="auth-divider"><span>OR TRY WITHOUT SIGNING IN</span></div>
 
-        <div class="guest-warning-box">
+        <div class="auth-guest-box">
           <strong>Guest Mode (This Device Only · Up to 200 Items)</strong>
           <p>
             Saves your closet only in this browser with Local Smart Scan and $0 Free Browser Cutout. Sign in with Google above for up to 400 items, cloud backup, Fashion Trends, and AI keys.
@@ -127,6 +174,8 @@
             Continue as Guest
           </button>
         </div>
+
+        <p class="auth-footer-note">Protected access · Zero photos stored on server</p>
       </section>
     </div>
   </main>
@@ -223,86 +272,50 @@
 
   <!-- MAIN APP SHELL -->
   <div id="app-shell" class="app-shell hidden">
-    <!-- Desktop Sidebar -->
-    <aside class="sidebar" aria-label="Primary navigation">
-      <div class="sidebar-top">
-        <div class="sidebar-brand-row">
-          <div class="brand-mark">
-            <img class="brand-logo" src="/tanuki-logo.jpg" alt="Tanuki mascot logo" />
+    <!-- Desktop Top Navigation -->
+    <header class="top-nav" aria-label="Primary navigation">
+      <div class="top-nav-inner">
+        <div class="top-nav-left">
+          <button type="button" class="top-nav-brand" data-view-jump="wardrobe" aria-label="Tanuki Wardrobe Home">
+            <img class="brand-logo brand-logo-sm" src="/tanuki-logo.jpg" alt="Tanuki logo" />
             <span>TANUKI</span>
-          </div>
-          <button type="button" id="sidebar-toggle-btn" class="sidebar-toggle-btn" title="Minimize sidebar" aria-label="Minimize sidebar" aria-expanded="true">
-            <svg viewBox="0 0 24 24" class="nav-icon" style="width:16px;height:16px;"><path d="M15 18l-6-6 6-6"/></svg>
           </button>
+          <nav class="top-nav-links" aria-label="Main sections">
+            <button type="button" class="nav-btn top-nav-btn active" data-view="wardrobe">
+              <span>Wardrobe</span>
+              <span id="nav-wardrobe-count" class="nav-badge top-nav-count">0</span>
+            </button>
+            <button type="button" class="nav-btn top-nav-btn" data-view="calendar"><span>Calendar</span></button>
+            <button type="button" class="nav-btn top-nav-btn" data-view="explore">
+              <span>Explore</span>
+              <span id="nav-explore-tier-badge" class="nav-badge top-nav-tier hidden">T1</span>
+            </button>
+            <button type="button" class="nav-btn top-nav-btn" data-view="stylist"><span>Stylist</span></button>
+            <button type="button" class="nav-btn top-nav-btn" data-view="trip">
+              <span>Trips</span>
+              <span id="nav-trip-tier-badge" class="nav-badge top-nav-tier hidden">T2</span>
+            </button>
+            <button type="button" class="nav-btn top-nav-btn" data-view="saved">
+              <span>Saved</span>
+              <span id="nav-saved-count" class="nav-badge top-nav-count">0</span>
+            </button>
+            <button type="button" class="nav-btn top-nav-btn" data-view="stats"><span>Stats</span></button>
+          </nav>
         </div>
-        <p class="brand-sub">AI Wardrobe Organizer</p>
-      </div>
-
-      <nav class="side-nav">
-        <div class="nav-group-label">Closet</div>
-        <button type="button" class="nav-btn active" data-view="wardrobe">
-          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M4 7h16v13H4zM9 7V5a3 3 0 0 1 6 0v2"/></svg>
-          <span>Wardrobe</span>
-          <span id="nav-wardrobe-count" class="nav-badge">0</span>
-        </button>
-        <button type="button" class="nav-btn" data-view="upload">
-          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M12 5v14M5 12h14"/></svg>
-          <span>Add &amp; Scan</span>
-        </button>
-        <button type="button" class="nav-btn" data-view="calendar">
-          <svg viewBox="0 0 24 24" class="nav-icon"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
-          <span>Calendar</span>
-        </button>
-        <button type="button" class="nav-btn" data-view="saved">
-          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M6 4h12v17l-6-4-6 4z"/></svg>
-          <span>Saved Looks</span>
-          <span id="nav-saved-count" class="nav-badge">0</span>
-        </button>
-
-        <div class="nav-group-label">Style &amp; Plan</div>
-        <button type="button" class="nav-btn" data-view="stylist">
-          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M12 3l2.2 5.3L20 10l-4.5 3.7L17 20l-5-3.2L7 20l1.5-6.3L4 10l5.8-1.7z"/></svg>
-          <span>Outfit Stylist</span>
-        </button>
-        <button type="button" class="nav-btn" data-view="explore">
-          <svg viewBox="0 0 24 24" class="nav-icon"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
-          <span>Explore</span>
-          <span id="nav-explore-tier-badge" class="nav-badge hidden">Tier 1</span>
-        </button>
-        <button type="button" class="nav-btn" data-view="trip">
-          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M4 6h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/></svg>
-          <span>Trip Planner</span>
-          <span id="nav-trip-tier-badge" class="nav-badge hidden">Tier 2</span>
-        </button>
-
-        <div class="nav-group-label">Insights</div>
-        <button type="button" class="nav-btn" data-view="stats">
-          <svg viewBox="0 0 24 24" class="nav-icon"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></svg>
-          <span>Wardrobe Stats</span>
-        </button>
-
-        <div class="nav-group-divider" aria-hidden="true"></div>
-        <button type="button" class="nav-btn nav-btn-utility" data-view="account">
-          <svg viewBox="0 0 24 24" class="nav-icon"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74.02-1.25.4-1.51 1z"/></svg>
-          <span>Settings</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="storage-status-pill" id="sidebar-storage-pill">Local Browser</div>
-        <div class="user-pill">
-          <div id="sidebar-avatar" class="avatar-circle">A</div>
-          <div class="user-pill-meta">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <strong id="sidebar-user-name">User</strong>
-              <span id="sidebar-tier-badge" class="source-pill">Tier 0</span>
-              <span id="sidebar-dev-badge" class="dev-badge hidden">ADMIN</span>
-            </div>
-            <span id="sidebar-ai-mode">Smart Scan Ready</span>
+        <div class="top-nav-right">
+          <div class="top-nav-search-wrap">
+            <svg viewBox="0 0 24 24" class="search-icon" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <input type="search" id="top-wardrobe-search" placeholder="Search wardrobe..." aria-label="Search wardrobe" />
           </div>
+          <button type="button" class="btn btn-primary btn-sm top-nav-add-btn" data-view-jump="upload">+ Add</button>
+          <button type="button" class="nav-btn top-nav-gear-btn" data-view="account" title="Settings" aria-label="Settings">
+            <svg viewBox="0 0 24 24" class="nav-icon" style="width:17px;height:17px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74.02-1.25.4-1.51 1z"/></svg>
+          </button>
+          <span id="sidebar-dev-badge" class="dev-badge top-nav-dev-badge hidden">ADMIN</span>
+          <button type="button" id="sidebar-toggle-btn" class="hidden" aria-hidden="true" tabindex="-1"></button>
         </div>
       </div>
-    </aside>
+    </header>
 
     <!-- Mobile Top Header -->
     <header class="mobile-header">
@@ -320,53 +333,70 @@
     <main class="main-content">
       <!-- 1. WARDROBE CATALOG -->
       <section id="view-wardrobe" class="view active">
-        <div class="view-header">
-          <div>
-            <h2>Your Wardrobe</h2>
-            <p class="view-sub">Saved in <strong id="wardrobe-storage-label">this browser</strong> — tap any piece to view details, edit colors, or build an outfit.</p>
-          </div>
-          <div class="header-actions">
-            <button type="button" id="wardrobe-rescan-all-btn" class="btn btn-secondary">↻ Rescan All (Local Fallback)</button>
-            <button type="button" id="wardrobe-select-mode-btn" class="btn btn-secondary">Select Multiple</button>
-            <button type="button" class="btn btn-primary" data-view-jump="upload">+ Scan New Piece</button>
-          </div>
-        </div>
-
-        <div class="filter-bar">
+        <div class="wardrobe-mobile-search-wrap">
           <div class="search-wrap">
             <svg viewBox="0 0 24 24" class="search-icon" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
             <input type="search" id="wardrobe-search" placeholder="Search navy, linen, jeans, quiet-luxury..." aria-label="Search wardrobe" />
           </div>
-          <div class="wardrobe-sort-group">
-            <label for="wardrobe-sort-bar" class="wardrobe-sort-label">Sort By:</label>
-            <select id="wardrobe-sort-bar" class="wardrobe-sort-select" aria-label="Sort wardrobe">
-              <option value="date">Date Added</option>
-              <option value="name">Name</option>
-              <option value="category">Category</option>
-              <option value="color">Color</option>
-              <option value="worn">Wear Count</option>
-            </select>
-            <button type="button" id="wardrobe-sort-dir-btn" class="btn btn-secondary btn-sm wardrobe-sort-dir-btn" title="Toggle sort order" aria-label="Toggle sort order">↓ Newest</button>
-          </div>
-          <div id="wardrobe-view-toggle" class="wardrobe-view-toggle" role="group" aria-label="Wardrobe layout mode">
-            <button type="button" class="view-toggle-btn active" data-wardrobe-view="grid" aria-pressed="true">Grid</button>
-            <button type="button" class="view-toggle-btn" data-wardrobe-view="list" aria-pressed="false">List</button>
-          </div>
-          <button type="button" id="open-filters-btn" class="btn btn-secondary">
-            <svg viewBox="0 0 24 24" class="nav-icon" style="width:18px;height:18px;" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
-            <span>Filters</span>
-            <span id="active-filter-badge" class="nav-badge hidden">0</span>
-          </button>
         </div>
 
-        <div id="category-chips" class="chip-row" role="tablist" aria-label="Category filter">
-          <button type="button" class="chip active" data-cat="all" role="tab" aria-selected="true">All</button>
-          <button type="button" class="chip" data-cat="tops" role="tab" aria-selected="false">Tops</button>
-          <button type="button" class="chip" data-cat="bottoms" role="tab" aria-selected="false">Bottoms</button>
-          <button type="button" class="chip" data-cat="outerwear" role="tab" aria-selected="false">Outerwear</button>
-          <button type="button" class="chip" data-cat="dresses" role="tab" aria-selected="false">Dresses</button>
-          <button type="button" class="chip" data-cat="shoes" role="tab" aria-selected="false">Shoes</button>
-          <button type="button" class="chip" data-cat="accessories" role="tab" aria-selected="false">Accessories</button>
+        <div class="wardrobe-rail">
+          <div class="wardrobe-rail-left">
+            <div id="category-chips" class="chip-row" role="tablist" aria-label="Category filter">
+              <button type="button" class="chip active" data-cat="all" role="tab" aria-selected="true">All</button>
+              <button type="button" class="chip" data-cat="tops" role="tab" aria-selected="false">Tops</button>
+              <button type="button" class="chip" data-cat="bottoms" role="tab" aria-selected="false">Bottoms</button>
+              <button type="button" class="chip" data-cat="outerwear" role="tab" aria-selected="false">Outerwear</button>
+              <button type="button" class="chip" data-cat="dresses" role="tab" aria-selected="false">Dresses</button>
+              <button type="button" class="chip" data-cat="shoes" role="tab" aria-selected="false">Shoes</button>
+              <button type="button" class="chip" data-cat="accessories" role="tab" aria-selected="false">Accessories</button>
+            </div>
+          </div>
+
+          <div class="wardrobe-rail-right">
+            <div class="wardrobe-sort-inline">
+              <select id="wardrobe-sort-bar" class="wardrobe-sort-select" aria-label="Sort wardrobe">
+                <option value="date">Date Added</option>
+                <option value="name">Name</option>
+                <option value="category">Category</option>
+                <option value="color">Color</option>
+                <option value="worn">Wear Count</option>
+              </select>
+              <button type="button" id="wardrobe-sort-dir-btn" class="btn btn-secondary btn-sm wardrobe-sort-dir-btn" title="Toggle sort order" aria-label="Toggle sort order">↓ Newest</button>
+            </div>
+
+            <button type="button" id="open-filters-btn" class="rail-text-btn">
+              <span>Filters</span>
+              <span id="active-filter-badge" class="nav-badge hidden">0</span>
+            </button>
+
+            <div id="wardrobe-view-toggle" class="rail-icon-toggle" role="group" aria-label="Wardrobe layout mode">
+              <button type="button" class="view-toggle-btn active" data-wardrobe-view="grid" aria-pressed="true" aria-label="Grid view" title="Grid view">
+                <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <rect x="2" y="2" width="5.5" height="5.5" />
+                  <rect x="10.5" y="2" width="5.5" height="5.5" />
+                  <rect x="2" y="10.5" width="5.5" height="5.5" />
+                  <rect x="10.5" y="10.5" width="5.5" height="5.5" />
+                </svg>
+              </button>
+              <button type="button" class="view-toggle-btn" data-wardrobe-view="list" aria-pressed="false" aria-label="List view" title="List view">
+                <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <line x1="2" y1="4" x2="16" y2="4" />
+                  <line x1="2" y1="9" x2="16" y2="9" />
+                  <line x1="2" y1="14" x2="16" y2="14" />
+                </svg>
+              </button>
+            </div>
+
+            <details id="wardrobe-more-menu" class="wardrobe-more-menu">
+              <summary class="rail-more-btn" aria-label="More wardrobe actions" title="More actions">⋯</summary>
+              <div class="wardrobe-more-popover">
+                <button type="button" id="wardrobe-select-mode-btn" class="popover-menu-btn">Select Multiple</button>
+                <button type="button" id="wardrobe-rescan-all-btn" class="popover-menu-btn">↻ Rescan All (Local Fallback)</button>
+                <div class="popover-menu-meta">Saved in <strong id="wardrobe-storage-label">this browser</strong></div>
+              </div>
+            </details>
+          </div>
         </div>
 
         <div id="wardrobe-summary" class="summary-strip"></div>
@@ -1491,352 +1521,403 @@
         <div class="view-header">
           <div>
             <h2>Settings</h2>
-            <p class="view-sub">Appearance, preferences, AI key, and storage.</p>
           </div>
         </div>
 
-        <div class="account-grid">
-          <div class="stack-form">
-            <div class="card stack-form">
-              <h3>Appearance &amp; Themes</h3>
-              <div class="field">
-                <span>Mode</span>
-                <div class="quick-pills" id="theme-pills" role="group" aria-label="Theme mode">
-                  <button type="button" class="pill active" data-theme-choice="light">☀ Light</button>
-                  <button type="button" class="pill" data-theme-choice="dark">☾ Dark</button>
-                  <button type="button" class="pill" data-theme-choice="auto">◐ Auto (Device)</button>
-                </div>
-              </div>
-              <div class="field">
-                <div class="field-label-row">
-                  <span>Color Palettes</span>
-                  <small id="theme-split-status" class="muted hidden"></small>
-                </div>
-                <div id="theme-palette-grid" class="theme-palette-grid" role="radiogroup" aria-label="Color palette"></div>
-              </div>
-              <div class="field">
-                <span>Optional Split Day / Night Pairing</span>
-                <div class="two-col theme-pair-row">
-                  <label class="field">
-                    <span>Light Palette</span>
-                    <select id="theme-light-palette" aria-label="Light mode palette">
-                      <option value="classic">Classic</option>
-                      <option value="plum">Twilight Plum</option>
-                      <option value="tokyo">Tokyo Skyline</option>
-                      <option value="sage">Kyoto Sage</option>
-                    </select>
-                  </label>
-                  <label class="field">
-                    <span>Dark Palette</span>
-                    <select id="theme-dark-palette" aria-label="Dark mode palette">
-                      <option value="classic">Classic</option>
-                      <option value="plum">Twilight Plum</option>
-                      <option value="tokyo">Tokyo Skyline</option>
-                      <option value="sage">Kyoto Sage</option>
-                    </select>
-                  </label>
-                </div>
-                <small class="field-hint">Picking a palette card sets both modes to match. Change either dropdown to pair separate day and night palettes (e.g., Classic by day + Tokyo Skyline at night).</small>
-              </div>
-              <div class="field theme-display-options">
-                <span>Display Options</span>
-                <label class="checkbox-row theme-wells-toggle-row">
-                  <input type="checkbox" id="theme-light-wells-toggle" />
-                  <span class="theme-wells-copy">
-                    <strong>Soft Neutral Garment Tiles</strong>
-                    <small class="field-hint">Use soft light-grey garment tiles (<code>#EAEAE8</code>) in Dark Mode so dark coats, navy pants, and black shoes keep crisp contrast.</small>
-                  </span>
-                </label>
-                <div class="theme-wells-diagram" aria-hidden="true">
-                  <div class="theme-wells-chip">
-                    <span class="theme-wells-swatch" style="background:#32363F;border-color:#4A4F5C;">
-                      <svg viewBox="0 0 24 24" class="theme-wells-garment"><path d="M8 5l4 2 4-2 4 4-2 4-2-1v7H8v-7l-2 1-2-4z" fill="#18181B" stroke="#2D313A" stroke-width="0.8"/></svg>
-                    </span>
-                    <small>#32363F</small>
-                  </div>
-                  <span class="theme-wells-arrow">→</span>
-                  <div class="theme-wells-chip">
-                    <span class="theme-wells-swatch" style="background:#EAEAE8;border-color:#D0D0CC;">
-                      <svg viewBox="0 0 24 24" class="theme-wells-garment"><path d="M8 5l4 2 4-2 4 4-2 4-2-1v7H8v-7l-2 1-2-4z" fill="#18181B" stroke="#D0D0CC" stroke-width="0.5"/></svg>
-                    </span>
-                    <small>#EAEAE8</small>
-                  </div>
-                </div>
-              </div>
-              <div class="field">
-                <span>Explore Lookbook Models</span>
-                <div class="quick-pills" id="setting-explore-gender-pills">
-                  <button type="button" class="pill active" data-explore-gender="female">Female Models</button>
-                  <button type="button" class="pill" data-explore-gender="male">Male Models</button>
-                </div>
-              </div>
-              <div id="setting-custom-model-wrap" class="field">
-                <span>Custom Fashion Trends Model Photo (Optional)</span>
-                <div class="custom-model-setting-row">
-                  <img id="setting-model-photo-thumb" class="setting-model-photo-thumb hidden" src="" alt="Custom model reference" />
-                  <div class="custom-model-setting-actions">
-                    <button type="button" id="setting-upload-model-btn" class="btn btn-sm btn-secondary">Upload Person Photo</button>
-                    <button type="button" id="setting-remove-model-btn" class="btn btn-sm btn-danger hidden">Remove Photo</button>
-                  </div>
-                </div>
-                <small id="setting-model-photo-hint" class="field-hint">Stored only in your own browser or Google Drive. Photo verification uses Free Vision AI ($0); Virtual Try-On uses your Paid/Admin Owner Image Key or a personal Paid Gemini / OpenAI key.</small>
-              </div>
-              <div class="two-col">
-                <label class="field">
-                  <span>Font Size</span>
-                  <select id="set-font-size">
-                    <option value="sm">Small (14px)</option>
-                    <option value="md" selected>Medium (15px)</option>
-                    <option value="lg">Large (17px)</option>
-                    <option value="xl">Extra Large (19px)</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>Default Starting Tab</span>
-                  <select id="set-default-view">
-                    <option value="wardrobe">Wardrobe</option>
-                    <option value="explore">Fashion Trends</option>
-                    <option value="stylist">Outfit Stylist</option>
-                    <option value="calendar">Outfit Calendar</option>
-                    <option value="shopcheck">Shop Check</option>
-                    <option value="stats">Wardrobe Stats</option>
-                  </select>
-                </label>
-              </div>
-              <label class="checkbox-row">
-                <input type="checkbox" id="set-compact-grid" />
-                <span>Compact wardrobe grid (fit more pieces per row)</span>
-              </label>
-            </div>
-
-            <form id="settings-form" class="card stack-form">
-              <h3>Profile, Weather &amp; AI Key</h3>
-              <label class="field">
-                <span>Display Name</span>
-                <input type="text" id="set-name" required />
-              </label>
-              <div class="two-col">
-                <label class="field">
-                  <span>Temperature Unit</span>
-                  <select id="set-unit">
-                    <option value="F">Fahrenheit (°F)</option>
-                    <option value="C">Celsius (°C)</option>
-                  </select>
-                </label>
-                <div class="field">
-                  <span>Default City</span>
-                  <div class="city-autocomplete">
-                    <input type="text" id="set-city" placeholder="Type a city (e.g. sea → Seattle)..." autocomplete="off" aria-autocomplete="list" aria-controls="set-city-suggestions" />
-                    <div id="set-city-suggestions" class="city-suggestions hidden" role="listbox"></div>
-                  </div>
-                </div>
-              </div>
-              <div id="gemini-key-field-wrap" class="ai-providers-stack">
-                <div id="ai-provider-routing" class="ai-provider-routing-grid hidden">
-                  <label class="field">
-                    <span>Active Text &amp; Scan Provider</span>
-                    <select id="set-ai-provider">
-                      <option value="auto">Auto (First Connected)</option>
-                      <option value="gemini">Google Gemini</option>
-                      <option value="openai">ChatGPT (OpenAI)</option>
-                      <option value="claude">Claude (Anthropic)</option>
-                    </select>
-                  </label>
-                  <label class="field">
-                    <span>Active Image Gen Provider</span>
-                    <select id="set-image-provider">
-                      <option value="auto">Auto (OpenAI → Gemini)</option>
-                      <option value="openai">ChatGPT (OpenAI)</option>
-                      <option value="gemini">Google Gemini (Paid Tier)</option>
-                    </select>
-                  </label>
-                </div>
-
-                <!-- GOOGLE GEMINI -->
-                <div class="ai-provider-block" data-ai-provider="gemini">
-                  <div id="gemini-key-saved-card" class="info-banner ai-active-banner hidden">
-                    <div>
-                      <strong>✓ Google Gemini API Key Active</strong>
-                      <div id="gemini-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
-                    </div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                      <button type="button" id="gemini-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
-                      <button type="button" id="gemini-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
-                      <button type="button" id="gemini-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
-                    </div>
-                  </div>
-                  <div id="gemini-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
-                  <div id="gemini-key-empty-card" class="info-banner api-reminder-banner">
-                    <div>
-                      <strong>Google Gemini API Key (Optional)</strong>
-                      <div id="gemini-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">Free Tier for scanning &amp; styling; Paid Tier required for Studio Photos &amp; Try-On.</div>
-                    </div>
-                    <button type="button" id="gemini-open-modal-btn" class="btn btn-sm btn-secondary">+ Add Gemini Key</button>
-                  </div>
-                </div>
-
-                <!-- OPENAI (CHATGPT) -->
-                <div class="ai-provider-block" data-ai-provider="openai">
-                  <div id="openai-key-saved-card" class="info-banner ai-active-banner hidden">
-                    <div>
-                      <strong>✓ ChatGPT (OpenAI) API Key Active</strong>
-                      <div id="openai-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
-                    </div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                      <button type="button" id="openai-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
-                      <button type="button" id="openai-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
-                      <button type="button" id="openai-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
-                    </div>
-                  </div>
-                  <div id="openai-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
-                  <div id="openai-key-empty-card" class="info-banner api-reminder-banner">
-                    <div>
-                      <strong>ChatGPT / OpenAI API Key (Optional)</strong>
-                      <div id="openai-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">Pay-as-you-go API credits (separate from ChatGPT Plus). Supports scanning, styling, Studio Photos &amp; Try-On.</div>
-                    </div>
-                    <button type="button" id="openai-open-modal-btn" class="btn btn-sm btn-secondary">+ Add OpenAI Key</button>
-                  </div>
-                </div>
-
-                <!-- ANTHROPIC (CLAUDE) -->
-                <div class="ai-provider-block" data-ai-provider="claude">
-                  <div id="claude-key-saved-card" class="info-banner ai-active-banner hidden">
-                    <div>
-                      <strong>✓ Claude (Anthropic) API Key Active</strong>
-                      <div id="claude-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
-                    </div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                      <button type="button" id="claude-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
-                      <button type="button" id="claude-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
-                      <button type="button" id="claude-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
-                    </div>
-                  </div>
-                  <div id="claude-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
-                  <div id="claude-key-empty-card" class="info-banner api-reminder-banner">
-                    <div>
-                      <strong>Claude / Anthropic API Key (Optional)</strong>
-                      <div id="claude-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">Pay-as-you-go API credits (separate from Claude Pro). Scanning &amp; styling only (no native image generation).</div>
-                    </div>
-                    <button type="button" id="claude-open-modal-btn" class="btn btn-sm btn-secondary">+ Add Claude Key</button>
-                  </div>
-                </div>
-
-                <details class="ai-specs-details">
-                  <summary>API Specifications, Limitations &amp; Estimated Costs</summary>
-                  <div class="ai-specs-table-wrap">
-                    <table class="ai-specs-table" aria-label="AI provider specifications, limitations, and estimated costs">
-                      <thead>
-                        <tr>
-                          <th>Provider</th>
-                          <th>Models &amp; Specs</th>
-                          <th>Scan / Text Cost (est.)</th>
-                          <th>Studio Photo / Try-On (est.)</th>
-                          <th>Limitations &amp; Billing</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr>
-                          <td><strong>Google Gemini</strong><br /><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
-                          <td><code>gemini-3.5-flash-lite</code> / <code>4-hydrogen</code> / <code>3.1-flash-lite</code> (vision/text); <code>gemini-3.1-flash-lite-image</code> / <code>nano-banana-2.1</code> (1K images)</td>
-                          <td><strong>$0 Free Tier</strong> (~15/min, ~500–1,000/day)<br />Paid: ~$0.25–$0.30/1M in, $1.50–$2.50/1M out (~$0.20–$0.30 per 400 scans)</td>
-                          <td><strong>Paid Tier only:</strong> ~$0.034–$0.04/photo (~$13.60–$16.00 per 400 photos)</td>
-                          <td>Google determines Free vs. Paid Tier at the Google Cloud project level (billed projects charge all calls; no separate free quota on a paid project). Separate from Google One AI Premium. Google may train on Free Tier prompts.</td>
-                        </tr>
-                        <tr>
-                          <td><strong>ChatGPT (OpenAI)</strong><br /><a href="https://openai.com/api/pricing/" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
-                          <td><code>gpt-5-mini</code> / <code>4.1-mini</code> / <code>4o-mini</code> (vision/text); <code>gpt-image-1-mini</code> / <code>gpt-image-1</code> (1024×1024 JPEG, <code>low</code> quality)</td>
-                          <td>~$0.25–$0.40/1M in, $1.60–$2.00/1M out (~$0.21–$0.40 per 400 scans)</td>
-                          <td>~$0.01–$0.05/photo (~$4–$8 low mini, up to ~$16–$20 standard per 400 photos)</td>
-                          <td>No free API tier. Requires prepaid credits at <code>platform.openai.com</code> (<strong>separate from ChatGPT Plus</strong>).</td>
-                        </tr>
-                        <tr>
-                          <td><strong>Claude (Anthropic)</strong><br /><a href="https://docs.anthropic.com/en/docs/about-claude/pricing" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
-                          <td><code>claude-haiku-5-5</code> / <code>sonnet-5-6</code> / <code>haiku-4-5</code> (vision/text only)</td>
-                          <td>Haiku 5.5: ~$0.10/1M in, $0.50/1M out (~$0.07–$0.15 per 400 scans; legacy Haiku 4.5 ~$0.70/400)</td>
-                          <td><strong>Not supported</strong> (no native image generation API)</td>
-                          <td>No free API tier. Requires prepaid credits at <code>console.anthropic.com</code> (<strong>separate from Claude Pro</strong>). Pair with OpenAI or Paid Gemini for images.</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                  <ul class="ai-specs-footnotes">
-                    <li><strong>Free On-Device Cutout ($0):</strong> Runs privately in your browser using quantized <code>briaai/RMBG-1.4</code> (one-time ~44 MB model download cached locally in your browser). Requires no API key, works for Guest, Free, and Claude users, and outputs <code>600×750</code> <code>#F7F7F5</code> blank-background cutouts.</li>
-                    <li><strong>Image sizing specs:</strong> Scans resize to <code>384px</code> JPEG (~755–910 tokens/photo) to cut token cost. Studio Photo references send <code>768px</code> JPEG and save outputs compressed to <code>720px</code> JPEG (~35–55 KB) in your browser or Google Drive.</li>
-                    <li><strong>Billing rules:</strong> Front + Back paired items use <strong>2</strong> studio photo generations; each <strong>Rebuild</strong> uses <strong>1</strong> new generation. Once saved, browsing, filtering, and local outfit matching cost <strong>$0</strong>.</li>
-                    <li><strong>Privacy &amp; Safety tip:</strong> Personal BYOK API keys stay exclusively in your browser or Google Drive (never on Tanuki's server). For Tier 2 (Paid · 100/wk) and Tier 3 (Admin · Unlimited) accounts, the site owner's shared Free Vision &amp; Paid Image keys live encrypted server-side in Cloudflare and are never exposed to the browser. Always set a monthly spend cap (e.g., $5–$20) in your provider's billing console.</li>
-                  </ul>
-                </details>
-              </div>
-              <div id="guest-ai-notice" class="info-banner hidden">
-                <strong>Guest Mode:</strong> Uses built-in Local Smart Scan, $0 Free Browser Cutout, and deterministic outfit rules. Sign in with an allowlisted Google account to connect personal Gemini, ChatGPT (OpenAI), or Claude API keys (or use shared Owner AI on Paid Tier).
-              </div>
-              <button type="submit" class="btn btn-primary">Save Preferences</button>
-            </form>
-          </div>
-
-          <div class="card stack-form">
-            <h3>Account Tier &amp; Where Your Data Lives</h3>
-            <div id="account-tier-banner" class="info-banner"></div>
-            <div id="account-quota-box" class="quota-meter-card hidden" aria-live="polite"></div>
-            <div id="storage-detail-box" class="info-banner"></div>
-
-            <div id="gdrive-upgrade-box" class="stack-form hidden">
-              <button type="button" id="migrate-to-gdrive-btn" class="btn btn-primary">
-                Connect Google Drive &amp; Sync Current Closet
-              </button>
-            </div>
-
-            <div id="gdrive-connected-box" class="action-stack hidden">
-              <button type="button" id="force-gdrive-sync-btn" class="btn btn-primary">↻ Sync Now with Google Drive</button>
-              <button type="button" id="copy-gdrive-to-local-btn" class="btn btn-secondary">Save Backup Copy to Local Browser</button>
-            </div>
-
-            <div class="action-stack">
-              <button type="button" id="account-seed-btn" class="btn btn-secondary">Load 13 Starter Pieces</button>
-              <button type="button" id="export-btn" class="btn btn-secondary">Export Wardrobe Backup (JSON)</button>
-              <label class="btn btn-secondary file-btn">
-                Import Wardrobe Backup (JSON)
-                <input type="file" id="import-input" accept="application/json" class="file-input-hidden" />
-              </label>
-              <button type="button" id="switch-storage-btn" class="btn btn-secondary">Switch Storage / Sign Out</button>
-              <button type="button" id="wipe-local-btn" class="btn btn-danger">Wipe Local Browser Data</button>
-            </div>
-
-            <div id="developer-card" class="dev-panel hidden">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <strong>Admin &amp; Developer Mode Active</strong>
-                <span class="dev-badge">ADMIN</span>
-              </div>
-              <p class="muted" style="margin:6px 0 8px;font-size:0.84rem;">
-                Signed in as <strong id="dev-account-email"></strong>. All feature flags and experimental tools are enabled for this account.
-              </p>
-              <div id="dev-flags-list" class="stat-pill-grid" style="margin-top:0;"></div>
-              <div class="field" style="margin-top:12px;">
-                <span>Admin / Developer Tier Preview</span>
-                <div class="quick-pills" id="dev-tier-pills" role="group" aria-label="Developer tier preview">
-                  <button type="button" class="pill" data-dev-tier="0">Tier 0 (Guest)</button>
-                  <button type="button" class="pill" data-dev-tier="1">Tier 1 (Free)</button>
-                  <button type="button" class="pill" data-dev-tier="2">Tier 2 (Paid · 100/wk)</button>
-                  <button type="button" class="pill active" data-dev-tier="3">Tier 3 (Admin · Unlimited)</button>
-                </div>
-                <small class="field-hint">Preview Tier 0 (Guest), Tier 1 (Free), Tier 2 (Paid · 100/wk owner key throttle), or Tier 3 (Admin · Unlimited with zero throttling).</small>
-              </div>
-              <div id="admin-usage-section" class="admin-usage-section">
-                <div class="admin-usage-head">
-                  <strong>All Users Weekly AI Usage</strong>
-                  <div class="admin-usage-actions">
-                    <button type="button" id="admin-refresh-usage-btn" class="btn btn-sm btn-secondary">↻ Refresh</button>
-                    <button type="button" id="admin-reset-my-quota-btn" class="btn btn-sm btn-secondary">Reset My Counter</button>
-                  </div>
-                </div>
-                <div id="admin-usage-summary" class="stat-pill-grid"></div>
-                <div id="admin-usage-table-wrap" class="admin-usage-wrap">
-                  <p class="admin-usage-empty">Click Refresh to load weekly AI usage across accounts.</p>
-                </div>
-              </div>
-            </div>
-          </div>
+        <div class="settings-subtabs" role="tablist" aria-label="Settings sections">
+          <button type="button" id="settings-tab-basic" class="settings-subtab active" data-settings-tab="basic" role="tab" aria-selected="true" aria-controls="settings-panel-basic">BASIC</button>
+          <button type="button" id="settings-tab-advanced" class="settings-subtab" data-settings-tab="advanced" role="tab" aria-selected="false" aria-controls="settings-panel-advanced">ADVANCED</button>
         </div>
+
+        <form id="settings-form" class="settings-form-shell" novalidate>
+          <!-- BASIC SETTINGS PANEL -->
+          <div id="settings-panel-basic" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-basic">
+            <div class="settings-cols">
+              <div class="settings-col">
+                <section class="settings-section">
+                  <h3>PROFILE &amp; CLOUD SYNC</h3>
+                  <div class="settings-identity-row">
+                    <div id="sidebar-avatar" class="avatar-circle">A</div>
+                    <div class="settings-identity-meta">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <strong id="sidebar-user-name">User</strong>
+                        <span id="sidebar-tier-badge" class="source-pill">Tier 0</span>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <span class="storage-status-pill" id="sidebar-storage-pill">Local Browser</span>
+                        <span id="sidebar-ai-mode" class="muted" style="font-size:0.82rem;">Smart Scan Ready</span>
+                      </div>
+                    </div>
+                  </div>
+                  <label class="field">
+                    <span>Display Name</span>
+                    <input type="text" id="set-name" required />
+                  </label>
+                  <div id="gdrive-upgrade-box" class="stack-form hidden">
+                    <button type="button" id="migrate-to-gdrive-btn" class="btn btn-primary">
+                      Connect Google Drive &amp; Sync Current Closet
+                    </button>
+                  </div>
+                  <div id="gdrive-connected-box" class="action-stack hidden">
+                    <button type="button" id="force-gdrive-sync-btn" class="btn btn-primary">↻ Sync Now with Google Drive</button>
+                    <button type="button" id="copy-gdrive-to-local-btn" class="btn btn-secondary">Save Backup Copy to Local Browser</button>
+                  </div>
+                  <button type="submit" class="btn btn-primary">Save Preferences</button>
+                </section>
+
+                <section class="settings-section">
+                  <h3>WEATHER &amp; LOCATION</h3>
+                  <div class="two-col">
+                    <div class="field">
+                      <span>Default City</span>
+                      <div class="city-autocomplete">
+                        <input type="text" id="set-city" placeholder="Type a city (e.g. sea → Seattle)..." autocomplete="off" aria-autocomplete="list" aria-controls="set-city-suggestions" />
+                        <div id="set-city-suggestions" class="city-suggestions hidden" role="listbox"></div>
+                      </div>
+                    </div>
+                    <label class="field">
+                      <span>Temperature Unit</span>
+                      <select id="set-unit">
+                        <option value="F">Fahrenheit (°F)</option>
+                        <option value="C">Celsius (°C)</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+
+                <section class="settings-section">
+                  <h3>DISPLAY PREFERENCES</h3>
+                  <div class="two-col">
+                    <label class="field">
+                      <span>Font Size</span>
+                      <select id="set-font-size">
+                        <option value="sm">Small (14px)</option>
+                        <option value="md" selected>Medium (15px)</option>
+                        <option value="lg">Large (17px)</option>
+                        <option value="xl">Extra Large (19px)</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Default Starting Tab</span>
+                      <select id="set-default-view">
+                        <option value="wardrobe">Wardrobe</option>
+                        <option value="explore">Fashion Trends</option>
+                        <option value="stylist">Outfit Stylist</option>
+                        <option value="calendar">Outfit Calendar</option>
+                        <option value="shopcheck">Shop Check</option>
+                        <option value="stats">Wardrobe Stats</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="checkbox-row">
+                    <input type="checkbox" id="set-compact-grid" />
+                    <span>Compact wardrobe grid (fit more pieces per row)</span>
+                  </label>
+                  <div class="field">
+                    <span>Explore Lookbook Models</span>
+                    <div class="quick-pills" id="setting-explore-gender-pills">
+                      <button type="button" class="pill active" data-explore-gender="female">Female Models</button>
+                      <button type="button" class="pill" data-explore-gender="male">Male Models</button>
+                    </div>
+                  </div>
+                  <div id="setting-custom-model-wrap" class="field">
+                    <span>Custom Fashion Trends Model Photo (Optional)</span>
+                    <div class="custom-model-setting-row">
+                      <img id="setting-model-photo-thumb" class="setting-model-photo-thumb hidden" src="" alt="Custom model reference" />
+                      <div class="custom-model-setting-actions">
+                        <button type="button" id="setting-upload-model-btn" class="btn btn-sm btn-secondary">Upload Person Photo</button>
+                        <button type="button" id="setting-remove-model-btn" class="btn btn-sm btn-danger hidden">Remove Photo</button>
+                      </div>
+                    </div>
+                    <small id="setting-model-photo-hint" class="field-hint">Stored only in your own browser or Google Drive. Photo verification uses Free Vision AI ($0); Virtual Try-On uses your Paid/Admin Owner Image Key or a personal Paid Gemini / OpenAI key.</small>
+                  </div>
+                </section>
+              </div>
+
+              <div class="settings-col">
+                <section class="settings-section">
+                  <h3>APPEARANCE &amp; THEMES</h3>
+                  <div class="field">
+                    <span>Mode</span>
+                    <div class="quick-pills segmented-mode" id="theme-pills" role="group" aria-label="Theme mode">
+                      <button type="button" class="pill active" data-theme-choice="light">Light</button>
+                      <button type="button" class="pill" data-theme-choice="dark">Dark</button>
+                      <button type="button" class="pill" data-theme-choice="auto">Auto (Device)</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <span>Color Palettes</span>
+                    <div id="theme-palette-grid" class="theme-palette-grid" role="radiogroup" aria-label="Color palette"></div>
+                  </div>
+                  <details class="settings-inline-details">
+                    <summary>Optional Split Day / Night Pairing</summary>
+                    <div class="field" style="margin-top:10px;">
+                      <small id="theme-split-status" class="muted hidden"></small>
+                      <div class="two-col theme-pair-row">
+                        <label class="field">
+                          <span>Light Palette</span>
+                          <select id="theme-light-palette" aria-label="Light mode palette">
+                            <option value="classic">Classic</option>
+                            <option value="plum">Twilight Plum</option>
+                            <option value="tokyo">Tokyo Skyline</option>
+                            <option value="sage">Kyoto Sage</option>
+                          </select>
+                        </label>
+                        <label class="field">
+                          <span>Dark Palette</span>
+                          <select id="theme-dark-palette" aria-label="Dark mode palette">
+                            <option value="classic">Classic</option>
+                            <option value="plum">Twilight Plum</option>
+                            <option value="tokyo">Tokyo Skyline</option>
+                            <option value="sage">Kyoto Sage</option>
+                          </select>
+                        </label>
+                      </div>
+                      <small class="field-hint">Picking a palette card sets both modes to match. Change either dropdown to pair separate day and night palettes (e.g., Classic by day + Tokyo Skyline at night).</small>
+                    </div>
+                  </details>
+                  <div class="field theme-display-options">
+                    <span>Display Options</span>
+                    <label class="checkbox-row theme-wells-toggle-row">
+                      <input type="checkbox" id="theme-light-wells-toggle" />
+                      <span class="theme-wells-copy">
+                        <strong>Soft Neutral Garment Tiles</strong>
+                        <small class="field-hint">Use soft light-grey garment tiles (<code>#EAEAE8</code>) in Dark Mode so dark coats, navy pants, and black shoes keep crisp contrast.</small>
+                      </span>
+                    </label>
+                    <div class="theme-wells-diagram" aria-hidden="true">
+                      <div class="theme-wells-chip">
+                        <span class="theme-wells-swatch" style="background:#32363F;border-color:#4A4F5C;">
+                          <svg viewBox="0 0 24 24" class="theme-wells-garment"><path d="M8 5l4 2 4-2 4 4-2 4-2-1v7H8v-7l-2 1-2-4z" fill="#18181B" stroke="#2D313A" stroke-width="0.8"/></svg>
+                        </span>
+                        <small>#32363F</small>
+                      </div>
+                      <span class="theme-wells-arrow">→</span>
+                      <div class="theme-wells-chip">
+                        <span class="theme-wells-swatch" style="background:#EAEAE8;border-color:#D0D0CC;">
+                          <svg viewBox="0 0 24 24" class="theme-wells-garment"><path d="M8 5l4 2 4-2 4 4-2 4-2-1v7H8v-7l-2 1-2-4z" fill="#18181B" stroke="#D0D0CC" stroke-width="0.5"/></svg>
+                        </span>
+                        <small>#EAEAE8</small>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <!-- ADVANCED SETTINGS PANEL -->
+          <div id="settings-panel-advanced" class="settings-panel hidden" role="tabpanel" aria-labelledby="settings-tab-advanced">
+            <div class="settings-cols">
+              <div class="settings-col">
+                <section class="settings-section">
+                  <h3>ACCOUNT TIER &amp; ACCESS</h3>
+                  <div id="account-tier-banner" class="info-banner"></div>
+                  <div id="storage-detail-box" class="info-banner"></div>
+                </section>
+
+                <section class="settings-section">
+                  <h3>AI QUOTA &amp; BUDGET</h3>
+                  <div id="account-quota-box" class="quota-meter-card hidden" aria-live="polite"></div>
+                </section>
+
+                <section class="settings-section">
+                  <h3>DATA &amp; BACKUP</h3>
+                  <div class="action-stack">
+                    <button type="button" id="account-seed-btn" class="btn btn-secondary">Load 13 Starter Pieces</button>
+                    <button type="button" id="export-btn" class="btn btn-secondary">Export Wardrobe Backup (JSON)</button>
+                    <label class="btn btn-secondary file-btn">
+                      Import Wardrobe Backup (JSON)
+                      <input type="file" id="import-input" accept="application/json" class="file-input-hidden" />
+                    </label>
+                    <button type="button" id="switch-storage-btn" class="btn btn-secondary">Switch Storage / Sign Out</button>
+                    <button type="button" id="wipe-local-btn" class="btn btn-danger">Wipe Local Browser Data</button>
+                  </div>
+                </section>
+              </div>
+
+              <div class="settings-col">
+                <section class="settings-section">
+                  <h3>DEVELOPER API KEYS (BYOK)</h3>
+                  <div id="gemini-key-field-wrap" class="ai-providers-stack">
+                    <div id="ai-provider-routing" class="ai-provider-routing-grid hidden">
+                      <label class="field">
+                        <span>Active Text &amp; Scan Provider</span>
+                        <select id="set-ai-provider">
+                          <option value="auto">Auto (First Connected)</option>
+                          <option value="gemini">Google Gemini</option>
+                          <option value="openai">ChatGPT (OpenAI)</option>
+                          <option value="claude">Claude (Anthropic)</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span>Active Image Gen Provider</span>
+                        <select id="set-image-provider">
+                          <option value="auto">Auto (OpenAI → Gemini)</option>
+                          <option value="openai">ChatGPT (OpenAI)</option>
+                          <option value="gemini">Google Gemini (Paid Tier)</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <!-- GOOGLE GEMINI -->
+                    <div class="ai-provider-block" data-ai-provider="gemini">
+                      <div id="gemini-key-saved-card" class="info-banner ai-active-banner hidden">
+                        <div>
+                          <strong>✓ Google Gemini API Key Active</strong>
+                          <div id="gemini-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
+                        </div>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                          <button type="button" id="gemini-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
+                          <button type="button" id="gemini-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
+                          <button type="button" id="gemini-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
+                        </div>
+                      </div>
+                      <div id="gemini-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
+                      <div id="gemini-key-empty-card" class="info-banner api-reminder-banner">
+                        <div>
+                          <strong>Google Gemini API Key (Optional)</strong>
+                          <div id="gemini-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">Free Tier for scanning &amp; styling; Paid Tier required for Studio Photos &amp; Try-On.</div>
+                        </div>
+                        <button type="button" id="gemini-open-modal-btn" class="btn btn-sm btn-secondary">+ Add Gemini Key</button>
+                      </div>
+                    </div>
+
+                    <!-- OPENAI (CHATGPT) -->
+                    <div class="ai-provider-block" data-ai-provider="openai">
+                      <div id="openai-key-saved-card" class="info-banner ai-active-banner hidden">
+                        <div>
+                          <strong>✓ ChatGPT (OpenAI) API Key Active</strong>
+                          <div id="openai-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
+                        </div>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                          <button type="button" id="openai-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
+                          <button type="button" id="openai-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
+                          <button type="button" id="openai-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
+                        </div>
+                      </div>
+                      <div id="openai-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
+                      <div id="openai-key-empty-card" class="info-banner api-reminder-banner">
+                        <div>
+                          <strong>ChatGPT / OpenAI API Key (Optional)</strong>
+                          <div id="openai-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">Pay-as-you-go API credits (separate from ChatGPT Plus). Supports scanning, styling, Studio Photos &amp; Try-On.</div>
+                        </div>
+                        <button type="button" id="openai-open-modal-btn" class="btn btn-sm btn-secondary">+ Add OpenAI Key</button>
+                      </div>
+                    </div>
+
+                    <!-- ANTHROPIC (CLAUDE) -->
+                    <div class="ai-provider-block" data-ai-provider="claude">
+                      <div id="claude-key-saved-card" class="info-banner ai-active-banner hidden">
+                        <div>
+                          <strong>✓ Claude (Anthropic) API Key Active</strong>
+                          <div id="claude-key-saved-meta" class="muted" style="font-size:0.8rem;margin-top:2px;"></div>
+                        </div>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                          <button type="button" id="claude-test-features-btn" class="btn btn-sm btn-secondary">Test AI Features</button>
+                          <button type="button" id="claude-replace-key-btn" class="btn btn-sm btn-secondary">Use New Key</button>
+                          <button type="button" id="claude-remove-key-btn" class="btn btn-sm btn-danger">Remove Key</button>
+                        </div>
+                      </div>
+                      <div id="claude-feature-check-results" class="gemini-feature-check hidden" aria-live="polite"></div>
+                      <div id="claude-key-empty-card" class="info-banner api-reminder-banner">
+                        <div>
+                          <strong>Claude / Anthropic API Key (Optional)</strong>
+                          <div id="claude-key-status" class="muted" style="font-size:0.8rem;margin-top:2px;">Pay-as-you-go API credits (separate from Claude Pro). Scanning &amp; styling only (no native image generation).</div>
+                        </div>
+                        <button type="button" id="claude-open-modal-btn" class="btn btn-sm btn-secondary">+ Add Claude Key</button>
+                      </div>
+                    </div>
+
+                    <details class="ai-specs-details">
+                      <summary>API Specifications, Limitations &amp; Estimated Costs</summary>
+                      <div class="ai-specs-table-wrap">
+                        <table class="ai-specs-table" aria-label="AI provider specifications, limitations, and estimated costs">
+                          <thead>
+                            <tr>
+                              <th>Provider</th>
+                              <th>Models &amp; Specs</th>
+                              <th>Scan / Text Cost (est.)</th>
+                              <th>Studio Photo / Try-On (est.)</th>
+                              <th>Limitations &amp; Billing</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr>
+                              <td><strong>Google Gemini</strong><br /><a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
+                              <td><code>gemini-3.5-flash-lite</code> / <code>4-hydrogen</code> / <code>3.1-flash-lite</code> (vision/text); <code>gemini-3.1-flash-lite-image</code> / <code>nano-banana-2.1</code> (1K images)</td>
+                              <td><strong>$0 Free Tier</strong> (~15/min, ~500–1,000/day)<br />Paid: ~$0.25–$0.30/1M in, $1.50–$2.50/1M out (~$0.20–$0.30 per 400 scans)</td>
+                              <td><strong>Paid Tier only:</strong> ~$0.034–$0.04/photo (~$13.60–$16.00 per 400 photos)</td>
+                              <td>Google determines Free vs. Paid Tier at the Google Cloud project level (billed projects charge all calls; no separate free quota on a paid project). Separate from Google One AI Premium. Google may train on Free Tier prompts.</td>
+                            </tr>
+                            <tr>
+                              <td><strong>ChatGPT (OpenAI)</strong><br /><a href="https://openai.com/api/pricing/" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
+                              <td><code>gpt-5-mini</code> / <code>4.1-mini</code> / <code>4o-mini</code> (vision/text); <code>gpt-image-1-mini</code> / <code>gpt-image-1</code> (1024×1024 JPEG, <code>low</code> quality)</td>
+                              <td>~$0.25–$0.40/1M in, $1.60–$2.00/1M out (~$0.21–$0.40 per 400 scans)</td>
+                              <td>~$0.01–$0.05/photo (~$4–$8 low mini, up to ~$16–$20 standard per 400 photos)</td>
+                              <td>No free API tier. Requires prepaid credits at <code>platform.openai.com</code> (<strong>separate from ChatGPT Plus</strong>).</td>
+                            </tr>
+                            <tr>
+                              <td><strong>Claude (Anthropic)</strong><br /><a href="https://docs.anthropic.com/en/docs/about-claude/pricing" target="_blank" rel="noopener noreferrer">Pricing ↗</a></td>
+                              <td><code>claude-haiku-5-5</code> / <code>sonnet-5-6</code> / <code>haiku-4-5</code> (vision/text only)</td>
+                              <td>Haiku 5.5: ~$0.10/1M in, $0.50/1M out (~$0.07–$0.15 per 400 scans; legacy Haiku 4.5 ~$0.70/400)</td>
+                              <td><strong>Not supported</strong> (no native image generation API)</td>
+                              <td>No free API tier. Requires prepaid credits at <code>console.anthropic.com</code> (<strong>separate from Claude Pro</strong>). Pair with OpenAI or Paid Gemini for images.</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                      <ul class="ai-specs-footnotes">
+                        <li><strong>Free On-Device Cutout ($0):</strong> Runs privately in your browser using quantized <code>briaai/RMBG-1.4</code> (one-time ~44 MB model download cached locally in your browser). Requires no API key, works for Guest, Free, and Claude users, and outputs <code>600×750</code> <code>#F4F4F4</code> blank-background cutouts.</li>
+                        <li><strong>Image sizing specs:</strong> Scans resize to <code>384px</code> JPEG (~755–910 tokens/photo) to cut token cost. Studio Photo references send <code>768px</code> JPEG and save outputs compressed to <code>720px</code> JPEG (~35–55 KB) in your browser or Google Drive.</li>
+                        <li><strong>Billing rules:</strong> Front + Back paired items use <strong>2</strong> studio photo generations; each <strong>Rebuild</strong> uses <strong>1</strong> new generation. Once saved, browsing, filtering, and local outfit matching cost <strong>$0</strong>.</li>
+                        <li><strong>Privacy &amp; Safety tip:</strong> Personal BYOK API keys stay exclusively in your browser or Google Drive (never on Tanuki's server). For Tier 2 (Paid · 100/wk) and Tier 3 (Admin · Unlimited) accounts, the site owner's shared Free Vision &amp; Paid Image keys live encrypted server-side in Cloudflare and are never exposed to the browser. Always set a monthly spend cap (e.g., $5–$20) in your provider's billing console.</li>
+                      </ul>
+                    </details>
+                  </div>
+                  <div id="guest-ai-notice" class="info-banner hidden">
+                    <strong>Guest Mode:</strong> Uses built-in Local Smart Scan, $0 Free Browser Cutout, and deterministic outfit rules. Sign in with an allowlisted Google account to connect personal Gemini, ChatGPT (OpenAI), or Claude API keys (or use shared Owner AI on Paid Tier).
+                  </div>
+                  <button type="submit" class="btn btn-secondary btn-sm">Save Provider Routing</button>
+                </section>
+              </div>
+
+              <div id="developer-card" class="settings-section settings-span-full dev-panel hidden">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <strong>Admin &amp; Developer Mode Active</strong>
+                  <span class="dev-badge">ADMIN</span>
+                </div>
+                <p class="muted" style="margin:6px 0 8px;font-size:0.84rem;">
+                  Signed in as <strong id="dev-account-email"></strong>. All feature flags and experimental tools are enabled for this account.
+                </p>
+                <div id="dev-flags-list" class="stat-pill-grid" style="margin-top:0;"></div>
+                <div class="field" style="margin-top:12px;">
+                  <span>Admin / Developer Tier Preview</span>
+                  <div class="quick-pills" id="dev-tier-pills" role="group" aria-label="Developer tier preview">
+                    <button type="button" class="pill" data-dev-tier="0">Tier 0 (Guest)</button>
+                    <button type="button" class="pill" data-dev-tier="1">Tier 1 (Free)</button>
+                    <button type="button" class="pill" data-dev-tier="2">Tier 2 (Paid · 100/wk)</button>
+                    <button type="button" class="pill active" data-dev-tier="3">Tier 3 (Admin · Unlimited)</button>
+                  </div>
+                  <small class="field-hint">Preview Tier 0 (Guest), Tier 1 (Free), Tier 2 (Paid · 100/wk owner key throttle), or Tier 3 (Admin · Unlimited with zero throttling).</small>
+                </div>
+                <div id="admin-usage-section" class="admin-usage-section">
+                  <div class="admin-usage-head">
+                    <strong>All Users Weekly AI Usage</strong>
+                    <div class="admin-usage-actions">
+                      <button type="button" id="admin-refresh-usage-btn" class="btn btn-sm btn-secondary">↻ Refresh</button>
+                      <button type="button" id="admin-reset-my-quota-btn" class="btn btn-sm btn-secondary">Reset My Counter</button>
+                    </div>
+                  </div>
+                  <div id="admin-usage-summary" class="stat-pill-grid"></div>
+                  <div id="admin-usage-table-wrap" class="admin-usage-wrap">
+                    <p class="admin-usage-empty">Click Refresh to load weekly AI usage across accounts.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </form>
       </section>
     </main>
 

@@ -1103,7 +1103,7 @@ function applyAppearanceSettings() {
   localStorage.setItem("atelier_compact_grid", compact ? "true" : "false");
   localStorage.setItem("atelier_explore_gender", exploreGender);
 
-  $$("#theme-pills [data-theme-choice], #auth-theme-pills [data-theme-choice]").forEach((btn) => {
+  $$("#theme-pills [data-theme-choice], #auth-theme-pills [data-theme-choice], #gate-theme-pills [data-theme-choice]").forEach((btn) => {
     const btnMode = normalizeModePref(btn.dataset.themeChoice);
     const active = btnMode === resolved.mode;
     btn.classList.toggle("active", active);
@@ -2831,6 +2831,22 @@ function closeMobileMoreSheet() {
   if (btn) btn.setAttribute("aria-expanded", "false");
 }
 
+function setSettingsTab(tab) {
+  const next = tab === "advanced" ? "advanced" : "basic";
+  state.activeSettingsTab = next;
+  const basicTab = $("#settings-tab-basic");
+  const advTab = $("#settings-tab-advanced");
+  const basicPanel = $("#settings-panel-basic");
+  const advPanel = $("#settings-panel-advanced");
+  const isAdv = next === "advanced";
+  basicTab?.classList.toggle("active", !isAdv);
+  basicTab?.setAttribute("aria-selected", String(!isAdv));
+  advTab?.classList.toggle("active", isAdv);
+  advTab?.setAttribute("aria-selected", String(isAdv));
+  basicPanel?.classList.toggle("hidden", isAdv);
+  advPanel?.classList.toggle("hidden", !isAdv);
+}
+
 function switchView(viewName) {
   if (state.activeView === "wardrobe" && viewName !== "wardrobe" && state.wardrobeBackViewIds?.size) {
     state.wardrobeBackViewIds.clear();
@@ -3069,6 +3085,9 @@ function renderWardrobe() {
     const isActive = c.dataset.cat === state.catFilter;
     c.classList.toggle("active", isActive);
     c.setAttribute("aria-selected", String(isActive));
+    if (c.dataset.cat === "all") {
+      c.textContent = `All (${state.wardrobe.length})`;
+    }
   });
 
   if (!state.wardrobeViewMode) {
@@ -7722,10 +7741,31 @@ function bindEvents() {
 
   // Wardrobe filters
   let searchTimer = null;
+  const syncWardrobeSearchInputs = (val, sourceEl) => {
+    const mainSearch = $("#wardrobe-search");
+    const topSearch = $("#top-wardrobe-search");
+    if (mainSearch && sourceEl !== mainSearch) mainSearch.value = val;
+    if (topSearch && sourceEl !== topSearch) topSearch.value = val;
+  };
   $("#wardrobe-search").addEventListener("input", (e) => {
-    state.searchQuery = e.target.value;
+    const val = e.target.value;
+    state.searchQuery = val;
+    syncWardrobeSearchInputs(val, e.target);
     clearTimeout(searchTimer);
     searchTimer = setTimeout(renderWardrobe, 140);
+  });
+  $("#top-wardrobe-search")?.addEventListener("input", (e) => {
+    const val = e.target.value;
+    state.searchQuery = val;
+    syncWardrobeSearchInputs(val, e.target);
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      if (state.activeView !== "wardrobe") {
+        switchView("wardrobe");
+      } else {
+        renderWardrobe();
+      }
+    }, 140);
   });
   $("#open-filters-btn").addEventListener("click", () => {
     $("#filter-modal").classList.remove("hidden");
@@ -7917,7 +7957,24 @@ function bindEvents() {
     card.click();
   });
 
+  const closeWardrobeMoreMenu = () => {
+    const menu = $("#wardrobe-more-menu");
+    if (menu && menu.open) menu.open = false;
+  };
+
+  document.addEventListener("click", (e) => {
+    const menu = $("#wardrobe-more-menu");
+    if (menu && menu.open && !menu.contains(e.target)) {
+      menu.open = false;
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeWardrobeMoreMenu();
+  });
+
   $("#wardrobe-select-mode-btn")?.addEventListener("click", () => {
+    closeWardrobeMoreMenu();
     state.wardrobeSelectMode = !state.wardrobeSelectMode;
     if (!state.wardrobeSelectMode) {
       state.selectedWardrobeIds = new Set();
@@ -8068,6 +8125,7 @@ function bindEvents() {
   }
 
   $("#wardrobe-rescan-all-btn")?.addEventListener("click", () => {
+    closeWardrobeMoreMenu();
     rescanWardrobeItems([...state.wardrobe]);
   });
 
@@ -10247,6 +10305,7 @@ function bindEvents() {
     if (!hasEffectiveTextAi()) {
       toast("Add a Gemini, ChatGPT (OpenAI), or Claude API key in Settings to generate AI Fashion Trends looks.", true);
       switchView("account");
+      setSettingsTab("advanced");
       openAiKeyModal("gemini");
       return;
     }
@@ -10324,6 +10383,7 @@ function bindEvents() {
       if (!hasEffectiveImageAi()) {
         toast("Add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to generate Virtual Try-On images.", true);
         switchView("account");
+        setSettingsTab("advanced");
         openAiKeyModal("openai");
         return;
       }
@@ -10724,15 +10784,22 @@ function bindEvents() {
 
   // Appearance & General Settings (instant live apply + persist)
   document.addEventListener("click", (e) => {
+    const settingsTabBtn = e.target.closest("[data-settings-tab]");
+    if (settingsTabBtn) {
+      setSettingsTab(settingsTabBtn.dataset.settingsTab);
+      return;
+    }
     const jumpGeminiBtn = e.target.closest("[data-jump-gemini-settings]");
     if (jumpGeminiBtn) {
       switchView("account");
+      setSettingsTab("advanced");
       openGeminiKeyModal();
       return;
     }
     const checkGeminiBtn = e.target.closest("[data-check-gemini-features]");
     if (checkGeminiBtn) {
       switchView("account");
+      setSettingsTab("advanced");
       const wrap = $("#gemini-key-field-wrap");
       wrap?.scrollIntoView({ behavior: "smooth", block: "center" });
       const activeImg = getActiveImageProvider();
@@ -10741,6 +10808,15 @@ function bindEvents() {
         runProviderFeatureCheck(targetProv, { silentToast: false });
       }
     }
+  });
+
+  $("#gate-theme-pills")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-theme-choice]");
+    if (!btn) return;
+    const nextMode = normalizeModePref(btn.dataset.themeChoice);
+    state.settings.theme = nextMode;
+    state.settings.theme_mode = nextMode;
+    applyAppearanceSettings();
   });
 
   $("#auth-theme-pills")?.addEventListener("click", (e) => {
@@ -10932,6 +11008,8 @@ function bindEvents() {
     state.settings.name = $("#set-name").value.trim() || "My Wardrobe";
     state.settings.preferred_unit = $("#set-unit").value;
     state.settings.default_city = $("#set-city").value.trim();
+    if ($("#set-ai-provider")) state.settings.ai_provider = $("#set-ai-provider").value;
+    if ($("#set-image-provider")) state.settings.image_provider = $("#set-image-provider").value;
 
     await persistAll();
     syncUserUI();
