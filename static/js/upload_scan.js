@@ -780,22 +780,37 @@ export async function runStagedBatchScan() {
 }
 
 /**
- * Synchronizes the Scan Queue header action buttons ("Save All" / "Clear") with queue state and saving status.
+ * Synchronizes both top and bottom Scan Queue action bars ("Confirm & Add All" / "Discard All") and footer summary with queue state and saving status.
  * @returns {void}
  */
 export function syncQueueHeaderButtons() {
-  const saveAllBtn = $("#save-all-queue-btn");
-  const clearBtn = $("#clear-queue-btn");
+  const saveAllBtns = [$("#save-all-queue-btn"), $("#save-all-queue-bottom-btn")].filter(Boolean);
+  const clearBtns = [$("#clear-queue-btn"), $("#clear-queue-bottom-btn")].filter(Boolean);
+  const footer = $("#scan-queue-footer");
+  const footerSummary = $("#queue-footer-summary");
   const eligibleCount = state.scanQueue.filter((q) => !q?.qualityRejected).length;
-  if (saveAllBtn) {
-    saveAllBtn.disabled = Boolean(state.isSavingQueue) || eligibleCount === 0;
-    saveAllBtn.textContent =
-      eligibleCount > 0
-        ? `Confirm & Add All (${eligibleCount})`
-        : "Confirm & Add All to Wardrobe";
+  const saveLabel =
+    eligibleCount > 0
+      ? `Confirm & Add All (${eligibleCount})`
+      : "Confirm & Add All to Wardrobe";
+  const saveDisabled = Boolean(state.isSavingQueue) || eligibleCount === 0;
+  const clearDisabled = Boolean(state.isSavingQueue) || state.scanQueue.length === 0;
+
+  for (const btn of saveAllBtns) {
+    btn.disabled = saveDisabled;
+    btn.textContent = saveLabel;
   }
-  if (clearBtn) {
-    clearBtn.disabled = Boolean(state.isSavingQueue) || state.scanQueue.length === 0;
+  for (const btn of clearBtns) {
+    btn.disabled = clearDisabled;
+  }
+  if (footer) {
+    footer.classList.toggle("hidden", state.scanQueue.length === 0);
+  }
+  if (footerSummary) {
+    footerSummary.textContent =
+      eligibleCount > 0
+        ? `${eligibleCount} ${eligibleCount === 1 ? "piece" : "pieces"} ready to add to your wardrobe.`
+        : "Resolve flagged items above before adding.";
   }
 }
 

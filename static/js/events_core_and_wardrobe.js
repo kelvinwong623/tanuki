@@ -2250,15 +2250,26 @@ export function bindCoreAndWardrobeEvents() {
     }
   });
 
-  $("#clear-queue-btn").addEventListener("click", () => {
-    if (!state.scanQueue.length) return;
+  /**
+   * Prompts for confirmation and discards every item currently staged in the Scan Queue.
+   * @returns {void}
+   */
+  const discardScanQueue = () => {
+    if (!state.scanQueue.length || state.isSavingQueue) return;
     if (!confirm(`Discard all ${state.scanQueue.length} scanned pieces without saving?`)) return;
     state.scanQueue = [];
     renderScanQueue();
     toast("Cleared scan queue.");
+  };
+
+  $("#clear-queue-btn")?.addEventListener("click", discardScanQueue);
+  $("#clear-queue-bottom-btn")?.addEventListener("click", discardScanQueue);
+
+  $("#save-all-queue-btn")?.addEventListener("click", async () => {
+    await saveAllQueueItems();
   });
 
-  $("#save-all-queue-btn").addEventListener("click", async () => {
+  $("#save-all-queue-bottom-btn")?.addEventListener("click", async () => {
     await saveAllQueueItems();
   });
 

@@ -433,6 +433,9 @@ console.log("GDRIVE_RETRY_SERIAL_OK");
             'id="wardrobe-color-filters"',
             'id="clear-color-filters-btn"',
             'Confirm &amp; Add All to Wardrobe',
+            'id="scan-queue-footer"',
+            'id="save-all-queue-bottom-btn"',
+            'id="clear-queue-bottom-btn"',
         ):
             self.assertIn(required_html, html)
 
@@ -445,6 +448,8 @@ console.log("GDRIVE_RETRY_SERIAL_OK");
             "isSavingQueue:",
             "colorFilters:",
             "if (state.blockingSaveActive) return;",
+            "#save-all-queue-bottom-btn",
+            "#clear-queue-bottom-btn",
         ):
             self.assertIn(required_js, app_js)
 

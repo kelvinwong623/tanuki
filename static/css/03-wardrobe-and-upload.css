@@ -370,6 +370,30 @@
   display: grid;
   gap: 16px;
 }
+.queue-footer {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.queue-footer.hidden {
+  display: none;
+}
+.queue-footer-summary {
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.queue-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .queue-card {
   background: var(--surface);
   border: 1px solid var(--border);

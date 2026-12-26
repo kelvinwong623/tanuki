@@ -198,6 +198,22 @@
   .stylist-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .queue-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .queue-footer-actions {
+    width: 100%;
+  }
+
+  .queue-footer-actions .btn {
+    min-height: 44px;
+    flex: 1 1 auto;
+    justify-content: center;
+    text-align: center;
+  }
 }
 
 @media (max-width: 560px) {
