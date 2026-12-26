@@ -1356,6 +1356,7 @@ export function syncUserUI() {
   $("#save-provider-routing-btn")?.classList.toggle("hidden", isGuest || connectedProviders.length === 0);
   if ($("#set-ai-provider")) $("#set-ai-provider").value = s.ai_provider || "auto";
   if ($("#set-image-provider")) $("#set-image-provider").value = s.image_provider || "auto";
+  actions.refreshSettingsDirtyState?.();
 
   for (const prov of ["gemini", "openai", "claude"]) {
     const keyVal = getProviderKey(prov);
@@ -1384,6 +1385,9 @@ export function syncUserUI() {
   $("#temp-unit-label").textContent = s.preferred_unit === "C" ? "°C" : "°F";
   if (s.default_city && !$("#wx-city").value) {
     $("#wx-city").value = s.default_city;
+  }
+  if (state.activeView === "stylist") {
+    actions.ensureStylistWeatherLoaded?.();
   }
 
   $("#ai-status-banner").innerHTML = hasPersonalText

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from app.color_utils import normalize_color_list
 from app.stylist import _dispatch
 from app.stylist.constants import CATEGORIES, CLAUDE_NO_IMAGE_ERROR, DEFAULT_SUBCATEGORIES
+from app.stylist.outfits import _infer_top_layer_role
 from app.stylist.providers import (
     _is_paid_tier_message,
     _resolve_image_provider,
@@ -62,6 +63,46 @@ def _normalize_subcategory(cat: str, raw_subcat: str) -> str:
             return opt
 
     return " ".join(w.capitalize() if w.islower() else w for w in cleaned.split())
+
+
+def _infer_is_base_layer(
+    category: str,
+    subcategory: str = "",
+    name: str = "",
+    fabric: str = "",
+    explicit: Any = None,
+) -> Optional[bool]:
+    """Infer whether a top garment is worn directly against the skin as a base layer.
+
+    Returns ``None`` for non-``"tops"`` categories. Honors strict boolean ``explicit``
+    values when provided; otherwise returns ``True`` only for base-keyword tops and
+    ``False`` for midlayers, versatile button-ups, jackets/coats, or unknown tops.
+
+    Args:
+        category: Normalized garment category string.
+        subcategory: Normalized subcategory label.
+        name: Garment display title.
+        fabric: Garment fabric description.
+        explicit: Optional raw ``is_base_layer`` value from AI or user input.
+
+    Returns:
+        ``True`` for base-layer tops, ``False`` for all other tops, or ``None`` for non-tops.
+    """
+    if category != "tops":
+        return None
+    if isinstance(explicit, bool):
+        return explicit
+    return (
+        _infer_top_layer_role(
+            {
+                "category": category,
+                "subcategory": subcategory,
+                "name": name,
+                "fabric": fabric,
+            }
+        )
+        == "base"
+    )
 
 
 def _normalize_garment_fields(raw: Dict[str, Any], fallback_hex: str = "#3F3F46") -> Dict[str, Any]:
@@ -136,16 +177,41 @@ def _normalize_garment_fields(raw: Dict[str, Any], fallback_hex: str = "#3F3F46"
     if isinstance(style_tags, str):
         style_tags = [t.strip().lower() for t in style_tags.split(",") if t.strip()]
 
+    name = str(raw.get("name") or f"{primary_color} {subcat}").strip()[:80]
+    fabric = str(raw.get("fabric") or ("Leather" if cat in ("shoes", "accessories") else "Cotton")).strip()[:40]
+    raw_layer_role = str(raw.get("layer_role") or "").strip().lower()
+    raw_is_base = raw.get("is_base_layer")
+    if cat != "tops":
+        layer_role = ""
+        is_base_layer: Optional[bool] = None
+    else:
+        layer_role = _infer_top_layer_role(
+            {
+                "category": cat,
+                "subcategory": subcat,
+                "name": name,
+                "fabric": fabric,
+                "layer_role": raw_layer_role,
+                "is_base_layer": raw_is_base,
+            }
+        )
+        if isinstance(raw_is_base, bool):
+            is_base_layer = raw_is_base
+        else:
+            is_base_layer = layer_role == "base"
+
     return {
-        "name": str(raw.get("name") or f"{primary_color} {subcat}").strip()[:80],
+        "name": name,
         "brand": str(raw.get("brand") or "").strip()[:50],
         "category": cat,
         "subcategory": subcat,
+        "layer_role": layer_role,
+        "is_base_layer": is_base_layer,
         "colors": colors,
         "primary_color": primary_color[:40],
         "primary_hex": primary_hex.upper(),
         "pattern": str(raw.get("pattern") or "Solid").strip()[:40],
-        "fabric": str(raw.get("fabric") or ("Leather" if cat in ("shoes", "accessories") else "Cotton")).strip()[:40],
+        "fabric": fabric,
         "fit": "" if cat in ("shoes", "accessories") else str(raw.get("fit") or "Regular").strip()[:30],
         "formality": formality,
         "seasons": valid_seasons,
@@ -353,6 +419,7 @@ def _build_garment_scan_prompt(
         '"fabric":"e.g. Cotton,Denim,Wool,Linen,Leather,Nylon",'
         '"fit":"Slim|Regular|Relaxed|Oversized|Tailored|Boxy|Straight|Wide; \\"\\" for shoes/accessories",'
         '"formality":1-5 (1=lounge,3=smart-casual,5=formal),'
+        '"layer_role":"base|midlayer|both|solo (for tops only: base=worn against skin like T-shirt/tank/polo/blouse/thermal, midlayer=sweater/hoodie/cardigan/overshirt/jacket/coat, both=button-up/flannel/turtleneck, solo=standalone; \\"\\" for non-tops)",'
         '"seasons":["subset:spring,summer,fall,winter"],'
         '"temp_min_f":min F int,'
         '"temp_max_f":max F int,'
@@ -480,8 +547,33 @@ def analyze_garment(
             if clean_user_cat and not ai_raw.get("category"):
                 ai_raw["category"] = clean_user_cat
             normalized = _normalize_garment_fields(ai_raw, fallback_hex=dominant_hex)
-            if clean_user_cat:
+            if clean_user_cat and normalized.get("category") != clean_user_cat:
                 normalized["category"] = clean_user_cat
+                normalized["layer_role"] = (
+                    _infer_top_layer_role(
+                        {
+                            "category": clean_user_cat,
+                            "subcategory": normalized["subcategory"],
+                            "name": normalized["name"],
+                            "fabric": normalized["fabric"],
+                            "layer_role": ai_raw.get("layer_role"),
+                            "is_base_layer": ai_raw.get("is_base_layer"),
+                        }
+                    )
+                    if clean_user_cat == "tops"
+                    else ""
+                )
+                normalized["is_base_layer"] = (
+                    _infer_is_base_layer(
+                        clean_user_cat,
+                        subcategory=normalized["subcategory"],
+                        name=normalized["name"],
+                        fabric=normalized["fabric"],
+                        explicit=ai_raw.get("is_base_layer"),
+                    )
+                    if clean_user_cat == "tops"
+                    else None
+                )
             normalized["quality_ok"] = True
             normalized["ai_source"] = provider
             normalized["ai_confidence"] = 0.94
@@ -522,6 +614,24 @@ def analyze_garment(
             local_res["category"] = clean_user_cat
             local_res["subcategory"] = DEFAULT_SUBCATEGORIES.get(clean_user_cat, ["Item"])[0]
             local_res["name"] = f"{local_res['primary_color']} {local_res['subcategory']}"
+            local_res["layer_role"] = (
+                _infer_top_layer_role(
+                    {
+                        "category": clean_user_cat,
+                        "subcategory": local_res["subcategory"],
+                        "name": local_res["name"],
+                        "fabric": local_res["fabric"],
+                    }
+                )
+                if clean_user_cat == "tops"
+                else ""
+            )
+            local_res["is_base_layer"] = _infer_is_base_layer(
+                clean_user_cat,
+                subcategory=local_res["subcategory"],
+                name=local_res["name"],
+                fabric=local_res["fabric"],
+            )
         if clean_user_cat in ("shoes", "accessories"):
             local_res["fit"] = ""
             if local_res.get("fabric") == "Cotton":

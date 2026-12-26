@@ -5,6 +5,7 @@
 
 import { normalizeColorList } from "../color_utils.js";
 import { CATEGORIES, CLAUDE_NO_IMAGE_ERROR, DEFAULT_SUBCATEGORIES } from "./constants.js";
+import { inferTopLayerRole } from "./outfits.js";
 import {
   callAiImageWithError,
   callAiWithError,
@@ -53,6 +54,31 @@ export function normalizeSubcategory(cat, rawSubcat) {
     .split(/\s+/)
     .map((w) => (w === w.toLowerCase() ? w.charAt(0).toUpperCase() + w.slice(1) : w))
     .join(" ");
+}
+
+/**
+ * Infer whether a top garment is worn directly against the skin as a base layer.
+ * Returns `null` for non-`"tops"` categories. Honors strict boolean `explicit`
+ * values when provided; otherwise returns `true` only for base-keyword tops and
+ * `false` for midlayers, versatile button-ups, jackets/coats, or unknown tops.
+ * @param {string} category - Normalized garment category string.
+ * @param {string} [subcategory=""] - Normalized subcategory label.
+ * @param {string} [name=""] - Garment display title.
+ * @param {string} [fabric=""] - Garment fabric description.
+ * @param {unknown} [explicit=undefined] - Optional raw `is_base_layer` value from AI or user input.
+ * @returns {boolean|null} `true` for base-layer tops, `false` for all other tops, or `null` for non-tops.
+ */
+export function inferIsBaseLayer(category, subcategory = "", name = "", fabric = "", explicit = undefined) {
+  if (category !== "tops") return null;
+  if (typeof explicit === "boolean") return explicit;
+  return (
+    inferTopLayerRole({
+      category,
+      subcategory,
+      name,
+      fabric,
+    }) === "base"
+  );
 }
 
 /**
@@ -116,16 +142,36 @@ export function normalizeGarmentFields(raw, fallbackHex = "#3F3F46") {
     styleTags = styleTags.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean);
   }
 
+  const name = String(raw.name || `${primaryColor} ${subcat}`).trim().slice(0, 80);
+  const fabric = String(raw.fabric || (["shoes", "accessories"].includes(cat) ? "Leather" : "Cotton")).trim().slice(0, 40);
+  const rawLayerRole = String(raw.layer_role || "").trim().toLowerCase();
+  const rawIsBase = raw.is_base_layer;
+  let layerRole = "";
+  let isBaseLayer = null;
+  if (cat === "tops") {
+    layerRole = inferTopLayerRole({
+      category: cat,
+      subcategory: subcat,
+      name,
+      fabric,
+      layer_role: rawLayerRole,
+      is_base_layer: rawIsBase,
+    });
+    isBaseLayer = typeof rawIsBase === "boolean" ? rawIsBase : layerRole === "base";
+  }
+
   return {
-    name: String(raw.name || `${primaryColor} ${subcat}`).trim().slice(0, 80),
+    name,
     brand: String(raw.brand || "").trim().slice(0, 50),
     category: cat,
     subcategory: subcat,
+    layer_role: layerRole,
+    is_base_layer: isBaseLayer,
     colors,
     primary_color: primaryColor.slice(0, 40),
     primary_hex: primaryHex.toUpperCase(),
     pattern: String(raw.pattern || "Solid").trim().slice(0, 40),
-    fabric: String(raw.fabric || (["shoes", "accessories"].includes(cat) ? "Leather" : "Cotton")).trim().slice(0, 40),
+    fabric,
     fit: ["shoes", "accessories"].includes(cat) ? "" : String(raw.fit || "Regular").trim().slice(0, 30),
     formality,
     seasons: validSeasons,
@@ -326,6 +372,7 @@ export function buildGarmentScanPrompt({
     '"fabric":"e.g. Cotton,Denim,Wool,Linen,Leather,Nylon",' +
     '"fit":"Slim|Regular|Relaxed|Oversized|Tailored|Boxy|Straight|Wide; \\"\\" for shoes/accessories",' +
     '"formality":1-5 (1=lounge,3=smart-casual,5=formal),' +
+    '"layer_role":"base|midlayer|both|solo (for tops only: base=worn against skin like T-shirt/tank/polo/blouse/thermal, midlayer=sweater/hoodie/cardigan/overshirt/jacket/coat, both=button-up/flannel/turtleneck, solo=standalone; \\"\\" for non-tops)",' +
     '"seasons":["subset:spring,summer,fall,winter"],' +
     '"temp_min_f":min F int,' +
     '"temp_max_f":max F int,' +
@@ -450,7 +497,30 @@ export async function analyzeGarment({
       }
       if (cleanUserCat && !aiRaw.category) aiRaw.category = cleanUserCat;
       const normalized = normalizeGarmentFields(aiRaw, dominantHex);
-      if (cleanUserCat) normalized.category = cleanUserCat;
+      if (cleanUserCat && normalized.category !== cleanUserCat) {
+        normalized.category = cleanUserCat;
+        normalized.layer_role =
+          cleanUserCat === "tops"
+            ? inferTopLayerRole({
+                category: cleanUserCat,
+                subcategory: normalized.subcategory,
+                name: normalized.name,
+                fabric: normalized.fabric,
+                layer_role: aiRaw.layer_role,
+                is_base_layer: aiRaw.is_base_layer,
+              })
+            : "";
+        normalized.is_base_layer =
+          cleanUserCat === "tops"
+            ? inferIsBaseLayer(
+                cleanUserCat,
+                normalized.subcategory,
+                normalized.name,
+                normalized.fabric,
+                aiRaw.is_base_layer
+              )
+            : null;
+      }
       normalized.quality_ok = true;
       normalized.ai_source = provider;
       normalized.ai_confidence = 0.94;
@@ -493,6 +563,21 @@ export async function analyzeGarment({
       localRes.category = cleanUserCat;
       localRes.subcategory = DEFAULT_SUBCATEGORIES[cleanUserCat]?.[0] || localRes.subcategory;
       localRes.name = `${localRes.primary_color} ${localRes.subcategory}`;
+      localRes.layer_role =
+        cleanUserCat === "tops"
+          ? inferTopLayerRole({
+              category: cleanUserCat,
+              subcategory: localRes.subcategory,
+              name: localRes.name,
+              fabric: localRes.fabric,
+            })
+          : "";
+      localRes.is_base_layer = inferIsBaseLayer(
+        cleanUserCat,
+        localRes.subcategory,
+        localRes.name,
+        localRes.fabric
+      );
     }
     if (["shoes", "accessories"].includes(cleanUserCat)) {
       localRes.fit = "";

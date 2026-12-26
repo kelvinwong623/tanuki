@@ -628,6 +628,11 @@ export async function runStagedBatchScan() {
             original_hash: staged.front.originalHash || "",
             fingerprint: staged.front.fingerprint,
             ...analysis,
+            layer_role: resolveCanonicalTopLayerRole(
+              analysis.category || staged.userCategory || "tops",
+              analysis.layer_role,
+              analysis.is_base_layer
+            ),
             usedQuotaFallback: fellBackFromAi,
             colors: normalizeItemColors(analysis),
             clarificationQuestion: analysis.clarification_question || "",
@@ -1215,6 +1220,24 @@ export function syncQueueDomFieldsToState(idx) {
   return item;
 }
 
+const CANONICAL_TOP_LAYER_ROLES = new Set(["base", "midlayer", "both", "solo"]);
+
+/**
+ * Resolves a canonical `layer_role` string for a top item (`"base"`, `"midlayer"`, `"both"`, `"solo"`, or `""`).
+ * Derives from legacy boolean `is_base_layer` only when `layer_role` is missing or unrecognized.
+ * @param {string} category - Garment category identifier.
+ * @param {string|null|undefined} rawLayerRole - Explicit `layer_role` value from analysis or queue state.
+ * @param {boolean|null|undefined} rawIsBaseLayer - Optional legacy `is_base_layer` flag.
+ * @returns {string} Canonical `layer_role` for tops, or `""` for non-tops.
+ */
+function resolveCanonicalTopLayerRole(category, rawLayerRole, rawIsBaseLayer) {
+  if (String(category || "").trim().toLowerCase() !== "tops") return "";
+  const normalized = String(rawLayerRole || "").trim().toLowerCase();
+  if (CANONICAL_TOP_LAYER_ROLES.has(normalized)) return normalized;
+  if (typeof rawIsBaseLayer === "boolean") return rawIsBaseLayer ? "base" : "midlayer";
+  return "";
+}
+
 /**
  * Builds a complete, schema-upgraded wardrobe item object from a Scan Queue entry and registers any custom subcategory.
  * @param {number} idx - Zero-based index in `state.scanQueue`.
@@ -1245,6 +1268,11 @@ export async function buildWardrobeItemFromQueueEntry(idx, { skipSubcatPersist =
     pattern: edited.pattern || (colors.length > 1 ? "Multi-Tone" : "Solid"),
     fabric: edited.fabric || getDefaultMaterial(edited.category),
     fit: categoryUsesFit(edited.category) ? (edited.fit || "Regular") : "",
+    layer_role: resolveCanonicalTopLayerRole(
+      edited.category,
+      edited.layer_role,
+      edited.is_base_layer
+    ),
     formality: Number(edited.formality) || 2,
     seasons: edited.seasons || ["spring", "fall"],
     temp_min_f: Number(edited.temp_min_f) || 50,

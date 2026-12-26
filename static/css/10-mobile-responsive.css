@@ -214,6 +214,62 @@
     justify-content: center;
     text-align: center;
   }
+
+  .settings-save-bar {
+    top: calc(54px + env(safe-area-inset-top, 0px));
+    padding: 10px 12px;
+    gap: 8px;
+  }
+
+  .settings-save-actions {
+    width: 100%;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .settings-save-actions .btn {
+    min-height: 40px;
+  }
+
+  .stylist-formality-row {
+    padding: 10px;
+    gap: 6px;
+  }
+
+  .stylist-formality-label {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .stylist-refine-bar {
+    padding: 12px;
+    gap: 8px;
+  }
+
+  .stylist-refine-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .stylist-refine-row .btn {
+    min-height: 42px;
+    width: 100%;
+    justify-content: center;
+  }
+
+  .stylist-refine-chips {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .stylist-refine-chips .pill,
+  .stylist-refine-chips button {
+    flex-shrink: 0;
+    min-height: 36px;
+  }
 }
 
 @media (max-width: 560px) {

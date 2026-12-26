@@ -415,6 +415,7 @@
             <details id="wardrobe-more-menu" class="wardrobe-more-menu">
               <summary class="rail-more-btn" aria-label="More wardrobe actions" title="More actions">⋯</summary>
               <div class="wardrobe-more-popover">
+                <button type="button" id="wardrobe-more-base-tops-btn" class="popover-menu-btn">Review Top Roles (Base / Layer)</button>
                 <button type="button" id="wardrobe-rescan-all-btn" class="popover-menu-btn">↻ Rescan All (Basic Scan)</button>
                 <div class="popover-menu-meta">Saved in <strong id="wardrobe-storage-label">this browser</strong></div>
               </div>
@@ -430,6 +431,14 @@
             <button type="button" id="wardrobe-rescan-stale-btn" class="btn btn-sm btn-primary">↻ Rescan Stale Pieces</button>
             <button type="button" id="wardrobe-select-stale-btn" class="btn btn-sm btn-secondary">Select Stale</button>
             <button type="button" id="wardrobe-sync-btn" class="btn btn-sm btn-ghost">Fill Defaults (No Scan)</button>
+          </div>
+        </div>
+
+        <div id="wardrobe-base-tops-banner" class="info-banner wardrobe-sync-banner hidden" style="margin-bottom:14px;">
+          <span id="wardrobe-base-tops-text"></span>
+          <div class="wardrobe-sync-actions">
+            <button type="button" id="wardrobe-review-base-tops-btn" class="btn btn-sm btn-primary">Review Top Roles</button>
+            <button type="button" id="wardrobe-base-tops-dismiss-btn" class="btn btn-sm btn-ghost">Later</button>
           </div>
         </div>
 
@@ -825,6 +834,12 @@
             </div>
           </div>
 
+          <div class="stylist-formality-row">
+            <label class="stylist-formality-label" for="stylist-formality-slider">Formality</label>
+            <input type="range" id="stylist-formality-slider" class="stylist-formality-slider" min="0" max="5" step="1" value="0" aria-label="Target formality level" />
+            <span id="stylist-formality-value" class="stylist-formality-value">Auto (Match Occasion)</span>
+          </div>
+
           <div id="stylist-advanced-panel" class="stylist-advanced-panel hidden">
             <div class="control-block">
               <label class="field">
@@ -884,7 +899,7 @@
                 </select>
               </label>
               <label class="field">
-                <span>Current Fashion Trend Direction</span>
+                <span>Style Vibe (Optional)</span>
                 <select id="trend-select"></select>
               </label>
             </div>
@@ -911,6 +926,26 @@
         <div id="stylist-about-me-bar" class="stylist-about-bar hidden" aria-live="polite">
           <div class="stylist-about-tags" id="stylist-about-tags"></div>
           <button type="button" id="stylist-edit-about-me-btn" class="btn btn-sm btn-ghost">Edit About Me →</button>
+        </div>
+
+        <div id="stylist-refine-bar" class="stylist-refine-bar hidden" role="region" aria-label="Restyle outfits with feedback">
+          <div class="stylist-refine-head">
+            <strong>Not quite right? Nudge the Stylist</strong>
+            <span id="stylist-refine-active-pill" class="stylist-refine-active-pill hidden"></span>
+          </div>
+          <div class="stylist-refine-row">
+            <input type="text" id="stylist-refine-input" placeholder="e.g. Too formal — no collared shirts, warmer layers, all black, relaxed fit..." aria-label="Restyle feedback for AI Stylist" />
+            <button type="button" id="stylist-restyle-btn" class="btn btn-primary btn-sm">Restyle</button>
+            <button type="button" id="stylist-refine-clear-btn" class="btn btn-secondary btn-sm hidden">Clear</button>
+          </div>
+          <div class="quick-pills stylist-refine-chips" id="stylist-refine-chips" role="group" aria-label="Quick restyle nudges">
+            <button type="button" class="pill" data-refine-nudge="Less formal, no collared shirts">Less formal / no collar</button>
+            <button type="button" class="pill" data-refine-nudge="More dressed up and sharper">More dressed up</button>
+            <button type="button" class="pill" data-refine-nudge="Relaxed oversized fit">Relaxed fit</button>
+            <button type="button" class="pill" data-refine-nudge="Warmer cozy layers">Warmer layers</button>
+            <button type="button" class="pill" data-refine-nudge="Dark minimal palette">Dark / minimal</button>
+            <button type="button" class="pill" data-refine-nudge="Brighter colors">Brighter colors</button>
+          </div>
         </div>
 
         <div id="stylist-results" class="stylist-results"></div>
@@ -1658,6 +1693,20 @@
         </div>
 
         <form id="settings-form" class="settings-form-shell" novalidate>
+          <div id="settings-save-bar" class="settings-save-bar" role="region" aria-label="Settings save actions">
+            <div class="settings-save-status">
+              <span id="settings-dirty-dot" class="settings-dirty-dot" aria-hidden="true"></span>
+              <div class="settings-save-copy">
+                <strong id="settings-dirty-status">All preferences saved</strong>
+                <span id="settings-dirty-list" class="settings-dirty-list">Changes to display, appearance, or profile will highlight clearly.</span>
+              </div>
+            </div>
+            <div class="settings-save-actions">
+              <button type="button" id="settings-discard-btn" class="btn btn-secondary btn-sm hidden">Discard</button>
+              <button type="submit" id="settings-save-btn" class="btn btn-primary btn-sm">Save Preferences</button>
+            </div>
+          </div>
+
           <!-- BASIC SETTINGS PANEL -->
           <div id="settings-panel-basic" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-basic">
             <div class="settings-cols">
@@ -1945,7 +1994,7 @@
             </div>
             <div class="settings-basic-footer" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:20px;padding-top:16px;border-top:1px solid var(--border);">
               <small class="muted">Appearance &amp; display toggles save automatically; click Save Preferences for name, city, unit, and About Me.</small>
-              <button type="submit" class="btn btn-primary">Save Preferences</button>
+              <button type="submit" id="settings-save-bottom-btn" class="btn btn-primary">Save Preferences</button>
             </div>
           </div>
 
@@ -2124,6 +2173,92 @@
                   <button type="submit" id="save-provider-routing-btn" class="btn btn-secondary btn-sm hidden">Save Provider Routing</button>
                 </section>
               </div>
+
+              <section id="settings-metadata-guide" class="settings-section settings-span-full" aria-labelledby="settings-metadata-guide-heading">
+                <div class="settings-about-head">
+                  <div>
+                    <h3 id="settings-metadata-guide-heading" class="settings-section-label">GARMENT METADATA GUIDE</h3>
+                    <p class="view-sub" style="margin:4px 0 0;">Reference for all 15 piece fields saved on each garment and how the AI &amp; Outfit Stylist use them when building looks, checking weather fit, and layering tops.</p>
+                  </div>
+                </div>
+                <div class="metadata-guide-grid">
+                  <div class="metadata-guide-item">
+                    <strong>Colors</strong>
+                    <p>Main body color plus any accent, trim, or secondary shades.</p>
+                    <small>Used for color-harmony pairing, neutral balance, Shop Check overlap detection, and color filter chips.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Piece Name</strong>
+                    <p>Short descriptive label (e.g. <em>Navy Heavyweight Crewneck Tee</em>).</p>
+                    <small>Used for search, outfit card titles, AI prompt context, and duplicate checking.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Brand</strong>
+                    <p>Optional maker or label (e.g. <em>Uniqlo, Nike, Patagonia</em>).</p>
+                    <small>Enables brand filtering, stats breakdown, and brand-aware styling context.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Category</strong>
+                    <p>One of Tops, Bottoms, Outerwear, Dresses, Shoes, or Accessories.</p>
+                    <small>Determines outfit slots, layering rules, fit/material labels, and whether Back photos are suggested.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Subcategory</strong>
+                    <p>Specific garment type (e.g. <em>T-Shirt, Chinos, Trench Coat, Sneakers</em>).</p>
+                    <small>Guides silhouette balance, occasion matching, and automatic Top Role detection.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Top Role (Base / Layer / Both / Solo)</strong>
+                    <p>Tops only: <em>Base</em> (worn against skin), <em>Layer (Midlayer)</em> (worn over a base), <em>Both</em> (button-up, flannel, turtleneck), or <em>Solo Only</em> (worn alone).</p>
+                    <small>Controls 2-top layering so the Stylist never puts a hoodie under a tee or doubles up solo pieces.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Pattern</strong>
+                    <p>Surface motif such as <em>Solid, Striped, Plaid, Check, Floral, Graphic,</em> or <em>Multi-Tone</em>.</p>
+                    <small>Helps balance visual noise by pairing bold patterns with calmer solid pieces.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Fabric / Material</strong>
+                    <p>Primary textile or build material (e.g. <em>Cotton, Linen, Wool, Leather, Suede, Nylon</em>).</p>
+                    <small>Informs drape, breathability, warmth cues, and texture contrast across outfits.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Fit / Cut</strong>
+                    <p>Apparel silhouette: <em>Slim, Regular, Relaxed, Oversized, Tailored, Boxy, Straight,</em> or <em>Wide</em>.</p>
+                    <small>Balances proportions (e.g. boxy top with wide/straight bottoms) and responds to restyle nudges.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Formality (1–5)</strong>
+                    <p><em>1</em> Lounge/Athletic · <em>2</em> Casual · <em>3</em> Smart Casual · <em>4</em> Business/Dressy · <em>5</em> Formal.</p>
+                    <small>Matches occasion picks and the Stylist Formality slider while avoiding jarring formality clashes.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Temperature Range (°F / °C)</strong>
+                    <p>Minimum and maximum comfortable outdoor temperatures for the piece.</p>
+                    <small>Matches live city forecasts, future calendar dates, and Trip Planner destination weather.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Seasons</strong>
+                    <p>Multi-select tags for <em>Spring, Summer, Fall,</em> and <em>Winter</em>.</p>
+                    <small>Filters catalog views and prioritizes seasonally appropriate pieces in Outfit Stylist.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Weather Capabilities</strong>
+                    <p>Performance tags: <em>Breathable, Waterproof, Water-Resistant, Windproof,</em> and <em>Insulated</em>.</p>
+                    <small>Matches rainy, windy, humid, or freezing weather conditions and smart packing recommendations.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Style Tags</strong>
+                    <p>Comma-separated aesthetic tags (e.g. <em>minimal, 90s, tailored, streetwear, quiet-luxury</em>).</p>
+                    <small>Aligns outfits with your chosen Style Vibe, Explore trend formulas, and Piece Suggester ideas.</small>
+                  </div>
+                  <div class="metadata-guide-item">
+                    <strong>Notes</strong>
+                    <p>Free-text care, tailoring, color-accuracy, or styling notes.</p>
+                    <small>Passed into AI Stylist prompts so personal preferences (e.g. "runs cropped" or "tuck in") are respected.</small>
+                  </div>
+                </div>
+              </section>
 
               <div id="developer-card" class="settings-section settings-span-full dev-panel hidden">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -2362,18 +2497,27 @@
             <div class="pdp-accordion-body">
               <input type="hidden" id="edit-id" />
               <div class="two-col">
-                <label class="field">
-                  <span>Piece Name</span>
+                <div class="field">
+                  <div class="field-label-with-info">
+                    <label for="edit-name">Piece Name</label>
+                    <button type="button" class="meta-info-btn" data-meta-info="name" aria-label="Info about Piece Name" aria-expanded="false">i</button>
+                  </div>
                   <input type="text" id="edit-name" required />
-                </label>
-                <label class="field">
-                  <span>Brand (Optional)</span>
+                </div>
+                <div class="field">
+                  <div class="field-label-with-info">
+                    <label for="edit-brand">Brand (Optional)</label>
+                    <button type="button" class="meta-info-btn" data-meta-info="brand" aria-label="Info about Brand" aria-expanded="false">i</button>
+                  </div>
                   <input type="text" id="edit-brand" placeholder="e.g. Nike, Uniqlo" />
-                </label>
+                </div>
               </div>
               <div class="two-col">
-                <label class="field">
-                  <span>Category</span>
+                <div class="field">
+                  <div class="field-label-with-info">
+                    <label for="edit-category">Category</label>
+                    <button type="button" class="meta-info-btn" data-meta-info="category" aria-label="Info about Category" aria-expanded="false">i</button>
+                  </div>
                   <select id="edit-category">
                     <option value="tops">Tops</option>
                     <option value="bottoms">Bottoms</option>
@@ -2382,9 +2526,12 @@
                     <option value="shoes">Shoes</option>
                     <option value="accessories">Accessories</option>
                   </select>
-                </label>
+                </div>
                 <div class="field">
-                  <span>Subcategory</span>
+                  <div class="field-label-with-info">
+                    <label for="edit-subcategory">Subcategory</label>
+                    <button type="button" class="meta-info-btn" data-meta-info="subcategory" aria-label="Info about Subcategory" aria-expanded="false">i</button>
+                  </div>
                   <select id="edit-subcategory" aria-label="Subcategory"></select>
                   <div id="edit-new-subcat-wrap" class="inline-input-group hidden">
                     <input type="text" id="edit-new-subcat-input" placeholder="New subcategory name..." aria-label="New subcategory name" />
@@ -2393,28 +2540,40 @@
                 </div>
               </div>
 
-              <label class="field hidden" id="edit-layer-role-field" for="edit-layer-role">
-                <span>Top Layer Role (for 2-Top Outfits)</span>
-                <select id="edit-layer-role">
-                  <option value="">Auto-detect from subcategory</option>
-                  <option value="base">Base Layer (under sweaters / overshirts)</option>
-                  <option value="midlayer">Midlayer (over T-shirts / shirts)</option>
-                  <option value="both">Both (Base or Midlayer)</option>
-                  <option value="solo">Solo Only (never double-layer)</option>
+              <div class="field hidden" id="edit-layer-role-field">
+                <div class="field-label-with-info">
+                  <label for="edit-layer-role">Top Role</label>
+                  <button type="button" class="meta-info-btn" data-meta-info="layer_role" aria-label="Info about Top Role" aria-expanded="false">i</button>
+                </div>
+                <select id="edit-layer-role" aria-label="Top layer role">
+                  <option value="">Auto-detect from piece</option>
+                  <option value="base">Base — worn against skin (tee, long sleeve, tank)</option>
+                  <option value="midlayer">Layer (Midlayer) — worn over a base (sweater, hoodie, jacket)</option>
+                  <option value="both">Both — can be Base or Layer (button-up, flannel, turtleneck)</option>
+                  <option value="solo">Solo Only — worn alone</option>
                 </select>
-              </label>
+              </div>
 
               <div class="two-col" id="edit-meta-three-col">
-                <label class="field">
-                  <span>Pattern</span>
+                <div class="field">
+                  <div class="field-label-with-info">
+                    <label for="edit-pattern">Pattern</label>
+                    <button type="button" class="meta-info-btn" data-meta-info="pattern" aria-label="Info about Pattern" aria-expanded="false">i</button>
+                  </div>
                   <input type="text" id="edit-pattern" />
-                </label>
-                <label class="field">
-                  <span id="edit-fabric-label">Fabric</span>
+                </div>
+                <div class="field">
+                  <div class="field-label-with-info">
+                    <label for="edit-fabric" id="edit-fabric-label">Fabric</label>
+                    <button type="button" class="meta-info-btn" data-meta-info="fabric" aria-label="Info about Fabric" aria-expanded="false">i</button>
+                  </div>
                   <input type="text" id="edit-fabric" />
-                </label>
-                <label class="field" id="edit-fit-field">
-                  <span>Fit / Cut</span>
+                </div>
+                <div class="field" id="edit-fit-field">
+                  <div class="field-label-with-info">
+                    <label for="edit-fit">Fit / Cut</label>
+                    <button type="button" class="meta-info-btn" data-meta-info="fit" aria-label="Info about Fit / Cut" aria-expanded="false">i</button>
+                  </div>
                   <select id="edit-fit">
                     <option value="Slim">Slim</option>
                     <option value="Regular">Regular</option>
@@ -2425,12 +2584,15 @@
                     <option value="Straight">Straight</option>
                     <option value="Wide">Wide</option>
                   </select>
-                </label>
+                </div>
               </div>
 
               <div class="two-col">
-                <label class="field">
-                  <span>Formality (1 Casual – 5 Formal)</span>
+                <div class="field">
+                  <div class="field-label-with-info">
+                    <label for="edit-formality">Formality (1 Casual – 5 Formal)</label>
+                    <button type="button" class="meta-info-btn" data-meta-info="formality" aria-label="Info about Formality" aria-expanded="false">i</button>
+                  </div>
                   <select id="edit-formality">
                     <option value="1">1 — Lounge / Athletic</option>
                     <option value="2">2 — Casual Everyday</option>
@@ -2438,21 +2600,30 @@
                     <option value="4">4 — Business / Dressy</option>
                     <option value="5">5 — Formal Event</option>
                   </select>
-                </label>
-                <div class="two-col">
-                  <label class="field">
-                    <span id="edit-tmin-label">Min °F</span>
-                    <input type="number" id="edit-tmin" min="-20" max="120" />
-                  </label>
-                  <label class="field">
-                    <span id="edit-tmax-label">Max °F</span>
-                    <input type="number" id="edit-tmax" min="-20" max="120" />
-                  </label>
+                </div>
+                <div class="field">
+                  <div class="field-label-with-info">
+                    <span>Temperature Range (°F / °C)</span>
+                    <button type="button" class="meta-info-btn" data-meta-info="temp_range" aria-label="Info about Temperature Range" aria-expanded="false">i</button>
+                  </div>
+                  <div class="two-col">
+                    <label class="field">
+                      <span id="edit-tmin-label">Min °F</span>
+                      <input type="number" id="edit-tmin" min="-20" max="120" />
+                    </label>
+                    <label class="field">
+                      <span id="edit-tmax-label">Max °F</span>
+                      <input type="number" id="edit-tmax" min="-20" max="120" />
+                    </label>
+                  </div>
                 </div>
               </div>
 
               <div class="field">
-                <span>Seasons</span>
+                <div class="field-label-with-info">
+                  <span>Seasons</span>
+                  <button type="button" class="meta-info-btn" data-meta-info="seasons" aria-label="Info about Seasons" aria-expanded="false">i</button>
+                </div>
                 <div class="toggle-group" id="edit-seasons">
                   <label class="toggle-pill"><input type="checkbox" value="spring" /><span>Spring</span></label>
                   <label class="toggle-pill"><input type="checkbox" value="summer" /><span>Summer</span></label>
@@ -2462,7 +2633,10 @@
               </div>
 
               <div class="field">
-                <span>Weather Capabilities</span>
+                <div class="field-label-with-info">
+                  <span>Weather Capabilities</span>
+                  <button type="button" class="meta-info-btn" data-meta-info="weather_tags" aria-label="Info about Weather Capabilities" aria-expanded="false">i</button>
+                </div>
                 <div class="toggle-group" id="edit-weather-tags">
                   <label class="toggle-pill"><input type="checkbox" value="breathable" /><span>Breathable</span></label>
                   <label class="toggle-pill"><input type="checkbox" value="waterproof" /><span>Waterproof</span></label>
@@ -2472,15 +2646,21 @@
                 </div>
               </div>
 
-              <label class="field">
-                <span>Style Tags (comma-separated)</span>
+              <div class="field">
+                <div class="field-label-with-info">
+                  <label for="edit-style-tags">Style Tags (comma-separated)</label>
+                  <button type="button" class="meta-info-btn" data-meta-info="style_tags" aria-label="Info about Style Tags" aria-expanded="false">i</button>
+                </div>
                 <input type="text" id="edit-style-tags" placeholder="minimal, 90s, tailored, quiet-luxury" />
-              </label>
+              </div>
 
-              <label class="field">
-                <span>Notes</span>
+              <div class="field">
+                <div class="field-label-with-info">
+                  <label for="edit-notes">Notes</label>
+                  <button type="button" class="meta-info-btn" data-meta-info="notes" aria-label="Info about Notes" aria-expanded="false">i</button>
+                </div>
                 <textarea id="edit-notes" rows="2"></textarea>
-              </label>
+              </div>
 
               <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Basic Scan)</button>
 
@@ -2570,6 +2750,31 @@
     </div>
   </div>
 
+  <!-- MODAL: REUSABLE WARDROBE UPDATE / RESCAN REVIEW -->
+  <div id="wardrobe-update-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="wardrobe-update-title">
+    <div class="modal-backdrop" data-close-modal="wardrobe-update-modal"></div>
+    <div class="modal-sheet modal-lg wardrobe-update-sheet">
+      <div class="modal-header">
+        <h3 id="wardrobe-update-title">Review Wardrobe Updates</h3>
+        <button type="button" class="icon-close" data-close-modal="wardrobe-update-modal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="wardrobe-update-subtitle" class="muted" style="margin:0 0 10px;"></p>
+        <div id="wardrobe-update-summary" class="info-banner" style="margin-bottom:12px;"></div>
+        <div id="wardrobe-update-filters" class="quick-pills hidden" role="group" aria-label="Filter items"></div>
+        <div id="wardrobe-update-list" class="wardrobe-update-list" role="list"></div>
+        <label class="checkbox-row wardrobe-update-confirm-row" for="wardrobe-update-confirm-check">
+          <input type="checkbox" id="wardrobe-update-confirm-check" />
+          <span id="wardrobe-update-confirm-label">I manually reviewed the changes above and confirm applying them.</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="wardrobe-update-modal">Cancel</button>
+        <button type="button" id="wardrobe-update-apply-btn" class="btn btn-primary" disabled>Apply Updates</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: FULL-SCREEN GARMENT IMAGE LIGHTBOX -->
   <div id="image-lightbox-modal" class="modal image-lightbox-modal hidden" role="dialog" aria-modal="true" aria-labelledby="image-lightbox-title">
     <div class="modal-backdrop image-lightbox-backdrop" data-close-modal="image-lightbox-modal"></div>
@@ -2578,11 +2783,18 @@
         <strong id="image-lightbox-title">Garment Photo</strong>
         <div class="image-lightbox-controls">
           <div id="image-lightbox-tabs" class="quick-pills hidden" role="group" aria-label="Full-screen photo view"></div>
+          <div class="lightbox-zoom-group" role="group" aria-label="Zoom controls">
+            <button type="button" id="lightbox-zoom-out-btn" class="btn btn-sm btn-secondary" aria-label="Zoom out">−</button>
+            <span id="lightbox-zoom-pct" class="lightbox-zoom-pct">100%</span>
+            <button type="button" id="lightbox-zoom-in-btn" class="btn btn-sm btn-secondary" aria-label="Zoom in">+</button>
+            <button type="button" id="lightbox-zoom-reset-btn" class="btn btn-sm btn-ghost" aria-label="Reset zoom">Reset</button>
+          </div>
           <button type="button" class="icon-close" data-close-modal="image-lightbox-modal" aria-label="Close full-screen photo">✕</button>
         </div>
       </div>
       <div class="image-lightbox-stage">
         <img id="image-lightbox-img" src="" alt="Full-screen garment photo" />
+        <span id="lightbox-zoom-hint" class="lightbox-zoom-hint">Click image to zoom</span>
       </div>
     </div>
   </div>

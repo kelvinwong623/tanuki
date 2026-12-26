@@ -6,6 +6,7 @@ import {
   formatReadableDate,
   todayPlainDateStr,
 } from "../calendar_utils.js";
+import { computeAccountStorageStats, formatStorageBytes } from "../wardrobe_utils.js";
 import {
   $,
   WARDROBE_PLACEHOLDER_IMG,
@@ -16,7 +17,121 @@ import {
 import { nearestFashionColor, normalizeItemColors } from "./color_and_items.js";
 
 /**
- * Computes and renders the full Wardrobe Analytics & Insights dashboard (counts, category mix, colors, brands, seasons, habits).
+ * Builds the HTML markup for the Account Storage & Memory breakdown section.
+ * @param {ReturnType<typeof computeAccountStorageStats>} storageStats - Computed storage breakdown object.
+ * @param {number} itemCount - Total number of wardrobe items.
+ * @param {number} outfitCount - Total number of saved outfits.
+ * @param {number} logCount - Total number of calendar outfit logs.
+ * @returns {string} HTML markup for the storage section.
+ */
+function renderAccountStorageSectionHtml(storageStats, itemCount, outfitCount, logCount) {
+  const combinedUserDataBytes = storageStats.userDataBytes + storageStats.localPrefsBytes;
+  const barSegments = [
+    { cls: "is-photos", label: "Garment Photos", pct: storageStats.garmentPhotosPct, bytes: storageStats.garmentPhotosBytes },
+    { cls: "is-media", label: "Profile & Feature Media", pct: storageStats.otherMediaPct, bytes: storageStats.otherMediaBytes },
+    { cls: "is-userdata", label: "User Data & Settings", pct: storageStats.userDataPct, bytes: combinedUserDataBytes },
+  ];
+  const activeBarSegments = barSegments.filter((seg) => seg.pct > 0);
+  const barInnerHtml = activeBarSegments.length
+    ? activeBarSegments
+        .map(
+          (seg) =>
+            `<div class="stats-storage-seg ${seg.cls}" style="flex:${seg.pct} 0 0" title="${esc(seg.label)}: ${esc(formatStorageBytes(seg.bytes))} (${seg.pct}%)"></div>`
+        )
+        .join("")
+    : `<div class="stats-storage-empty">No stored data yet</div>`;
+
+  const heaviest = storageStats.heaviestPiece;
+  const heaviestHtml = heaviest
+    ? `<button type="button" class="stats-storage-tile-btn" data-stat-open-item="${esc(heaviest.id)}">${esc(heaviest.name)} · ${esc(formatStorageBytes(heaviest.totalBytes))}</button>
+       <span class="stats-storage-tile-sub">${heaviest.photoCount} ${heaviest.photoCount === 1 ? "photo" : "photos"} (${esc(formatStorageBytes(heaviest.photoBytes))})</span>`
+    : `<span class="stats-storage-tile-sub">No pieces scanned yet</span>`;
+
+  return `
+    <section id="stats-storage-section" class="stats-section stats-storage-section" aria-label="Account storage and memory">
+      <div class="stats-section-head">
+        <h3 class="stats-eyebrow">ACCOUNT STORAGE &amp; MEMORY</h3>
+        <span class="stats-section-meta">${esc(storageStats.storageLabel)} · No cap enforced — tracking footprint</span>
+      </div>
+      <div class="stats-storage-card">
+        <div class="stats-storage-hero">
+          <div class="stats-storage-hero-main">
+            <strong class="stats-storage-total">${esc(formatStorageBytes(storageStats.totalBytes))}</strong>
+            <span class="stats-storage-meta">${storageStats.totalPhotoBlobs} stored ${storageStats.totalPhotoBlobs === 1 ? "photo" : "photos"} · Avg ${esc(formatStorageBytes(storageStats.avgBytesPerItem))} / piece</span>
+          </div>
+          <span class="stats-storage-path-pill">${esc(storageStats.storagePath)}</span>
+        </div>
+
+        <div class="stats-storage-bar" role="img" aria-label="Garment Photos ${storageStats.garmentPhotosPct}%, Profile & Feature Media ${storageStats.otherMediaPct}%, User Data & Settings ${storageStats.userDataPct}%">
+          ${barInnerHtml}
+        </div>
+
+        <div class="stats-storage-legend">
+          ${barSegments
+            .map(
+              (seg) =>
+                `<span class="stats-storage-legend-item"><span class="stats-storage-dot ${seg.cls}" aria-hidden="true"></span>${esc(seg.label)} <strong>${esc(formatStorageBytes(seg.bytes))}</strong> <span class="stats-lean-count">(${seg.pct}%)</span></span>`
+            )
+            .join("")}
+        </div>
+
+        <div class="stats-storage-grid">
+          <div class="stats-storage-tile">
+            <span class="stats-storage-tile-label">GARMENT PHOTOS</span>
+            <strong class="stats-storage-tile-value">${esc(formatStorageBytes(storageStats.garmentPhotosBytes))}</strong>
+            <span class="stats-storage-tile-sub">${storageStats.frontPhotos} front · ${storageStats.backPhotos} back · ${storageStats.originalPhotos} original${storageStats.originalPhotos === 1 ? "" : "s"}</span>
+            <span class="stats-storage-tile-sub">Avg ${esc(formatStorageBytes(storageStats.avgPhotoBytesPerItem))} / piece</span>
+          </div>
+          <div class="stats-storage-tile">
+            <span class="stats-storage-tile-label">PROFILE &amp; FEATURE MEDIA</span>
+            <strong class="stats-storage-tile-value">${esc(formatStorageBytes(storageStats.otherMediaBytes))}</strong>
+            <span class="stats-storage-tile-sub">${storageStats.otherMediaCount} ${storageStats.otherMediaCount === 1 ? "media asset" : "media assets"}</span>
+            <span class="stats-storage-tile-sub">Model photo, trend refs, try-on &amp; logs</span>
+          </div>
+          <div class="stats-storage-tile">
+            <span class="stats-storage-tile-label">USER DATA &amp; SETTINGS</span>
+            <strong class="stats-storage-tile-value">${esc(formatStorageBytes(combinedUserDataBytes))}</strong>
+            <span class="stats-storage-tile-sub">${itemCount} ${itemCount === 1 ? "item" : "items"} · ${outfitCount} ${outfitCount === 1 ? "outfit" : "outfits"} · ${logCount} ${logCount === 1 ? "log" : "logs"}</span>
+            <span class="stats-storage-tile-sub">Prefs: ${esc(formatStorageBytes(storageStats.localPrefsBytes))} (${storageStats.localPrefKeyCount} ${storageStats.localPrefKeyCount === 1 ? "key" : "keys"})</span>
+          </div>
+          <div class="stats-storage-tile">
+            <span class="stats-storage-tile-label">AVERAGE &amp; HEAVIEST PIECE</span>
+            <strong class="stats-storage-tile-value">${esc(formatStorageBytes(storageStats.avgBytesPerItem))}</strong>
+            <span class="stats-storage-tile-sub">Average footprint per piece</span>
+            ${heaviestHtml}
+          </div>
+        </div>
+
+        <p id="stats-storage-browser-est" class="stats-storage-footnote">Cloud JSON payload: ${esc(formatStorageBytes(storageStats.cloudPayloadBytes))} · Browser prefs: ${esc(formatStorageBytes(storageStats.localPrefsBytes))}.</p>
+      </div>
+    </section>
+  `;
+}
+
+/**
+ * Asynchronously queries browser origin storage estimates and updates `#stats-storage-browser-est` when supported.
+ * Silently ignores unsupported environments or rejected promises.
+ * @param {number} cloudPayloadBytes - Serialized cloud/app payload byte total.
+ * @param {number} localPrefsBytes - Browser `localStorage` preferences byte total.
+ * @returns {Promise<void>} Resolves once the footnote is updated or skipped.
+ */
+async function hydrateBrowserStorageEstimate(cloudPayloadBytes, localPrefsBytes) {
+  if (typeof navigator === "undefined" || !navigator.storage?.estimate) return;
+  try {
+    const estimate = await navigator.storage.estimate();
+    const el = $("#stats-storage-browser-est");
+    if (!el) return;
+    if (typeof estimate?.usage !== "number" || typeof estimate?.quota !== "number") return;
+    const usageStr = formatStorageBytes(estimate.usage);
+    const quotaStr = formatStorageBytes(estimate.quota);
+    el.textContent = `Browser origin storage: ${usageStr} used of ${quotaStr} quota · Cloud JSON payload: ${formatStorageBytes(cloudPayloadBytes)} · Browser prefs: ${formatStorageBytes(localPrefsBytes)}.`;
+  } catch {
+    // Ignore unsupported or denied storage estimation errors
+  }
+}
+
+/**
+ * Computes and renders the full Wardrobe Analytics & Insights dashboard (counts, category mix, colors, brands, seasons, habits, storage).
  * @returns {void}
  */
 export function renderStats() {
@@ -32,6 +147,27 @@ export function renderStats() {
     state.wardrobe,
     activeYearMonth
   );
+  const storageMode = state.storageMode || "local";
+  const storagePath =
+    storageMode === "gdrive"
+      ? state.gdrive?.getStorageDisplayPath?.() || "Tanuki/tanuki-wardrobe.json"
+      : "Local Browser IndexedDB";
+  const storageStats = computeAccountStorageStats({
+    wardrobe: state.wardrobe,
+    outfits: state.outfits,
+    calendarLogs: state.calendarLogs,
+    settings: state.settings,
+    storageMode,
+    storagePath,
+    localStorageRef: typeof localStorage !== "undefined" ? localStorage : null,
+  });
+  const storageSectionHtml = renderAccountStorageSectionHtml(
+    storageStats,
+    total,
+    state.outfits.length,
+    state.calendarLogs.length
+  );
+
   if (total === 0) {
     const habitsHtml = renderStatsHabitsHtml(activeYearMonth);
     root.innerHTML = `
@@ -43,7 +179,9 @@ export function renderStats() {
         </div>
       </div>
       ${state.calendarLogs.length ? habitsHtml : ""}
+      ${storageSectionHtml}
     `;
+    hydrateBrowserStorageEstimate(storageStats.cloudPayloadBytes, storageStats.localPrefsBytes);
     return;
   }
 
@@ -403,6 +541,11 @@ export function renderStats() {
           <strong class="stats-activity-value">${Number(insights.uniqueOutfitsLogged || 0)}</strong>
           <span class="stats-activity-sub">${insights.unmatchedDetectedCount ? `${insights.unmatchedDetectedCount} unmatched item${insights.unmatchedDetectedCount === 1 ? "" : "s"} spotted` : "All matched pieces tracked"}</span>
         </div>
+        <div class="stats-activity-cell">
+          <span class="stats-activity-label">STORAGE USED</span>
+          <strong class="stats-activity-value">${esc(formatStorageBytes(storageStats.totalBytes))}</strong>
+          <span class="stats-activity-sub">Avg ${esc(formatStorageBytes(storageStats.avgBytesPerItem))} / piece · ${esc(storageStats.storageLabel)}</span>
+        </div>
       </div>
     </div>
 
@@ -741,7 +884,10 @@ export function renderStats() {
         </div>
       </div>
     </section>
+
+    ${storageSectionHtml}
   `;
+  hydrateBrowserStorageEstimate(storageStats.cloudPayloadBytes, storageStats.localPrefsBytes);
 }
 
 /**

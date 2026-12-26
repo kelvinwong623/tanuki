@@ -951,13 +951,75 @@ console.log("LIGHT_WARDROBE_OK");
         css_text = (ROOT / "static" / "css" / "08-views-pdp-calendar-stats.css").read_text(encoding="utf-8")
         self.assertIn('id="edit-layer-role"', html)
         self.assertIn('id="edit-layer-role-field"', html)
+        self.assertIn('id="stylist-formality-slider"', html)
+        self.assertIn('id="stylist-refine-bar"', html)
+        self.assertIn('class="meta-info-btn"', html)
+        self.assertIn('id="settings-metadata-guide"', html)
         self.assertIn("has-many-pieces", stylist_js)
         self.assertIn("data-swap-item-id", stylist_js)
         self.assertIn("tanuki_stylist_rotation_v1", stylist_js)
+        self.assertIn("Swap Base", stylist_js)
+        self.assertIn("Swap Layer", stylist_js)
         self.assertIn("dataset.swapItemId", events_js)
+        self.assertIn("ensureStylistWeatherLoaded", events_js)
         self.assertIn("LAYER_ROLE_LABELS", modal_js)
         self.assertIn(".outfit-collage-plate.has-many-pieces", css_text)
         self.assertIn(".outfit-tile-layer-tag", css_text)
+
+    def test_layer_role_precedence_formality_slider_restyle_and_plain_trends(self) -> None:
+        from app.stylist.constants import TREND_PROFILES
+        from app.stylist.garment import _normalize_garment_fields
+        from app.stylist.outfits import _infer_occasion_target, _infer_top_layer_role, recommend_outfits
+
+        # 1) Explicit layer_role takes precedence over legacy is_base_layer; jackets/coats -> midlayer; unknown -> solo
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Oxford", "layer_role": "both", "is_base_layer": False}), "both")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Tee", "layer_role": "solo", "is_base_layer": True}), "solo")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Legacy Base", "is_base_layer": True}), "base")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Legacy Mid", "is_base_layer": False}), "midlayer")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Field Jacket", "subcategory": "Jacket"}), "midlayer")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Wool Overcoat"}), "midlayer")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Mystery Garment XYZ"}), "solo")
+
+        norm_both = _normalize_garment_fields({"category": "tops", "name": "Flannel Shirt", "layer_role": "both", "is_base_layer": False})
+        self.assertEqual(norm_both["layer_role"], "both")
+        norm_legacy = _normalize_garment_fields({"category": "tops", "name": "Custom Top", "is_base_layer": True})
+        self.assertEqual(norm_legacy["layer_role"], "base")
+
+        # 2) Plain-English Style Vibes labels
+        self.assertEqual(TREND_PROFILES["balanced"]["label"], "Everyday Clean & Balanced (Default)")
+        self.assertEqual(TREND_PROFILES["quiet-luxury"]["label"], "Minimalist & Polished")
+        self.assertEqual(TREND_PROFILES["utility-earth"]["label"], "Outdoor & Earth-Tone Layers")
+        self.assertEqual(TREND_PROFILES["preppy-layered"]["label"], "Classic Smart & Layered")
+
+        # 3) Tuned occasion defaults
+        self.assertAlmostEqual(_infer_occasion_target("Work / Office")[0], 3.2, places=1)
+        self.assertAlmostEqual(_infer_occasion_target("Interview")[0], 3.6, places=1)
+        self.assertAlmostEqual(_infer_occasion_target("Date Night")[0], 2.9, places=1)
+
+        # 4) Formality slider & restyle feedback avoid collared dress shirts on Work / Office
+        wardrobe = [
+            {"id": "dress-1", "category": "tops", "name": "Crisp White Oxford Dress Shirt", "subcategory": "Button-Up Shirt", "primary_color": "White", "primary_hex": "#FAFAFA", "fabric": "Cotton", "fit": "Tailored", "formality": 4, "seasons": ["spring", "summer", "fall", "winter"], "temp_min_f": 45, "temp_max_f": 85, "style_tags": ["smart", "tailored", "classic"]},
+            {"id": "casual-1", "category": "tops", "name": "Black Merino Crewneck Tee", "subcategory": "T-Shirt", "primary_color": "Black", "primary_hex": "#18181B", "fabric": "Merino", "fit": "Relaxed", "formality": 2, "seasons": ["spring", "summer", "fall", "winter"], "temp_min_f": 45, "temp_max_f": 88, "style_tags": ["minimal", "casual", "everyday"]},
+            {"id": "pants-1", "category": "bottoms", "name": "Charcoal Straight Trousers", "subcategory": "Chinos", "primary_color": "Charcoal", "primary_hex": "#3F3F46", "fabric": "Cotton", "fit": "Straight", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 35, "temp_max_f": 78, "style_tags": ["minimal", "everyday"]},
+            {"id": "shoe-1", "category": "shoes", "name": "Minimal Leather Sneakers", "subcategory": "Low-Top Sneakers", "primary_color": "White", "primary_hex": "#F5F5F5", "fabric": "Leather", "fit": "", "formality": 2, "seasons": ["spring", "summer", "fall", "winter"], "temp_min_f": 35, "temp_max_f": 90, "style_tags": ["minimal", "casual"]},
+        ]
+        slider_res = recommend_outfits(wardrobe=wardrobe, occasion="Work / Office", temp_f=65, condition="cloudy", target_formality=2, limit=1)
+        self.assertEqual(slider_res["effective_formality"], 2.0)
+        self.assertIn("casual-1", slider_res["outfits"][0]["item_ids"])
+        self.assertNotIn("dress-1", slider_res["outfits"][0]["item_ids"])
+
+        nudge_res = recommend_outfits(
+            wardrobe=wardrobe,
+            occasion="Work / Office",
+            temp_f=65,
+            condition="cloudy",
+            refinement_feedback="Too formal, no collared shirts, black",
+            limit=1,
+        )
+        self.assertLessEqual(nudge_res["effective_formality"], 2.5)
+        self.assertIn("no collared dress shirts", nudge_res["applied_feedback"])
+        self.assertIn("casual-1", nudge_res["outfits"][0]["item_ids"])
+        self.assertNotIn("dress-1", nudge_res["outfits"][0]["item_ids"])
 
 
 if __name__ == "__main__":

@@ -739,6 +739,16 @@ def handle_post_request(handler: Any) -> None:
                 safe_limit = 3
             raw_excl = body.get("exclude_signatures")
             exclude_signatures = [str(s) for s in raw_excl] if isinstance(raw_excl, list) else []
+            raw_tf = body.get("target_formality")
+            target_formality: Optional[float] = None
+            if raw_tf not in (None, "") and not isinstance(raw_tf, bool):
+                try:
+                    parsed_tf = float(raw_tf)
+                    if parsed_tf == parsed_tf and parsed_tf not in (float("inf"), float("-inf")) and parsed_tf >= 1.0:
+                        target_formality = max(1.0, min(5.0, parsed_tf))
+                except (TypeError, ValueError):
+                    target_formality = None
+            refinement_feedback = str(body.get("refinement_feedback") or "").strip()[:280]
             result = rec_fn(
                 wardrobe=wardrobe,
                 occasion=str(body.get("occasion", "")),
@@ -755,6 +765,8 @@ def handle_post_request(handler: Any) -> None:
                 about_me=body.get("about_me") if isinstance(body.get("about_me"), dict) else None,
                 user_photo_data=str(body.get("user_photo_data") or ""),
                 exclude_signatures=exclude_signatures,
+                target_formality=target_formality,
+                refinement_feedback=refinement_feedback,
             )
             if eff_keys["using_owner_key"]:
                 result = _redact_secrets(result, server_secret_list)

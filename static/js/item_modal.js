@@ -1,7 +1,7 @@
 /* Tanuki — Modal lifecycle, AI API key modal, and Item Detail (PDP) / Edit modal rendering. */
 
 import { CURRENT_SCHEMA_VERSION } from "../storage.js";
-import { CURRENT_METADATA_VERSION, assessItemMetadataFreshness } from "../wardrobe_utils.js";
+import { CURRENT_METADATA_VERSION, assessItemMetadataFreshness, inferTopLayerRole } from "../wardrobe_utils.js";
 import {
   $,
   $$,
@@ -139,13 +139,13 @@ export const PDP_FORMALITY_NAMES = {
 };
 
 /**
- * Human-readable PDP summary labels for explicit top layer roles.
+ * Human-readable PDP summary labels for canonical top layer roles.
  * @type {Record<string, string>}
  */
 export const LAYER_ROLE_LABELS = {
-  base: "Base Layer",
-  midlayer: "Midlayer",
-  both: "Both (Base or Midlayer)",
+  base: "Base",
+  midlayer: "Layer (Midlayer)",
+  both: "Both (Base or Layer)",
   solo: "Solo Only",
 };
 
@@ -243,9 +243,9 @@ export function renderPdpSummary(item) {
     if (categoryUsesFit(item.category)) {
       rows.push(["Fit / Cut", String(item.fit || "").trim() || "—"]);
     }
-    const rawLayerRole = String(item.layer_role || "").trim();
-    if (item.category === "tops" && Object.prototype.hasOwnProperty.call(LAYER_ROLE_LABELS, rawLayerRole)) {
-      rows.push(["Layer Role", LAYER_ROLE_LABELS[rawLayerRole]]);
+    if (item.category === "tops") {
+      const resolvedRole = inferTopLayerRole(item);
+      rows.push(["Top Role", LAYER_ROLE_LABELS[resolvedRole] || "Auto"]);
     }
     const formLvl = Math.min(5, Math.max(1, Number(item.formality) || 2));
     rows.push(["Formality", `${formLvl} / 5 — ${PDP_FORMALITY_NAMES[formLvl] || "Casual"}`]);
@@ -409,7 +409,8 @@ export function getDraftEditItemFromForm(baseItem) {
   const cat = $("#edit-category")?.value || baseItem?.category || "tops";
   const subRaw = $("#edit-subcategory")?.value || "";
   const subcat = subRaw && subRaw !== "__new__" ? subRaw : baseItem?.subcategory || "";
-  return {
+  const rawLayerRole = cat === "tops" ? String($("#edit-layer-role")?.value || "").trim().toLowerCase() : "";
+  const draft = {
     ...(baseItem || {}),
     name: $("#edit-name")?.value.trim() || baseItem?.name || "",
     brand: $("#edit-brand")?.value.trim() || "",
@@ -418,7 +419,7 @@ export function getDraftEditItemFromForm(baseItem) {
     pattern: $("#edit-pattern")?.value.trim() || "",
     fabric: $("#edit-fabric")?.value.trim() || "",
     fit: categoryUsesFit(cat) ? ($("#edit-fit")?.value || "") : "",
-    layer_role: cat === "tops" ? ($("#edit-layer-role")?.value || "") : "",
+    layer_role: rawLayerRole,
     formality: Number($("#edit-formality")?.value || baseItem?.formality || 2),
     temp_min_f:
       $("#edit-tmin")?.value !== "" && $("#edit-tmin")?.value !== undefined
@@ -436,6 +437,10 @@ export function getDraftEditItemFromForm(baseItem) {
       .filter(Boolean),
     notes: $("#edit-notes")?.value.trim() || "",
   };
+  if (rawLayerRole || cat !== "tops") {
+    delete draft.is_base_layer;
+  }
+  return draft;
 }
 
 /**
@@ -639,7 +644,18 @@ export function openItemModal(itemId) {
   $("#edit-fabric").value = item.fabric || getDefaultMaterial(item.category);
   $("#edit-fit").value = item.fit || "Regular";
   if ($("#edit-layer-role")) {
-    $("#edit-layer-role").value = item.category === "tops" ? (item.layer_role || "") : "";
+    if (item.category === "tops") {
+      const explicitRole = String(item.layer_role || "").trim().toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(LAYER_ROLE_LABELS, explicitRole)) {
+        $("#edit-layer-role").value = explicitRole;
+      } else if (typeof item.is_base_layer === "boolean") {
+        $("#edit-layer-role").value = item.is_base_layer ? "base" : "midlayer";
+      } else {
+        $("#edit-layer-role").value = "";
+      }
+    } else {
+      $("#edit-layer-role").value = "";
+    }
   }
   syncEditCategoryMetadataFields(item.category);
   $("#edit-formality").value = String(item.formality || 2);

@@ -795,6 +795,120 @@ try {{
                         msg=f"Missing docstring on {node.name} in {py_path.relative_to(ROOT)}",
                     )
 
+    def test_account_storage_memory_stats_and_sticky_settings_save_bar(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        utils_uri = (ROOT / "static" / "wardrobe_utils.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{
+  computeAccountStorageStats,
+  formatStorageBytes,
+  inferTopLayerRole,
+  isTopBaseLayer,
+  canActAsBaseLayer,
+}} from {json.dumps(utils_uri)};
+
+assert.equal(formatStorageBytes(0), "0 B");
+assert.equal(formatStorageBytes(512), "512 B");
+assert.equal(formatStorageBytes(1536), "1.5 KB");
+assert.equal(formatStorageBytes(2 * 1024 * 1024), "2.00 MB");
+
+const bigImg = "data:image/jpeg;base64," + "A".repeat(4000);
+const mockLocalEntries = [["tanuki_theme", "light"]];
+const mockLocalStorage = {{
+  length: mockLocalEntries.length,
+  key: (i) => mockLocalEntries[i]?.[0] ?? null,
+  getItem: (k) => mockLocalEntries.find(([ek]) => ek === k)?.[1] ?? null,
+}};
+const stats = computeAccountStorageStats({{
+  wardrobe: [
+    {{ id: "p1", name: "Heavy Jacket", category: "outerwear", image_data: bigImg, back_image_data: bigImg }},
+    {{ id: "p2", name: "Light Tee", category: "tops", image_data: "data:image/jpeg;base64," + "B".repeat(400) }},
+  ],
+  outfits: [{{ id: "o1", name: "Look 1", item_ids: ["p1", "p2"] }}],
+  calendarLogs: [],
+  settings: {{ default_city: "Seattle", explore_model_photo: "data:image/jpeg;base64," + "C".repeat(600) }},
+  localStorageRef: mockLocalStorage,
+}});
+assert.ok(stats.totalBytes > 8000, `Expected > 8000 bytes, got ${{stats.totalBytes}}`);
+assert.ok(stats.garmentPhotosBytes > 8000);
+assert.ok(stats.otherMediaBytes >= 600);
+assert.ok(stats.userDataBytes > 0);
+assert.ok(stats.localPrefsBytes > 0);
+assert.equal(stats.totalPhotoBlobs, 3);
+assert.equal(stats.frontPhotos, 2);
+assert.equal(stats.backPhotos, 1);
+assert.equal(stats.heaviestPiece?.id, "p1");
+
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Flannel", layer_role: "both", is_base_layer: false }}), "both");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Solo", layer_role: "solo", is_base_layer: true }}), "solo");
+assert.equal(isTopBaseLayer({{ category: "tops", name: "Tee", layer_role: "base" }}), true);
+assert.equal(isTopBaseLayer({{ category: "tops", name: "Flannel", layer_role: "both", is_base_layer: true }}), false);
+assert.equal(canActAsBaseLayer({{ category: "tops", name: "Flannel", layer_role: "both" }}), true);
+assert.equal(canActAsBaseLayer({{ category: "tops", name: "Jacket", subcategory: "Jacket" }}), false);
+assert.equal(canActAsBaseLayer({{ category: "bottoms", name: "Jeans" }}), false);
+console.log("STORAGE_AND_TOP_UTILS_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            msg=f"storage/top utils test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}",
+        )
+        self.assertIn("STORAGE_AND_TOP_UTILS_OK", proc.stdout)
+
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        js = read_frontend_js()
+        css = read_frontend_css()
+        for attr in (
+            'id="settings-save-bar"',
+            'id="settings-discard-btn"',
+            'id="settings-save-btn"',
+            'id="settings-metadata-guide"',
+            'id="wardrobe-base-tops-banner"',
+            'id="wardrobe-update-modal"',
+            'id="wardrobe-update-confirm-check"',
+            'id="lightbox-zoom-in-btn"',
+            'id="lightbox-zoom-out-btn"',
+            'id="lightbox-zoom-reset-btn"',
+            'id="lightbox-zoom-pct"',
+            'id="edit-layer-role"',
+            'id="stylist-formality-slider"',
+            'id="stylist-refine-bar"',
+            'class="meta-info-btn"',
+        ):
+            self.assertIn(attr, html)
+        self.assertNotIn('id="edit-is-base-layer"', html)
+        for js_hook in (
+            "stats-storage-section",
+            "hydrateBrowserStorageEstimate",
+            "refreshSettingsDirtyState",
+            "flashAutoSavedSetting",
+            "openWardrobeUpdateModal",
+            "toggleMetadataInfoCard",
+            "ensureStylistWeatherLoaded",
+            "stepLightboxZoom",
+        ):
+            self.assertIn(js_hook, js)
+        for css_hook in (
+            ".settings-save-bar",
+            ".stats-storage-section",
+            ".meta-info-btn",
+            ".meta-info-card",
+            ".stylist-formality-row",
+            ".stylist-refine-bar",
+            ".lightbox-zoom-group",
+        ):
+            self.assertIn(css_hook, css)
+
 
 if __name__ == "__main__":
     unittest.main()

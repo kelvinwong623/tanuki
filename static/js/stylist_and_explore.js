@@ -13,6 +13,7 @@ import {
 import { api, getActiveImageProvider, getAiPayload, hasEffectiveImageAi } from "./api_and_quota.js";
 import { getSafeHttpUrl } from "./calendar_and_shopcheck.js";
 import { getAboutMeAiFields, normalizeItemColors } from "./color_and_items.js";
+import { inferTopLayerRole, isTopBaseLayer } from "../wardrobe_utils.js";
 import { capFirst, closeModal } from "./item_modal.js";
 import { persistSettingsOnly } from "./storage_sync.js";
 import { switchView } from "./wardrobe_view.js";
@@ -119,60 +120,7 @@ function getOutfitCoreSig(outfit) {
 
 const STYLIST_ROTATION_KEY = "tanuki_stylist_rotation_v1";
 
-/**
- * Classifies a top garment into a layering role (`"base"`, `"midlayer"`, `"both"`, or `"solo"`)
- * for Stylist slot matching and swap modal prioritization.
- * @param {Object|null|undefined} item - Wardrobe garment object.
- * @returns {string} Layer role string for `"tops"` items, or `""` for non-top categories.
- */
-export function inferTopLayerRole(item) {
-  if (!item || item.category !== "tops") return "";
-  const explicit = String(item?.layer_role || "").trim().toLowerCase();
-  if (["base", "midlayer", "both", "solo"].includes(explicit)) {
-    return explicit;
-  }
-  const text = `${item.subcategory || ""} ${item.name || ""} ${item.fabric || ""}`.toLowerCase();
-  const midlayerKeywords = [
-    "sweater",
-    "cardigan",
-    "hoodie",
-    "sweatshirt",
-    "pullover",
-    "quarter-zip",
-    "half-zip",
-    "fleece",
-    "jumper",
-    "vest",
-    "knit top",
-    "cashmere knit",
-    "merino knit",
-    "cable knit",
-    "shacket",
-    "overshirt",
-  ];
-  if (midlayerKeywords.some((kw) => text.includes(kw))) return "midlayer";
-
-  const bothKeywords = ["flannel", "button-up", "button down", "oxford", "turtleneck", "mock neck"];
-  const isShirtExcluded = ["t-shirt", "tee", "sweatshirt"].some((kw) => text.includes(kw));
-  if (bothKeywords.some((kw) => text.includes(kw)) || (/\bshirt\b/.test(text) && !isShirtExcluded)) {
-    return "both";
-  }
-
-  const baseKeywords = [
-    "t-shirt",
-    "tee",
-    "tank",
-    "camisole",
-    "polo",
-    "henley",
-    "long-sleeve",
-    "thermal",
-    "blouse",
-  ];
-  if (baseKeywords.some((kw) => text.includes(kw))) return "base";
-
-  return "base";
-}
+export { inferTopLayerRole, isTopBaseLayer };
 
 /**
  * Reads persisted Stylist outfit rotation state (`queryKey` and `seen` signatures) from `sessionStorage`.
@@ -231,21 +179,31 @@ function renderStylistLoading(label = "Styling outfits for your weather & occasi
 /**
  * Requests AI or algorithmic outfit recommendations from `/api/recommend` using the current Stylist controls and wardrobe.
  * Clears existing cards immediately while loading and rotates past previously shown outfits on repeat clicks.
+ * @param {Object} [options] - Generation options.
+ * @param {boolean} [options.isRestyle=false] - When true, preserves currently displayed outfit signatures in `exclude_signatures` so nudges return fresh outfits.
  * @returns {Promise<void>}
  */
-export async function generateOutfits() {
+export async function generateOutfits({ isRestyle = false } = {}) {
   if (!state.activeInspiration) {
     $("#stylist-inspiration-banner")?.classList.add("hidden");
   }
   const btn = $("#generate-outfits-btn");
   btn.disabled = true;
   btn.textContent = "Styling...";
-  renderStylistLoading();
+  const prevDisplayedSigs = isRestyle
+    ? (Array.isArray(state.recommendations) ? state.recommendations : [])
+        .map(getOutfitCoreSig)
+        .filter(Boolean)
+    : [];
+  renderStylistLoading(isRestyle ? "Restyling outfits with your nudge…" : undefined);
   try {
     const { tempF, condition, timeOfDay } = getEffectiveStylistWeather();
     const occasion = $("#occ-input").value.trim();
     const trend = $("#trend-select").value || "balanced";
     const anchorItemId = $("#anchor-select").value || null;
+    const rawFormality = Number($("#stylist-formality-slider")?.value || 0);
+    const targetFormality = rawFormality >= 1 && rawFormality <= 5 ? rawFormality : null;
+    const refinementFeedback = ($("#stylist-refine-input")?.value || "").trim();
     if (
       !state.lastStylistQueryKey &&
       (!Array.isArray(state.seenStylistSignatures) || !state.seenStylistSignatures.length)
@@ -256,8 +214,27 @@ export async function generateOutfits() {
         state.seenStylistSignatures = savedRotation.seen;
       }
     }
-    const queryKey = JSON.stringify([occasion.toLowerCase(), tempF, condition, timeOfDay, trend, anchorItemId || ""]);
-    if (queryKey !== state.lastStylistQueryKey) {
+    const queryKey = JSON.stringify([
+      occasion.toLowerCase(),
+      tempF,
+      condition,
+      timeOfDay,
+      trend,
+      anchorItemId || "",
+      targetFormality,
+      refinementFeedback.toLowerCase(),
+    ]);
+    if (isRestyle) {
+      const mergedExclude = Array.isArray(state.seenStylistSignatures)
+        ? [...state.seenStylistSignatures]
+        : [];
+      for (const sig of prevDisplayedSigs) {
+        if (!mergedExclude.includes(sig)) mergedExclude.push(sig);
+      }
+      state.seenStylistSignatures = mergedExclude.slice(-30);
+      state.lastStylistQueryKey = queryKey;
+      saveStylistRotation();
+    } else if (queryKey !== state.lastStylistQueryKey) {
       state.lastStylistQueryKey = queryKey;
       state.seenStylistSignatures = [];
       saveStylistRotation();
@@ -273,12 +250,17 @@ export async function generateOutfits() {
         time_of_day: timeOfDay,
         trend,
         anchor_item_id: anchorItemId,
+        target_formality: targetFormality,
+        refinement_feedback: refinementFeedback,
         limit: 3,
         exclude_signatures: state.seenStylistSignatures,
         ...getAiPayload(),
         ...getAboutMeAiFields({ includePhoto: true }),
       }),
     });
+
+    state.activeRefinementFeedback = data.applied_feedback || refinementFeedback;
+    state.effectiveStylistFormality = data.effective_formality ?? targetFormality;
 
     const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
     state.recommendations = (data.outfits || []).map((o) => ({
@@ -431,6 +413,22 @@ export async function generateSurpriseOutfit() {
 export function renderStylistResults() {
   const root = $("#stylist-results");
   const outfits = state.recommendations;
+  const refineBar = $("#stylist-refine-bar");
+  const activePill = $("#stylist-refine-active-pill");
+  const clearRefineBtn = $("#stylist-refine-clear-btn");
+  const feedbackText = String(state.activeRefinementFeedback || "").trim();
+  const inputVal = ($("#stylist-refine-input")?.value || "").trim();
+
+  if (refineBar) {
+    refineBar.classList.toggle("hidden", !outfits.length);
+  }
+  if (activePill) {
+    activePill.classList.toggle("hidden", !feedbackText);
+    activePill.textContent = feedbackText ? `Applied: ${feedbackText}` : "";
+  }
+  if (clearRefineBtn) {
+    clearRefineBtn.classList.toggle("hidden", !feedbackText && !inputVal);
+  }
 
   if (!outfits.length) {
     root.innerHTML = `
@@ -496,13 +494,17 @@ export function renderStylistResults() {
             layerRole === "base" || layerRole === "midlayer"
               ? `<span class="outfit-tile-layer-tag">${layerRole === "base" ? "Base" : "Layer"}</span>`
               : "";
+          const swapRoleLabel = layerRole === "base" ? "Base" : layerRole === "midlayer" ? "Layer" : "";
+          const swapAriaLabel = swapRoleLabel
+            ? `Swap ${swapRoleLabel}: ${piece.name || piece.subcategory || piece.category} (${altCount} options)`
+            : `Swap ${piece.subcategory || piece.category} (${altCount} options)`;
           return `
             <div class="outfit-collage-tile">
               <img src="${esc(piece.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(piece.name)}" />
               ${layerTagHtml}
               ${
                 altCount > 0
-                  ? `<button type="button" class="outfit-tile-swap-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(piece.category)}" data-swap-item-id="${esc(piece.id)}" data-swap-role="${esc(layerRole)}" title="Swap ${esc(piece.name)}" aria-label="Swap ${esc(piece.subcategory || piece.category)} (${altCount} options)">↻</button>`
+                  ? `<button type="button" class="outfit-tile-swap-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(piece.category)}" data-swap-item-id="${esc(piece.id)}" data-swap-role="${esc(layerRole)}" title="Swap ${esc(swapRoleLabel ? `${swapRoleLabel}: ${piece.name}` : piece.name)}" aria-label="${esc(swapAriaLabel)}">↻</button>`
                   : ""
               }
             </div>
@@ -610,9 +612,9 @@ export function openSwapModal(outfitIdx, category, targetItemId = null, targetLa
   state.pendingSwap = { outfitIdx, category, targetItemId, targetLayerRole };
   const modalTitle =
     targetLayerRole === "base"
-      ? "Swap Base Layer"
+      ? "Swap Base"
       : targetLayerRole === "midlayer"
-      ? "Swap Midlayer"
+      ? "Swap Layer"
       : `Swap ${capFirst(category)}`;
   $("#swap-modal-title").textContent = modalTitle;
   $("#swap-options-list").innerHTML = orderedAlts
@@ -676,9 +678,9 @@ export function applySwap(newItemId) {
   renderStylistResults();
   const swapLabel =
     targetLayerRole === "base"
-      ? "base layer"
+      ? "base"
       : targetLayerRole === "midlayer"
-      ? "midlayer"
+      ? "layer"
       : "";
   toast(swapLabel ? `Swapped ${swapLabel} to ${fullNewItem.name}.` : `Swapped in ${fullNewItem.name}.`);
 }

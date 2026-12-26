@@ -5,8 +5,11 @@ import { CURRENT_SCHEMA_VERSION, LocalBrowserStore } from "../storage.js";
 import {
   CURRENT_METADATA_VERSION,
   MAX_UPLOAD_BATCH_SIZE,
+  METADATA_VERSION_SUMMARY,
   applyBatchDelete,
+  assessItemMetadataFreshness,
   computeBatchDeleteImpact,
+  inferTopLayerRole,
   summarizeStaleWardrobe,
 } from "../wardrobe_utils.js";
 import {
@@ -468,9 +471,6 @@ export function bindCoreAndWardrobeEvents() {
       return;
     }
     const hadUserKey = isGeminiAiActive();
-    if (!window.confirm(`Rescan ${targetItems.length} ${targetItems.length === 1 ? "piece" : "pieces"} using ${hadUserKey ? "AI" : "Basic Scan"}? This will re-analyze their photos and update detected details.`)) {
-      return;
-    }
     const prog = $("#wardrobe-rescan-progress");
     const progText = $("#wardrobe-rescan-text");
     const progPct = $("#wardrobe-rescan-pct");
@@ -532,12 +532,28 @@ export function bindCoreAndWardrobeEvents() {
           }
           if (a.quality_ok !== false) {
             const newColors = normalizeItemColors(a);
+            const nextCat = a.category || item.category;
+            const validRoles = new Set(["base", "midlayer", "both", "solo"]);
+            const aiRole = String(a.layer_role || "").trim().toLowerCase();
+            const existingRole = String(item.layer_role || "").trim().toLowerCase();
+            let nextLayerRole = "";
+            if (nextCat === "tops") {
+              if (validRoles.has(aiRole)) {
+                nextLayerRole = aiRole;
+              } else if (typeof a.is_base_layer === "boolean") {
+                nextLayerRole = a.is_base_layer ? "base" : "midlayer";
+              } else if (validRoles.has(existingRole)) {
+                nextLayerRole = existingRole;
+              } else {
+                nextLayerRole = inferTopLayerRole({ ...item, ...a, category: nextCat });
+              }
+            }
             const merged = upgradeWardrobeItem(
               {
                 ...item,
                 name: a.name || item.name,
                 brand: a.brand || item.brand || "",
-                category: a.category || item.category,
+                category: nextCat,
                 subcategory: a.subcategory || item.subcategory,
                 colors: newColors,
                 primary_hex: newColors[0]?.hex || item.primary_hex,
@@ -545,6 +561,7 @@ export function bindCoreAndWardrobeEvents() {
                 pattern: a.pattern || item.pattern,
                 fabric: a.fabric || item.fabric,
                 fit: a.fit || item.fit,
+                layer_role: nextLayerRole,
                 formality: Number(a.formality) || item.formality,
                 seasons: Array.isArray(a.seasons) && a.seasons.length ? a.seasons : item.seasons,
                 temp_min_f: Number.isFinite(Number(a.temp_min_f)) ? Number(a.temp_min_f) : item.temp_min_f,
@@ -558,6 +575,9 @@ export function bindCoreAndWardrobeEvents() {
               },
               true
             );
+            if (nextLayerRole || nextCat !== "tops") {
+              delete merged.is_base_layer;
+            }
             byId.set(item.id, merged);
             updatedCount += 1;
           }
@@ -596,9 +616,381 @@ export function bindCoreAndWardrobeEvents() {
     }
   }
 
+  const TOP_ROLE_OPTIONS = [
+    { value: "base", label: "Base" },
+    { value: "midlayer", label: "Layer (Midlayer)" },
+    { value: "both", label: "Both" },
+    { value: "solo", label: "Solo Only" },
+  ];
+  const TOP_ROLE_LABEL_MAP = {
+    base: "Base",
+    midlayer: "Layer",
+    both: "Both",
+    solo: "Solo",
+  };
+  let updateModalState = null;
+
+  /**
+   * Formats metadata freshness reasons for a wardrobe item in the reusable update/rescan modal.
+   * @param {Object} item - Wardrobe item to assess.
+   * @returns {string} Concise human-readable reason string.
+   */
+  function describeItemRescanReason(item) {
+    const assessment = assessItemMetadataFreshness(item, {
+      currentMetadataVersion: CURRENT_METADATA_VERSION,
+      currentSchemaVersion: CURRENT_SCHEMA_VERSION,
+    });
+    const parts = [];
+    if (assessment.reasons.includes("older_metadata_version")) {
+      parts.push(`Meta v${assessment.itemMetadataVersion || 1} → v${assessment.currentMetadataVersion}`);
+    }
+    if (assessment.reasons.includes("older_schema_version")) {
+      parts.push("Older schema");
+    }
+    if (assessment.missingFields.length) {
+      const fields = assessment.missingFields.map((f) => String(f || "").replace(/_/g, " "));
+      parts.push(`Missing: ${fields.join(", ")}`);
+    }
+    if (item?.category === "tops" && !["base", "midlayer", "both", "solo"].includes(String(item.layer_role || "").toLowerCase())) {
+      parts.push("Needs Top Role");
+    }
+    return parts.length ? parts.join(" · ") : "Refresh all metadata";
+  }
+
+  /**
+   * Renders the summary banner, filter pills, item rows, and Apply button state inside `#wardrobe-update-modal`.
+   * @returns {void}
+   */
+  function renderWardrobeUpdateModal() {
+    if (!updateModalState) return;
+    const summaryEl = $("#wardrobe-update-summary");
+    const filtersEl = $("#wardrobe-update-filters");
+    const listEl = $("#wardrobe-update-list");
+    const confirmCheck = $("#wardrobe-update-confirm-check");
+    const applyBtn = $("#wardrobe-update-apply-btn");
+    const confirmed = Boolean(confirmCheck?.checked);
+
+    if (updateModalState.mode === "base_tops") {
+      const { items, roleById, initialRoleById, hasLegacyById, filter } = updateModalState;
+      const counts = { base: 0, midlayer: 0, both: 0, solo: 0 };
+      let changeCount = 0;
+      for (const it of items) {
+        const role = roleById.get(it.id) || inferTopLayerRole(it) || "solo";
+        if (Object.prototype.hasOwnProperty.call(counts, role)) counts[role] += 1;
+        if (initialRoleById.get(it.id) !== role || hasLegacyById.get(it.id)) {
+          changeCount += 1;
+        }
+      }
+      if (summaryEl) {
+        summaryEl.innerHTML =
+          `<strong>${counts.base}</strong> Base · <strong>${counts.midlayer}</strong> Layer · ` +
+          `<strong>${counts.both}</strong> Both · <strong>${counts.solo}</strong> Solo · ` +
+          `<strong>${changeCount}</strong> will update`;
+      }
+      if (filtersEl) {
+        filtersEl.classList.remove("hidden");
+        const pills = [
+          { key: "all", label: `All (${items.length})` },
+          { key: "base", label: `Base (${counts.base})` },
+          { key: "midlayer", label: `Layer (${counts.midlayer})` },
+          { key: "both", label: `Both (${counts.both})` },
+          { key: "solo", label: `Solo (${counts.solo})` },
+        ];
+        filtersEl.innerHTML = pills
+          .map(
+            (p) =>
+              `<button type="button" class="pill${filter === p.key ? " active" : ""}" data-update-filter="${p.key}" aria-pressed="${filter === p.key ? "true" : "false"}">${esc(p.label)}</button>`
+          )
+          .join("");
+      }
+      const visible = items.filter((it) => {
+        if (filter === "all") return true;
+        return (roleById.get(it.id) || inferTopLayerRole(it) || "solo") === filter;
+      });
+      if (listEl) {
+        listEl.innerHTML = visible.length
+          ? visible
+              .map((it) => {
+                const role = roleById.get(it.id) || inferTopLayerRole(it) || "solo";
+                const prevExplicit = initialRoleById.get(it.id);
+                const changed = prevExplicit !== role || hasLegacyById.get(it.id);
+                const badgeText = changed
+                  ? `Will set → ${TOP_ROLE_LABEL_MAP[role] || role}`
+                  : "Unchanged";
+                const roleCls = role === "base" ? "is-base" : "is-layer";
+                const badgeCls = `wardrobe-update-badge ${roleCls}${changed ? " is-change" : ""}`;
+                const subText = [it.subcategory || "Top", it.primary_color || ""].filter(Boolean).join(" · ");
+                const optionsHtml = TOP_ROLE_OPTIONS.map(
+                  (opt) => `<option value="${opt.value}"${opt.value === role ? " selected" : ""}>${esc(opt.label)}</option>`
+                ).join("");
+                return `
+                  <div class="wardrobe-update-row" role="listitem">
+                    <img class="wardrobe-update-thumb" src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="" loading="lazy" />
+                    <div class="wardrobe-update-meta">
+                      <strong>${esc(it.name || "Untitled Top")}</strong>
+                      <small class="muted">${esc(subText)}</small>
+                    </div>
+                    <select class="wardrobe-update-role-select" data-update-role-id="${esc(it.id)}" aria-label="Top role for ${esc(it.name || "Untitled Top")}">
+                      ${optionsHtml}
+                    </select>
+                    <span class="${badgeCls}">${esc(badgeText)}</span>
+                  </div>
+                `;
+              })
+              .join("")
+          : `<p class="muted" style="padding:14px;margin:0;text-align:center;">No tops match this filter.</p>`;
+      }
+      if (applyBtn) {
+        applyBtn.textContent = changeCount
+          ? `Apply Top Roles (${changeCount} ${changeCount === 1 ? "Change" : "Changes"})`
+          : `Save Review (${items.length} ${items.length === 1 ? "Top" : "Tops"})`;
+        applyBtn.disabled = !confirmed;
+      }
+      return;
+    }
+
+    // mode === "rescan"
+    const { items, checkedById } = updateModalState;
+    const selectedCount = items.filter((it) => Boolean(checkedById.get(it.id))).length;
+    if (summaryEl) {
+      summaryEl.innerHTML = `<strong>Updates:</strong> ${esc(METADATA_VERSION_SUMMARY)}, and Tops layering roles (Base / Layer / Both / Solo). <strong>${selectedCount} of ${items.length}</strong> selected.`;
+    }
+    if (filtersEl) {
+      filtersEl.classList.add("hidden");
+      filtersEl.innerHTML = "";
+    }
+    if (listEl) {
+      listEl.innerHTML = items.length
+        ? items
+            .map((it) => {
+              const checked = Boolean(checkedById.get(it.id));
+              const subText = [it.category || "", it.subcategory || ""].filter(Boolean).join(" · ");
+              const reason = describeItemRescanReason(it);
+              return `
+                <label class="wardrobe-update-row" role="listitem">
+                  <input type="checkbox" class="wardrobe-update-check" data-update-item-id="${esc(it.id)}"${checked ? " checked" : ""} />
+                  <img class="wardrobe-update-thumb" src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="" loading="lazy" />
+                  <div class="wardrobe-update-meta">
+                    <strong>${esc(it.name || "Untitled Piece")}</strong>
+                    <small class="muted">${esc(subText)}${reason ? ` — ${esc(reason)}` : ""}</small>
+                  </div>
+                  <span class="wardrobe-update-badge${checked ? " is-change" : ""}">${checked ? "Included" : "Skipped"}</span>
+                </label>
+              `;
+            })
+            .join("")
+        : `<p class="muted" style="padding:14px;margin:0;text-align:center;">No pieces to rescan.</p>`;
+    }
+    if (applyBtn) {
+      applyBtn.textContent = `Rescan ${selectedCount} ${selectedCount === 1 ? "Piece" : "Pieces"}`;
+      applyBtn.disabled = !confirmed || selectedCount < 1;
+    }
+  }
+
+  /**
+   * Opens the reusable `#wardrobe-update-modal` for either manual Top Role review (`base_tops`) or rescan confirmation.
+   * @param {Object} options - Modal configuration options.
+   * @param {"base_tops"|"rescan"} options.mode - Review mode to display.
+   * @param {Array<Object>} [options.items] - Candidate items for `rescan` mode.
+   * @param {string} [options.title] - Optional custom dialog title.
+   * @param {string} [options.subtitle] - Optional custom dialog subtitle.
+   * @param {string} [options.confirmLabel] - Optional confirmation checkbox text.
+   * @returns {void}
+   */
+  function openWardrobeUpdateModal(options = {}) {
+    const mode = options.mode === "base_tops" ? "base_tops" : "rescan";
+    const titleEl = $("#wardrobe-update-title");
+    const subtitleEl = $("#wardrobe-update-subtitle");
+    const confirmCheck = $("#wardrobe-update-confirm-check");
+    const confirmLabel = $("#wardrobe-update-confirm-label");
+
+    if (mode === "base_tops") {
+      const tops = (state.wardrobe || []).filter((it) => it && it.category === "tops");
+      if (!tops.length) {
+        toast("Add at least one top first to review Top Roles.", true);
+        return;
+      }
+      const validRoles = new Set(["base", "midlayer", "both", "solo"]);
+      const roleById = new Map(tops.map((it) => [it.id, inferTopLayerRole(it) || "solo"]));
+      const initialRoleById = new Map(
+        tops.map((it) => {
+          const r = String(it.layer_role || "").trim().toLowerCase();
+          return [it.id, validRoles.has(r) ? r : ""];
+        })
+      );
+      const hasLegacyById = new Map(tops.map((it) => [it.id, Object.prototype.hasOwnProperty.call(it, "is_base_layer")]));
+      updateModalState = {
+        mode: "base_tops",
+        items: tops,
+        roleById,
+        initialRoleById,
+        hasLegacyById,
+        filter: "all",
+      };
+      if (titleEl) titleEl.textContent = options.title || "Review Top Roles (Base / Layer / Both / Solo)";
+      if (subtitleEl) {
+        subtitleEl.textContent =
+          options.subtitle ||
+          "Only Tops have a layering role. Base is worn against skin (tee, long sleeve, tank); Layer (Midlayer) goes over a base (sweater, hoodie, jacket); Both works either way (button-up, flannel, turtleneck); Solo Only is worn alone.";
+      }
+      if (confirmLabel) {
+        confirmLabel.textContent =
+          options.confirmLabel ||
+          "I manually reviewed the Top Roles above and confirm saving them.";
+      }
+    } else {
+      const candidates = Array.isArray(options.items) ? options.items.filter(Boolean) : [];
+      if (!state.wardrobe.length) {
+        toast("Add at least one piece before rescanning.", true);
+        return;
+      }
+      if (!candidates.length) {
+        toast("No pieces selected to rescan.", true);
+        return;
+      }
+      const hadUserKey = isGeminiAiActive();
+      updateModalState = {
+        mode: "rescan",
+        items: candidates,
+        checkedById: new Map(candidates.map((it) => [it.id, true])),
+        filter: "all",
+      };
+      if (titleEl) {
+        titleEl.textContent =
+          options.title || (hadUserKey ? "Review AI Wardrobe Rescan" : "Review Basic Scan Rescan");
+      }
+      if (subtitleEl) {
+        subtitleEl.textContent =
+          options.subtitle ||
+          `Selected pieces will be re-analyzed using ${hadUserKey ? "AI" : "Basic Scan"} from their existing photos to refresh metadata fields.`;
+      }
+      if (confirmLabel) {
+        confirmLabel.textContent =
+          options.confirmLabel ||
+          "I manually reviewed the items above and confirm rescanning them.";
+      }
+    }
+
+    if (confirmCheck) confirmCheck.checked = false;
+    renderWardrobeUpdateModal();
+    openModal("wardrobe-update-modal");
+  }
+
+  $("#wardrobe-update-filters")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-update-filter]");
+    if (!btn || !updateModalState) return;
+    updateModalState.filter = btn.dataset.updateFilter || "all";
+    renderWardrobeUpdateModal();
+  });
+
+  $("#wardrobe-update-list")?.addEventListener("change", (e) => {
+    if (!updateModalState) return;
+    const roleSel = e.target.closest("[data-update-role-id]");
+    if (roleSel && updateModalState.mode === "base_tops") {
+      const id = roleSel.dataset.updateRoleId;
+      if (id) {
+        updateModalState.roleById.set(id, roleSel.value);
+        renderWardrobeUpdateModal();
+      }
+      return;
+    }
+    const cb = e.target.closest("[data-update-item-id]");
+    if (cb && updateModalState.mode === "rescan") {
+      const id = cb.dataset.updateItemId;
+      if (id) {
+        updateModalState.checkedById.set(id, Boolean(cb.checked));
+        renderWardrobeUpdateModal();
+      }
+    }
+  });
+
+  $("#wardrobe-update-confirm-check")?.addEventListener("change", () => {
+    renderWardrobeUpdateModal();
+  });
+
+  $("#wardrobe-update-apply-btn")?.addEventListener("click", async () => {
+    if (!updateModalState) return;
+    const confirmCheck = $("#wardrobe-update-confirm-check");
+    if (!confirmCheck?.checked) return;
+
+    if (updateModalState.mode === "base_tops") {
+      const { items, roleById, initialRoleById, hasLegacyById } = updateModalState;
+      const applyBtn = $("#wardrobe-update-apply-btn");
+      if (applyBtn) applyBtn.disabled = true;
+      const now = new Date().toISOString();
+      let updatedCount = 0;
+      const counts = { base: 0, midlayer: 0, both: 0, solo: 0 };
+      const topIds = new Set(items.map((it) => it.id));
+      state.wardrobe = state.wardrobe.map((it) => {
+        if (!it || !topIds.has(it.id)) return it;
+        const nextRole = roleById.get(it.id) || inferTopLayerRole(it) || "solo";
+        if (Object.prototype.hasOwnProperty.call(counts, nextRole)) counts[nextRole] += 1;
+        if (initialRoleById.get(it.id) !== nextRole || hasLegacyById.get(it.id)) {
+          updatedCount += 1;
+        }
+        const nextItem = {
+          ...it,
+          layer_role: nextRole,
+          updated_at: now,
+        };
+        delete nextItem.is_base_layer;
+        return nextItem;
+      });
+      try {
+        await persistAll();
+        updateModalState = null;
+        closeModal("wardrobe-update-modal");
+        renderWardrobe();
+        renderStats();
+        toast(
+          updatedCount > 0
+            ? `Updated ${updatedCount} ${updatedCount === 1 ? "top" : "tops"} (${counts.base} Base, ${counts.midlayer} Layer, ${counts.both} Both, ${counts.solo} Solo).`
+            : `Saved Top Role review for ${items.length} ${items.length === 1 ? "top" : "tops"}.`
+        );
+      } catch (err) {
+        toast(err?.message || "Could not save Top Role settings.", true);
+        if (applyBtn) applyBtn.disabled = false;
+      }
+      return;
+    }
+
+    const selectedItems = updateModalState.items.filter((it) =>
+      Boolean(updateModalState.checkedById.get(it.id))
+    );
+    if (!selectedItems.length) {
+      toast("Select at least one piece to rescan.", true);
+      return;
+    }
+    updateModalState = null;
+    closeModal("wardrobe-update-modal");
+    await rescanWardrobeItems(selectedItems);
+  });
+
+  $("#wardrobe-review-base-tops-btn")?.addEventListener("click", () => {
+    openWardrobeUpdateModal({ mode: "base_tops" });
+  });
+
+  $("#wardrobe-more-base-tops-btn")?.addEventListener("click", () => {
+    closeWardrobeMoreMenu();
+    openWardrobeUpdateModal({ mode: "base_tops" });
+  });
+
+  $("#wardrobe-base-tops-dismiss-btn")?.addEventListener("click", () => {
+    try {
+      sessionStorage.setItem("tanuki_base_tops_prompt_dismissed", "1");
+    } catch {
+      // ignore storage errors
+    }
+    $("#wardrobe-base-tops-banner")?.classList.add("hidden");
+  });
+
   $("#wardrobe-rescan-all-btn")?.addEventListener("click", () => {
     closeWardrobeMoreMenu();
-    rescanWardrobeItems([...state.wardrobe]);
+    openWardrobeUpdateModal({
+      mode: "rescan",
+      items: [...state.wardrobe],
+      title: "Review Full Wardrobe Rescan",
+    });
   });
 
   $("#wardrobe-rescan-stale-btn")?.addEventListener("click", () => {
@@ -606,7 +998,11 @@ export function bindCoreAndWardrobeEvents() {
       currentMetadataVersion: CURRENT_METADATA_VERSION,
       currentSchemaVersion: CURRENT_SCHEMA_VERSION,
     }).staleItems;
-    rescanWardrobeItems(staleItems);
+    openWardrobeUpdateModal({
+      mode: "rescan",
+      items: staleItems,
+      title: "Review Stale Pieces Rescan",
+    });
   });
 
   $("#wardrobe-select-stale-btn")?.addEventListener("click", () => {
@@ -628,7 +1024,11 @@ export function bindCoreAndWardrobeEvents() {
   $("#wardrobe-bulk-rescan-btn")?.addEventListener("click", () => {
     const idSet = state.selectedWardrobeIds || new Set();
     const selected = state.wardrobe.filter((i) => idSet.has(i.id));
-    rescanWardrobeItems(selected);
+    openWardrobeUpdateModal({
+      mode: "rescan",
+      items: selected,
+      title: "Review Selected Pieces Rescan",
+    });
   });
 
   $("#wardrobe-bulk-cancel-btn")?.addEventListener("click", () => {
@@ -863,10 +1263,143 @@ export function bindCoreAndWardrobeEvents() {
       closeMobileMoreSheet();
       return;
     }
+    const openMetaInfo = document.querySelector(".meta-info-card");
+    if (openMetaInfo) {
+      closeActiveMetaInfoCard();
+      return;
+    }
     const openModals = $$(".modal:not(.hidden)");
     if (openModals.length) {
-      closeModal(openModals[openModals.length - 1].id);
+      const topId = openModals[openModals.length - 1].id;
+      if (topId === "image-lightbox-modal") resetLightboxZoom();
+      closeModal(topId);
     }
+  });
+
+  /**
+   * Reference descriptions and AI/Stylist usage notes for all 15 garment metadata fields.
+   * @type {Record<string, { title: string, meaning: string, aiUsage: string }>}
+   */
+  const METADATA_FIELD_INFO = {
+    colors: {
+      title: "Colors",
+      meaning: "Main body color plus any secondary, accent, or trim shades detected on the piece.",
+      aiUsage: "Used for color-harmony pairing, neutral balance, Shop Check overlap checks, and color filter chips.",
+    },
+    name: {
+      title: "Piece Name",
+      meaning: "Short descriptive label combining shade, material, and style (e.g. Navy Heavyweight Crewneck Tee).",
+      aiUsage: "Used in search, outfit cards, duplicate warnings, and AI Stylist prompt descriptions.",
+    },
+    brand: {
+      title: "Brand",
+      meaning: "Optional manufacturer or label (e.g. Uniqlo, Nike, Patagonia).",
+      aiUsage: "Powers brand filtering, wardrobe stats, and subtle brand/aesthetic context in AI styling.",
+    },
+    category: {
+      title: "Category",
+      meaning: "Top-level closet group: Tops, Bottoms, Outerwear, Dresses, Shoes, or Accessories.",
+      aiUsage: "Assigns outfit slots, enables Top Role layering, and controls fit/material labels.",
+    },
+    subcategory: {
+      title: "Subcategory",
+      meaning: "Specific garment silhouette (e.g. T-Shirt, Chinos, Trench Coat, Loafers).",
+      aiUsage: "Refines occasion matching, silhouette pairing, and automatic Top Role fallback.",
+    },
+    layer_role: {
+      title: "Top Role (Base / Layer / Both / Solo)",
+      meaning: "Tops only: Base (against skin: tee, tank), Layer / Midlayer (over a base: sweater, hoodie, jacket), Both (button-up, flannel, turtleneck), or Solo Only (worn alone).",
+      aiUsage: "Controls 2-top layering so the Stylist pairs compatible inner + outer tops and avoids awkward doubles.",
+    },
+    pattern: {
+      title: "Pattern",
+      meaning: "Surface design such as Solid, Striped, Plaid, Check, Floral, Graphic, or Multi-Tone.",
+      aiUsage: "Balances visual busyness by pairing patterned statements with calmer solid pieces.",
+    },
+    fabric: {
+      title: "Fabric / Material",
+      meaning: "Primary textile or build material (e.g. Cotton, Linen, Wool, Leather, Suede, Nylon).",
+      aiUsage: "Guides texture contrast, breathability, warmth matching, and seasonal appropriateness.",
+    },
+    fit: {
+      title: "Fit / Cut",
+      meaning: "Garment silhouette: Slim, Regular, Relaxed, Oversized, Tailored, Boxy, Straight, or Wide.",
+      aiUsage: "Balances top-to-bottom proportions and responds to Stylist restyle nudges like relaxed fit.",
+    },
+    formality: {
+      title: "Formality (1–5)",
+      meaning: "1 Lounge/Athletic · 2 Casual · 3 Smart Casual · 4 Business/Dressy · 5 Formal Event.",
+      aiUsage: "Matches your occasion pick and the Stylist Formality slider while preventing formality clashes.",
+    },
+    temp_range: {
+      title: "Temperature Range (°F / °C)",
+      meaning: "Minimum and maximum comfortable outdoor temperatures for wearing this piece.",
+      aiUsage: "Matches live city weather, future Calendar dates, and Trip Planner destination forecasts.",
+    },
+    seasons: {
+      title: "Seasons",
+      meaning: "Multi-select tags indicating Spring, Summer, Fall, and/or Winter suitability.",
+      aiUsage: "Powers catalog filtering and boosts seasonally appropriate pieces in outfit generation.",
+    },
+    weather_tags: {
+      title: "Weather Capabilities",
+      meaning: "Functional attributes: Breathable, Waterproof, Water-Resistant, Windproof, and Insulated.",
+      aiUsage: "Prioritizes protective pieces on rainy, windy, humid, or freezing days and packing lists.",
+    },
+    style_tags: {
+      title: "Style Tags",
+      meaning: "Comma-separated aesthetic keywords (e.g. minimal, 90s, tailored, streetwear, quiet-luxury).",
+      aiUsage: "Connects garments to your chosen Style Vibe, Explore trends, and Piece Suggester ideas.",
+    },
+    notes: {
+      title: "Notes",
+      meaning: "Free-text care, tailoring, color-balance, or styling notes (e.g. runs cropped, tuck in).",
+      aiUsage: "Included in AI Stylist prompts so personal wearing preferences are respected.",
+    },
+  };
+
+  /**
+   * Closes any currently expanded inline `.meta-info-card` and resets its trigger button ARIA state.
+   * @returns {void}
+   */
+  function closeActiveMetaInfoCard() {
+    $$(".meta-info-card").forEach((el) => el.remove());
+    $$(".meta-info-btn[aria-expanded='true']").forEach((b) => b.setAttribute("aria-expanded", "false"));
+  }
+
+  /**
+   * Toggles a flat inline metadata explanation card below the clicked `(i)` info button's field header.
+   * @param {HTMLButtonElement} btn - Clicked `.meta-info-btn` element with `data-meta-info`.
+   * @returns {void}
+   */
+  function toggleMetadataInfoCard(btn) {
+    if (!btn) return;
+    const key = btn.dataset.metaInfo || "";
+    const info = METADATA_FIELD_INFO[key];
+    if (!info) return;
+    const wasOpen = btn.getAttribute("aria-expanded") === "true";
+    closeActiveMetaInfoCard();
+    if (wasOpen) return;
+
+    const headerRow = btn.closest(".field-label-with-info");
+    if (!headerRow) return;
+    const card = document.createElement("div");
+    card.className = "meta-info-card";
+    card.setAttribute("role", "note");
+    card.innerHTML =
+      `<strong>${esc(info.title)}</strong>` +
+      `<p><span>What it means:</span> ${esc(info.meaning)}</p>` +
+      `<p><span>How AI &amp; Stylist use it:</span> ${esc(info.aiUsage)}</p>`;
+    headerRow.insertAdjacentElement("afterend", card);
+    btn.setAttribute("aria-expanded", "true");
+  }
+
+  $("#pdp-acc-edit")?.addEventListener("click", (e) => {
+    const infoBtn = e.target.closest(".meta-info-btn[data-meta-info]");
+    if (!infoBtn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleMetadataInfoCard(infoBtn);
   });
 
   // Edit modal: Category -> Subcategory sync & Custom Subcategory creation
@@ -1001,6 +1534,97 @@ export function bindCoreAndWardrobeEvents() {
     $("#calendar-day-panel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   });
 
+  const LIGHTBOX_ZOOM_STEPS = [1, 1.5, 2, 3, 4];
+  const lightboxView = {
+    scale: 1,
+    tx: 0,
+    ty: 0,
+    dragging: false,
+    moved: false,
+    startX: 0,
+    startY: 0,
+    origTx: 0,
+    origTy: 0,
+    pointerId: null,
+  };
+
+  /**
+   * Applies clamped zoom scale and pan offsets to the full-screen lightbox image and updates zoom controls.
+   * @returns {void}
+   */
+  function applyLightboxTransform() {
+    const imgEl = $("#image-lightbox-img");
+    const stageEl = document.querySelector("#image-lightbox-modal .image-lightbox-stage");
+    const pctEl = $("#lightbox-zoom-pct");
+    const outBtn = $("#lightbox-zoom-out-btn");
+    const inBtn = $("#lightbox-zoom-in-btn");
+    const hintEl = $("#lightbox-zoom-hint");
+
+    lightboxView.scale = Math.max(1, Math.min(4, Math.round(lightboxView.scale * 100) / 100));
+    if (lightboxView.scale <= 1) {
+      lightboxView.tx = 0;
+      lightboxView.ty = 0;
+      lightboxView.dragging = false;
+    } else if (stageEl && imgEl) {
+      const maxPanX = Math.max(0, (imgEl.offsetWidth * lightboxView.scale - stageEl.clientWidth) / 2 + 40);
+      const maxPanY = Math.max(0, (imgEl.offsetHeight * lightboxView.scale - stageEl.clientHeight) / 2 + 40);
+      lightboxView.tx = Math.max(-maxPanX, Math.min(maxPanX, lightboxView.tx));
+      lightboxView.ty = Math.max(-maxPanY, Math.min(maxPanY, lightboxView.ty));
+    }
+
+    if (imgEl) {
+      imgEl.style.transform = `translate3d(${lightboxView.tx}px, ${lightboxView.ty}px, 0) scale(${lightboxView.scale})`;
+      imgEl.classList.toggle("is-zoomed", lightboxView.scale > 1);
+      imgEl.classList.toggle("is-dragging", lightboxView.dragging);
+    }
+    if (pctEl) pctEl.textContent = `${Math.round(lightboxView.scale * 100)}%`;
+    if (outBtn) outBtn.disabled = lightboxView.scale <= 1;
+    if (inBtn) inBtn.disabled = lightboxView.scale >= 4;
+    if (hintEl) {
+      if (lightboxView.scale > 1) {
+        hintEl.classList.add("hidden");
+      } else {
+        hintEl.textContent = "Click image to zoom";
+        hintEl.classList.remove("hidden");
+      }
+    }
+  }
+
+  /**
+   * Resets full-screen lightbox zoom and pan offsets back to 1× centered.
+   * @returns {void}
+   */
+  function resetLightboxZoom() {
+    lightboxView.scale = 1;
+    lightboxView.tx = 0;
+    lightboxView.ty = 0;
+    lightboxView.dragging = false;
+    lightboxView.moved = false;
+    lightboxView.pointerId = null;
+    applyLightboxTransform();
+  }
+
+  /**
+   * Steps lightbox zoom up or down along the discrete zoom presets (`1×`, `1.5×`, `2×`, `3×`, `4×`).
+   * @param {number} direction - Positive to zoom in, negative to zoom out.
+   * @returns {void}
+   */
+  function stepLightboxZoom(direction) {
+    if (direction > 0) {
+      const next = LIGHTBOX_ZOOM_STEPS.find((s) => s > lightboxView.scale + 0.01);
+      lightboxView.scale = next ?? 4;
+    } else if (direction < 0) {
+      const prev = [...LIGHTBOX_ZOOM_STEPS].reverse().find((s) => s < lightboxView.scale - 0.01);
+      lightboxView.scale = prev ?? 1;
+    }
+    applyLightboxTransform();
+  }
+
+  /**
+   * Opens the full-screen garment photo lightbox for an item and resets zoom/pan to 1×.
+   * @param {Object} item - Wardrobe item whose photo should be viewed.
+   * @returns {void}
+   */
   function openImageLightbox(item) {
     if (!item) return;
     const titleEl = $("#image-lightbox-title");
@@ -1035,6 +1659,7 @@ export function bindCoreAndWardrobeEvents() {
         .join("");
     }
     openModal("image-lightbox-modal");
+    resetLightboxZoom();
   }
 
   $("#pdp-photo-zoom-frame")?.addEventListener("click", (e) => {
@@ -1060,7 +1685,99 @@ export function bindCoreAndWardrobeEvents() {
       imgEl.alt = `${$("#image-lightbox-title")?.textContent || "Garment"} (${btn.dataset.lightboxLabel || ""})`;
     }
     $$("#image-lightbox-tabs [data-lightbox-src]").forEach((b) => b.classList.toggle("active", b === btn));
+    resetLightboxZoom();
   });
+
+  $$('[data-close-modal="image-lightbox-modal"]').forEach((el) => {
+    el.addEventListener("click", resetLightboxZoom);
+  });
+
+  $("#lightbox-zoom-in-btn")?.addEventListener("click", () => stepLightboxZoom(1));
+  $("#lightbox-zoom-out-btn")?.addEventListener("click", () => stepLightboxZoom(-1));
+  $("#lightbox-zoom-reset-btn")?.addEventListener("click", resetLightboxZoom);
+
+  $("#image-lightbox-img")?.addEventListener("click", () => {
+    if (lightboxView.moved) {
+      lightboxView.moved = false;
+      return;
+    }
+    if (lightboxView.scale === 1) {
+      lightboxView.scale = 2;
+    } else {
+      lightboxView.scale = 1;
+      lightboxView.tx = 0;
+      lightboxView.ty = 0;
+    }
+    applyLightboxTransform();
+  });
+
+  const lightboxStageEl = document.querySelector("#image-lightbox-modal .image-lightbox-stage");
+  lightboxStageEl?.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.25 : -0.25;
+      lightboxView.scale = Math.max(1, Math.min(4, lightboxView.scale + delta));
+      if (lightboxView.scale <= 1) {
+        lightboxView.tx = 0;
+        lightboxView.ty = 0;
+      }
+      applyLightboxTransform();
+    },
+    { passive: false }
+  );
+
+  const lightboxImgEl = $("#image-lightbox-img");
+  lightboxImgEl?.addEventListener("pointerdown", (e) => {
+    if (lightboxView.scale <= 1 || e.button !== 0) return;
+    lightboxView.dragging = true;
+    lightboxView.moved = false;
+    lightboxView.pointerId = e.pointerId;
+    lightboxView.startX = e.clientX;
+    lightboxView.startY = e.clientY;
+    lightboxView.origTx = lightboxView.tx;
+    lightboxView.origTy = lightboxView.ty;
+    try {
+      lightboxImgEl.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture failures
+    }
+    applyLightboxTransform();
+  });
+
+  lightboxImgEl?.addEventListener("pointermove", (e) => {
+    if (!lightboxView.dragging || e.pointerId !== lightboxView.pointerId) return;
+    const dx = e.clientX - lightboxView.startX;
+    const dy = e.clientY - lightboxView.startY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) lightboxView.moved = true;
+    lightboxView.tx = lightboxView.origTx + dx;
+    lightboxView.ty = lightboxView.origTy + dy;
+    applyLightboxTransform();
+  });
+
+  /**
+   * Ends an active lightbox pointer drag gesture and releases pointer capture.
+   * @param {PointerEvent} e - Pointer up or cancel event.
+   * @returns {void}
+   */
+  const endLightboxDrag = (e) => {
+    if (!lightboxView.dragging || (e && lightboxView.pointerId !== null && e.pointerId !== lightboxView.pointerId)) {
+      return;
+    }
+    lightboxView.dragging = false;
+    if (e && lightboxView.pointerId !== null) {
+      try {
+        lightboxImgEl.releasePointerCapture(lightboxView.pointerId);
+      } catch {
+        // ignore pointer release failures
+      }
+    }
+    lightboxView.pointerId = null;
+    applyLightboxTransform();
+  };
+
+  lightboxImgEl?.addEventListener("pointerup", endLightboxDrag);
+  lightboxImgEl?.addEventListener("pointercancel", endLightboxDrag);
 
   $("#pdp-fb-corner-btn")?.addEventListener("click", () => {
     const item = state.wardrobe.find((i) => i.id === $("#edit-id")?.value);
@@ -1111,6 +1828,7 @@ export function bindCoreAndWardrobeEvents() {
     }
 
     const colors = normalizeItemColors({ colors: state.editColors });
+    const rawLayerRole = cat === "tops" ? String($("#edit-layer-role")?.value || "").trim().toLowerCase() : "";
     const updated = {
       ...existing,
       name: $("#edit-name").value.trim(),
@@ -1123,7 +1841,7 @@ export function bindCoreAndWardrobeEvents() {
       pattern: $("#edit-pattern").value.trim(),
       fabric: $("#edit-fabric").value.trim() || getDefaultMaterial(cat),
       fit: categoryUsesFit(cat) ? $("#edit-fit").value : "",
-      layer_role: cat === "tops" ? ($("#edit-layer-role")?.value || "") : "",
+      layer_role: rawLayerRole,
       formality: Number($("#edit-formality").value),
       temp_min_f: inputTempToF($("#edit-tmin").value),
       temp_max_f: inputTempToF($("#edit-tmax").value),
@@ -1142,6 +1860,9 @@ export function bindCoreAndWardrobeEvents() {
       metadata_version: CURRENT_METADATA_VERSION,
       updated_at: new Date().toISOString(),
     };
+    if (rawLayerRole || cat !== "tops") {
+      delete updated.is_base_layer;
+    }
     await persistItem(updated);
     renderPdpSummary(updated);
     closeModal("item-modal");
@@ -1206,6 +1927,21 @@ export function bindCoreAndWardrobeEvents() {
       if (a.pattern) $("#edit-pattern").value = a.pattern;
       $("#edit-fabric").value = a.fabric || getDefaultMaterial(nextCat);
       $("#edit-fit").value = a.fit || "Regular";
+      if ($("#edit-layer-role")) {
+        if (nextCat === "tops") {
+          const validRoles = new Set(["base", "midlayer", "both", "solo"]);
+          const aiRole = String(a.layer_role || "").trim().toLowerCase();
+          if (validRoles.has(aiRole)) {
+            $("#edit-layer-role").value = aiRole;
+          } else if (typeof a.is_base_layer === "boolean") {
+            $("#edit-layer-role").value = a.is_base_layer ? "base" : "midlayer";
+          } else {
+            $("#edit-layer-role").value = inferTopLayerRole({ ...item, ...a, category: nextCat });
+          }
+        } else {
+          $("#edit-layer-role").value = "";
+        }
+      }
       syncEditCategoryMetadataFields(nextCat);
       if (Number.isFinite(Number(a.formality))) {
         $("#edit-formality").value = String(Math.min(5, Math.max(1, Number(a.formality))));

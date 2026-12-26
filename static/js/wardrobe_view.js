@@ -6,6 +6,7 @@ import {
   $,
   $$,
   WARDROBE_PLACEHOLDER_IMG,
+  actions,
   esc,
   getLegacyPref,
   isAdminOrDeveloper,
@@ -90,6 +91,7 @@ export function setSettingsTab(tab) {
   basicPanel?.classList.toggle("hidden", !isBasic);
   advPanel?.classList.toggle("hidden", !isAdv);
   sysPanel?.classList.toggle("hidden", !isSys);
+  $("#settings-save-bar")?.classList.toggle("hidden", isSys);
   if (isSys) {
     renderSystemErrorLog();
     runSystemHealthCheck();
@@ -135,6 +137,7 @@ export function switchView(viewName) {
   }
   if (viewName === "stylist") {
     populateAnchorSelect();
+    actions.ensureStylistWeatherLoaded?.();
   } else if (viewName === "calendar") {
     renderCalendarView();
   } else if (viewName === "shopcheck") {
@@ -514,6 +517,28 @@ export function renderWardrobe() {
       if (syncBtn) {
         syncBtn.textContent = "Fill Defaults (No Scan)";
       }
+    }
+  }
+
+  const baseTopsBanner = $("#wardrobe-base-tops-banner");
+  const baseTopsText = $("#wardrobe-base-tops-text");
+  if (baseTopsBanner) {
+    const unreviewedCount = state.wardrobe.filter(
+      (i) =>
+        i.category === "tops" &&
+        !["base", "midlayer", "both", "solo"].includes(String(i.layer_role || "").toLowerCase()) &&
+        typeof i.is_base_layer !== "boolean"
+    ).length;
+    let dismissed = false;
+    try {
+      dismissed = sessionStorage.getItem("tanuki_base_tops_prompt_dismissed") === "1";
+    } catch {
+      dismissed = false;
+    }
+    const showBanner = unreviewedCount > 0 && !dismissed;
+    baseTopsBanner.classList.toggle("hidden", !showBanner);
+    if (showBanner && baseTopsText) {
+      baseTopsText.textContent = `${unreviewedCount} top${unreviewedCount === 1 ? "" : "s"} need a Top Role review (Base, Layer, Both, or Solo) for accurate layering.`;
     }
   }
 

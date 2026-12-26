@@ -1371,6 +1371,103 @@ console.log("CF_TWO_TOP_LAYERING_OK");
         self.assertEqual(proc.returncode, 0, msg=f"CF two-top layering parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("CF_TWO_TOP_LAYERING_OK", proc.stdout)
 
+    def test_stylist_formality_restyle_layer_priority_and_trends_parity(self) -> None:
+        from app.stylist.constants import TREND_PROFILES as PY_TRENDS
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        constants_url = (ROOT / "functions" / "_lib" / "stylist" / "constants.js").as_uri()
+        outfits_url = (ROOT / "functions" / "_lib" / "stylist" / "outfits.js").as_uri()
+        garment_url = (ROOT / "functions" / "_lib" / "stylist" / "garment.js").as_uri()
+        router_url = (ROOT / "functions" / "api" / "[[path]].js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ TREND_PROFILES }} from {json.dumps(constants_url)};
+import {{ inferTopLayerRole, parseRefinementFeedback, recommendOutfits }} from {json.dumps(outfits_url)};
+import {{ normalizeGarmentFields }} from {json.dumps(garment_url)};
+import {{ onRequest }} from {json.dumps(router_url)};
+
+// 1) Plain-English Style Vibes parity with Python
+const pyTrends = {json.dumps(PY_TRENDS)};
+assert.deepEqual(Object.keys(TREND_PROFILES).sort(), Object.keys(pyTrends).sort());
+for (const k of Object.keys(pyTrends)) {{
+  assert.equal(TREND_PROFILES[k].label, pyTrends[k].label);
+  assert.equal(TREND_PROFILES[k].description, pyTrends[k].description);
+  assert.equal(TREND_PROFILES[k].tip, pyTrends[k].tip);
+}}
+
+// 2) layer_role precedence over legacy is_base_layer + jacket/coat -> midlayer + unknown -> solo
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Oxford", layer_role: "both", is_base_layer: false }}), "both");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Tee", layer_role: "solo", is_base_layer: true }}), "solo");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Legacy", is_base_layer: true }}), "base");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Legacy", is_base_layer: false }}), "midlayer");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Field Jacket", subcategory: "Jacket" }}), "midlayer");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Mystery Garment XYZ" }}), "solo");
+assert.equal(normalizeGarmentFields({{ category: "tops", name: "Flannel Shirt", layer_role: "both", is_base_layer: false }}).layer_role, "both");
+assert.equal(normalizeGarmentFields({{ category: "tops", name: "Custom Top", is_base_layer: true }}).layer_role, "base");
+
+// 3) parseRefinementFeedback + target_formality & restyle parity
+const fb = parseRefinementFeedback("Too formal, no collared shirts, warmer layers, black");
+assert.equal(fb.formality_delta, -1);
+assert.equal(fb.avoid_collared, true);
+assert.equal(fb.warmth_bias, 1);
+assert.ok(fb.preferred_colors.includes("black"));
+
+const wardrobe = [
+  {{ id: "dress-1", category: "tops", name: "Crisp White Oxford Dress Shirt", subcategory: "Button-Up Shirt", primary_color: "White", primary_hex: "#FAFAFA", fabric: "Cotton", fit: "Tailored", formality: 4, seasons: ["spring", "summer", "fall", "winter"], temp_min_f: 45, temp_max_f: 85, style_tags: ["smart", "tailored"] }},
+  {{ id: "casual-1", category: "tops", name: "Black Merino Crewneck Tee", subcategory: "T-Shirt", primary_color: "Black", primary_hex: "#18181B", fabric: "Merino", fit: "Relaxed", formality: 2, seasons: ["spring", "summer", "fall", "winter"], temp_min_f: 45, temp_max_f: 88, style_tags: ["minimal", "casual"] }},
+  {{ id: "mid-1", category: "tops", name: "Charcoal Fleece Hoodie", subcategory: "Hoodie / Sweatshirt", primary_color: "Charcoal", primary_hex: "#3F3F46", fabric: "Fleece", fit: "Relaxed", formality: 1, seasons: ["fall", "winter"], temp_min_f: 35, temp_max_f: 68, style_tags: ["casual", "cozy"], weather_tags: ["insulated"] }},
+  {{ id: "pants-1", category: "bottoms", name: "Black Straight Chinos", subcategory: "Chinos", primary_color: "Black", primary_hex: "#18181B", fabric: "Cotton", fit: "Straight", formality: 2, seasons: ["spring", "fall", "winter"], temp_min_f: 35, temp_max_f: 78, style_tags: ["minimal", "everyday"] }},
+  {{ id: "shoe-1", category: "shoes", name: "White Low-Top Sneakers", subcategory: "Low-Top Sneakers", primary_color: "White", primary_hex: "#F5F5F5", fabric: "Leather", fit: "", formality: 2, seasons: ["spring", "summer", "fall", "winter"], temp_min_f: 35, temp_max_f: 90, style_tags: ["minimal", "casual"] }},
+];
+
+const rec = await recommendOutfits({{
+  wardrobe,
+  occasion: "Work / Office",
+  tempF: 60,
+  condition: "cloudy",
+  targetFormality: 2,
+  refinementFeedback: "Too formal, no collared shirts, warmer layers",
+  limit: 1,
+}});
+assert.equal(rec.effective_formality, 1);
+assert.ok(rec.applied_feedback.includes("no collared dress shirts"));
+assert.ok(rec.applied_feedback.includes("warmer / layered"));
+assert.ok(!rec.outfits[0].item_ids.includes("dress-1"));
+
+const httpResp = await onRequest({{
+  request: new Request("https://example.test/api/recommend", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Tanuki-User-Email": "guest@local.browser" }},
+    body: JSON.stringify({{
+      wardrobe,
+      occasion: "Work / Office",
+      temp_f: 60,
+      condition: "cloudy",
+      target_formality: 2,
+      refinement_feedback: "Too formal, no collared shirts",
+      limit: 1,
+    }}),
+  }}),
+  env: {{}},
+}});
+assert.equal(httpResp.status, 200);
+const httpBody = await httpResp.json();
+assert.equal(httpBody.effective_formality, 1);
+assert.ok(!httpBody.outfits[0].item_ids.includes("dress-1"));
+console.log("CF_FORMALITY_RESTYLE_PARITY_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"CF formality/restyle parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("CF_FORMALITY_RESTYLE_PARITY_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

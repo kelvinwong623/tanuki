@@ -712,6 +712,14 @@ export async function handlePostRequest({ path, request, env }) {
     const excludeSignatures = Array.isArray(body.exclude_signatures)
       ? body.exclude_signatures.map((s) => String(s || ""))
       : [];
+    const rawTf = body.target_formality;
+    const parsedTf =
+      rawTf !== null && rawTf !== undefined && rawTf !== "" && typeof rawTf !== "boolean"
+        ? Number(rawTf)
+        : NaN;
+    const targetFormality =
+      Number.isFinite(parsedTf) && parsedTf >= 1 ? Math.max(1, Math.min(5, parsedTf)) : null;
+    const refinementFeedback = String(body.refinement_feedback || "").trim().slice(0, 280);
     let result = await recommendOutfits({
       wardrobe,
       occasion: String(body.occasion || ""),
@@ -731,6 +739,8 @@ export async function handlePostRequest({ path, request, env }) {
           : null,
       userPhotoData: String(body.user_photo_data || ""),
       excludeSignatures,
+      targetFormality,
+      refinementFeedback,
       env,
     });
     if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);

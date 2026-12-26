@@ -131,6 +131,166 @@ import {
 import { getWardrobeItemLimit } from "./upload_scan.js";
 import { renderWardrobe, setSettingsTab, switchView } from "./wardrobe_view.js";
 
+const SETTINGS_DIRTY_FIELDS = [
+  { id: "set-name", label: "Display Name", getSaved: () => (state.settings.name || "").trim(), isText: true },
+  { id: "set-city", label: "Default City", getSaved: () => (state.settings.default_city || "").trim(), isText: true },
+  { id: "set-unit", label: "Temperature Unit", getSaved: () => state.settings.preferred_unit || "F" },
+  { id: "set-skin-depth", label: "Skin Depth", getSaved: () => normalizeAboutMe(state.settings.about_me).skin_depth },
+  { id: "set-skin-undertone", label: "Skin Undertone", getSaved: () => normalizeAboutMe(state.settings.about_me).skin_undertone },
+  { id: "set-face-shape", label: "Face Shape", getSaved: () => normalizeAboutMe(state.settings.about_me).face_shape },
+  { id: "set-body-build", label: "Build", getSaved: () => normalizeAboutMe(state.settings.about_me).body_build },
+  { id: "set-height", label: "Height", getSaved: () => normalizeAboutMe(state.settings.about_me).height, isText: true },
+  { id: "set-weight", label: "Weight", getSaved: () => normalizeAboutMe(state.settings.about_me).weight, isText: true },
+  { id: "set-silhouette-goal", label: "Silhouette Goal", getSaved: () => normalizeAboutMe(state.settings.about_me).silhouette_goal },
+  { id: "set-style-notes", label: "Style Notes", getSaved: () => normalizeAboutMe(state.settings.about_me).style_notes, isText: true },
+  { id: "set-ai-provider", label: "Text & Vision Provider", getSaved: () => state.settings.ai_provider || "auto" },
+  { id: "set-image-provider", label: "Image Gen Provider", getSaved: () => state.settings.image_provider || "auto" },
+];
+
+let settingsSavedBarTimer = null;
+const autoSavedFlashTimers = new WeakMap();
+
+/**
+ * Compares live manual-submit Settings form controls against `state.settings`, highlights changed fields,
+ * and updates the sticky `#settings-save-bar` status, count, discard visibility, and save button labels.
+ * @param {Object} [options] - Optional state flags.
+ * @param {boolean} [options.justSaved=false] - When true and clean, briefly displays a saved confirmation state.
+ * @returns {string[]} List of display labels for currently modified Settings fields.
+ */
+export function refreshSettingsDirtyState({ justSaved = false } = {}) {
+  const dirtyLabels = [];
+
+  for (const field of SETTINGS_DIRTY_FIELDS) {
+    const el = document.getElementById(field.id);
+    if (!el) continue;
+    const rawLive = el.value ?? "";
+    const liveVal = field.isText ? String(rawLive).trim() : String(rawLive);
+    const savedVal = String(field.getSaved() ?? "");
+    const isDirty = liveVal !== savedVal;
+    if (isDirty) dirtyLabels.push(field.label);
+
+    const fieldEl = el.closest(".field");
+    if (!fieldEl) continue;
+    fieldEl.classList.toggle("is-setting-dirty", isDirty);
+    const labelSpan = fieldEl.querySelector(":scope > span");
+    if (!labelSpan) continue;
+    const existingBadge = labelSpan.querySelector(".setting-changed-badge");
+    if (isDirty && !existingBadge) {
+      const badge = document.createElement("span");
+      badge.className = "setting-changed-badge";
+      badge.textContent = "Changed";
+      labelSpan.appendChild(badge);
+    } else if (!isDirty && existingBadge) {
+      existingBadge.remove();
+    }
+  }
+
+  const isDirtyBar = dirtyLabels.length > 0;
+  const saveBar = $("#settings-save-bar");
+  const statusEl = $("#settings-dirty-status");
+  const listEl = $("#settings-dirty-list");
+  const discardBtn = $("#settings-discard-btn");
+  const saveBtn = $("#settings-save-btn");
+  const saveBottomBtn = $("#settings-save-bottom-btn");
+
+  if (settingsSavedBarTimer && (isDirtyBar || justSaved)) {
+    clearTimeout(settingsSavedBarTimer);
+    settingsSavedBarTimer = null;
+  }
+
+  if (saveBar) {
+    saveBar.classList.toggle("is-dirty", isDirtyBar);
+    saveBar.classList.toggle("is-saved", Boolean(justSaved && !isDirtyBar));
+  }
+  if (statusEl) {
+    if (isDirtyBar) {
+      statusEl.textContent = `Unsaved changes · ${dirtyLabels.length} modified`;
+    } else if (justSaved) {
+      statusEl.textContent = "Preferences saved just now";
+    } else {
+      statusEl.textContent = "All preferences saved";
+    }
+  }
+  if (listEl) {
+    listEl.textContent = isDirtyBar
+      ? dirtyLabels.join(", ")
+      : "Changes to display, appearance, or profile will highlight clearly.";
+  }
+  discardBtn?.classList.toggle("hidden", !isDirtyBar);
+
+  const btnLabel = isDirtyBar ? `Save Preferences (${dirtyLabels.length})` : "Save Preferences";
+  if (saveBtn) saveBtn.textContent = btnLabel;
+  if (saveBottomBtn) saveBottomBtn.textContent = btnLabel;
+
+  if (justSaved && !isDirtyBar) {
+    settingsSavedBarTimer = setTimeout(() => {
+      settingsSavedBarTimer = null;
+      const bar = $("#settings-save-bar");
+      if (!bar || bar.classList.contains("is-dirty")) return;
+      bar.classList.remove("is-saved");
+      const status = $("#settings-dirty-status");
+      if (status) status.textContent = "All preferences saved";
+    }, 3000);
+  }
+
+  return dirtyLabels;
+}
+
+/**
+ * Briefly flashes a "Saved" badge on an auto-saved Settings control's nearest `.field` or `.checkbox-row`
+ * and updates `#settings-dirty-status` when no manual unsaved changes are pending.
+ * @param {Element|null|undefined} targetEl - The control or card element that auto-saved.
+ * @param {string} [label=""] - Human-readable setting label for the status bar message.
+ * @returns {void}
+ */
+export function flashAutoSavedSetting(targetEl, label = "") {
+  const container = targetEl?.closest?.(".checkbox-row, .field") || null;
+  if (container) {
+    const prevTimer = autoSavedFlashTimers.get(container);
+    if (prevTimer) clearTimeout(prevTimer);
+
+    container.classList.add("is-setting-saved-flash");
+    const badgeHost = container.classList.contains("field")
+      ? container.querySelector(":scope > span") || container
+      : container.querySelector(":scope > span") || container;
+    let badge = badgeHost.querySelector(".setting-saved-badge");
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "setting-saved-badge";
+      badge.textContent = "Saved";
+      badgeHost.appendChild(badge);
+    }
+
+    const timer = setTimeout(() => {
+      autoSavedFlashTimers.delete(container);
+      container.classList.remove("is-setting-saved-flash");
+      badgeHost.querySelector(".setting-saved-badge")?.remove();
+    }, 2400);
+    autoSavedFlashTimers.set(container, timer);
+  }
+
+  const saveBar = $("#settings-save-bar");
+  const statusEl = $("#settings-dirty-status");
+  if (saveBar && !saveBar.classList.contains("is-dirty")) {
+    if (settingsSavedBarTimer) {
+      clearTimeout(settingsSavedBarTimer);
+      settingsSavedBarTimer = null;
+    }
+    saveBar.classList.add("is-saved");
+    if (statusEl) {
+      statusEl.textContent = label ? `${label} saved` : "Preferences saved just now";
+    }
+    settingsSavedBarTimer = setTimeout(() => {
+      settingsSavedBarTimer = null;
+      const bar = $("#settings-save-bar");
+      if (!bar || bar.classList.contains("is-dirty")) return;
+      bar.classList.remove("is-saved");
+      const status = $("#settings-dirty-status");
+      if (status) status.textContent = "All preferences saved";
+    }, 2400);
+  }
+}
+
 /**
  * Attaches debounced `/api/cities` autocomplete dropdown behavior and keyboard navigation to a city input field.
  * @param {HTMLInputElement} inputEl - Text input element for city search.
@@ -664,6 +824,7 @@ export async function seedStarter() {
  */
 export function bindStylistAndFeatureEvents() {
   actions.renderSavedTrips = renderSavedTrips;
+  actions.refreshSettingsDirtyState = refreshSettingsDirtyState;
 
   // Stats interactive drill-downs
   $("#stats-content").addEventListener("click", (e) => {
@@ -776,9 +937,39 @@ export function bindStylistAndFeatureEvents() {
     hot: "Hot / Humid",
   };
 
-  function renderStylistWeatherWidget() {
+const STYLIST_FORMALITY_LABELS = {
+  0: "Auto (Match Occasion)",
+  1: "1 · Lounge / Relaxed",
+  2: "2 · Casual (Tees & knits)",
+  3: "3 · Smart Casual",
+  4: "4 · Business / Dressy",
+  5: "5 · Formal Event",
+};
+
+/**
+ * Updates the Stylist formality slider label text to reflect the selected value (`0` = Auto, `1..5` = explicit formality level).
+ * @returns {void}
+ */
+function syncStylistFormalitySliderUI() {
+  const slider = $("#stylist-formality-slider");
+  const labelEl = $("#stylist-formality-value");
+  if (!slider || !labelEl) return;
+  const val = Math.max(0, Math.min(5, Math.round(Number(slider.value || 0))));
+  labelEl.textContent = STYLIST_FORMALITY_LABELS[val] || STYLIST_FORMALITY_LABELS[0];
+}
+
+function renderStylistWeatherWidget() {
     const root = $("#stylist-weather-widget");
     if (!root) return;
+    if (state.stylistWeatherLoading) {
+      root.innerHTML = `
+        <div class="weather-widget-loading" role="status" aria-live="polite">
+          <span class="weather-widget-spinner" aria-hidden="true"></span>
+          <span>Updating weather for ${esc(state.stylistWeatherLoadingCity || "your location")}…</span>
+        </div>
+      `;
+      return;
+    }
     const wx = state.stylistWeather;
     const tempF = wx ? wx.temp_f : inputTempToF($("#wx-temp")?.value || 65);
     const cond = wx ? wx.condition : state.weatherCondition || "sunny";
@@ -1042,36 +1233,83 @@ export function bindStylistAndFeatureEvents() {
     }
   });
 
-  async function fetchWeatherForCityInput(coords = null, quietOnEmpty = false) {
-    const city = $("#wx-city").value.trim();
+  async function fetchWeatherForCityInput(coords = null, quietOnEmpty = false, { silentToast = false } = {}) {
+    const city = $("#wx-city")?.value.trim() || "";
     if (!city && !coords) {
       if (!quietOnEmpty) toast("Enter a city name first.", true);
       return;
     }
+    const dateInfo = getStylistDateInfo();
+    const reqCityLabel = coords?.label || city;
+    const reqKey = `${reqCityLabel.toLowerCase()}|${dateInfo.iso}`;
+    const btn = $("#fetch-wx-btn");
+
+    state.stylistWeatherLoading = true;
+    state.stylistWeatherLoadingCity = reqCityLabel;
+    state.stylistWeatherLoadingKey = reqKey;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Updating...";
+    }
+    renderStylistWeatherWidget();
+
     try {
-      const dateInfo = getStylistDateInfo();
       const baseQs = coords
         ? `lat=${encodeURIComponent(coords.latitude)}&lon=${encodeURIComponent(coords.longitude)}&label=${encodeURIComponent(coords.label)}`
         : `city=${encodeURIComponent(city)}`;
       const qs = `${baseQs}&date=${encodeURIComponent(dateInfo.iso)}`;
       const wx = await api(`/api/weather?${qs}`);
       state.stylistWeather = wx;
-      $("#wx-city").value = wx.city;
-      $("#wx-temp").value = fToInputTemp(wx.temp_f);
+      state.stylistWeatherFetchedAt = Date.now();
+      state.stylistWeatherFetchedKey = `${String(wx.city || reqCityLabel).toLowerCase()}|${dateInfo.iso}`;
+      if ($("#wx-city")) $("#wx-city").value = wx.city;
+      if ($("#wx-temp")) $("#wx-temp").value = fToInputTemp(wx.temp_f);
       state.weatherCondition = wx.outfit_condition || wx.condition;
       if ($("#wx-condition")) $("#wx-condition").value = state.weatherCondition;
-      renderStylistWeatherWidget();
-      toast(`Weather updated: ${wx.summary}`);
+      if (!silentToast) toast(`Weather updated: ${wx.summary}`);
     } catch (err) {
-      toast(err.message, true);
+      if (!silentToast) toast(err.message, true);
+    } finally {
+      state.stylistWeatherLoading = false;
+      state.stylistWeatherLoadingCity = "";
+      state.stylistWeatherLoadingKey = "";
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Update";
+      }
+      renderStylistWeatherWidget();
     }
   }
+
+  /**
+   * Automatically fetches live weather when entering the Stylist view if a city is available
+   * and cached weather is missing, stale (>15 min), or for a different city/date key.
+   * @returns {void}
+   */
+  function ensureStylistWeatherLoaded() {
+    const cityInput = $("#wx-city");
+    if (cityInput && !cityInput.value.trim() && state.settings?.default_city) {
+      cityInput.value = state.settings.default_city;
+    }
+    const city = (cityInput?.value || "").trim();
+    if (!city || state.stylistWeatherLoading) return;
+    const dateInfo = getStylistDateInfo();
+    const key = `${city.toLowerCase()}|${dateInfo.iso}`;
+    if (state.stylistWeatherLoadingKey === key) return;
+    const isStale = Date.now() - (state.stylistWeatherFetchedAt || 0) > 15 * 60 * 1000;
+    if (!state.stylistWeather || state.stylistWeatherFetchedKey !== key || isStale) {
+      fetchWeatherForCityInput(null, true, { silentToast: true });
+    }
+  }
+  actions.ensureStylistWeatherLoaded = ensureStylistWeatherLoaded;
 
 
   attachCityAutocomplete($("#wx-city"), $("#wx-city-suggestions"), (chosen) => {
     fetchWeatherForCityInput(chosen);
   });
-  attachCityAutocomplete($("#set-city"), $("#set-city-suggestions"));
+  attachCityAutocomplete($("#set-city"), $("#set-city-suggestions"), () => {
+    refreshSettingsDirtyState();
+  });
 
   async function fetchTripWeather(coords = null) {
     const city = $("#trip-city").value.trim();
@@ -1262,8 +1500,34 @@ export function bindStylistAndFeatureEvents() {
 
   $("#trend-select").addEventListener("change", updateTrendDesc);
   $("#wardrobe-sync-btn")?.addEventListener("click", syncOutdatedWardrobeItems);
-  $("#generate-outfits-btn").addEventListener("click", generateOutfits);
+  $("#generate-outfits-btn").addEventListener("click", () => generateOutfits());
   $("#surprise-me-btn")?.addEventListener("click", generateSurpriseOutfit);
+
+  syncStylistFormalitySliderUI();
+  $("#stylist-formality-slider")?.addEventListener("input", syncStylistFormalitySliderUI);
+  $("#stylist-formality-slider")?.addEventListener("change", syncStylistFormalitySliderUI);
+
+  $("#stylist-restyle-btn")?.addEventListener("click", () => generateOutfits({ isRestyle: true }));
+  $("#stylist-refine-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      generateOutfits({ isRestyle: true });
+    }
+  });
+  $("#stylist-refine-clear-btn")?.addEventListener("click", () => {
+    const input = $("#stylist-refine-input");
+    if (input) input.value = "";
+    state.activeRefinementFeedback = "";
+    generateOutfits();
+  });
+  $("#stylist-refine-chips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-refine-nudge]");
+    if (!chip) return;
+    const nudge = chip.dataset.refineNudge || "";
+    const input = $("#stylist-refine-input");
+    if (input) input.value = nudge;
+    generateOutfits({ isRestyle: true });
+  });
   $("#stylist-advanced-btn")?.addEventListener("click", () => {
     const panel = $("#stylist-advanced-panel");
     const btn = $("#stylist-advanced-btn");
@@ -1294,7 +1558,9 @@ export function bindStylistAndFeatureEvents() {
 
   $("#setting-explore-gender-pills")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-explore-gender]");
-    if (btn) setExploreGender(btn.dataset.exploreGender);
+    if (!btn) return;
+    setExploreGender(btn.dataset.exploreGender);
+    flashAutoSavedSetting(btn, "Explore Lookbook Models");
   });
 
   const triggerModelPhotoPicker = () => $("#explore-model-photo-input")?.click();
@@ -2024,6 +2290,7 @@ export function bindStylistAndFeatureEvents() {
     state.settings.theme_mode = nextMode;
     applyAppearanceSettings();
     await persistSettingsOnly();
+    flashAutoSavedSetting(btn, "Theme Mode");
   });
 
   $("#theme-palette-grid")?.addEventListener("click", async (e) => {
@@ -2035,6 +2302,7 @@ export function bindStylistAndFeatureEvents() {
     state.settings.theme_dark_palette = nextPalette;
     applyAppearanceSettings();
     await persistSettingsOnly();
+    flashAutoSavedSetting(card, "Color Palette");
   });
 
   $("#theme-light-palette")?.addEventListener("change", async (e) => {
@@ -2045,6 +2313,7 @@ export function bindStylistAndFeatureEvents() {
     }
     applyAppearanceSettings();
     await persistSettingsOnly();
+    flashAutoSavedSetting(e.target, "Light Palette");
   });
 
   $("#theme-dark-palette")?.addEventListener("change", async (e) => {
@@ -2055,30 +2324,35 @@ export function bindStylistAndFeatureEvents() {
     }
     applyAppearanceSettings();
     await persistSettingsOnly();
+    flashAutoSavedSetting(e.target, "Dark Palette");
   });
 
   $("#theme-light-wells-toggle")?.addEventListener("change", async (e) => {
     state.settings.theme_light_wells = Boolean(e.target.checked);
     applyAppearanceSettings();
     await persistSettingsOnly();
+    flashAutoSavedSetting(e.target, "Soft Neutral Garment Tiles");
   });
 
   $("#set-font-size").addEventListener("change", async (e) => {
     state.settings.font_size = e.target.value;
     applyAppearanceSettings();
     await persistSettingsOnly();
+    flashAutoSavedSetting(e.target, "Font Size");
   });
 
   $("#set-default-view").addEventListener("change", async (e) => {
     state.settings.default_view = e.target.value;
     await persistSettingsOnly();
     toast("Default starting tab updated.");
+    flashAutoSavedSetting(e.target, "Default Starting Tab");
   });
 
   $("#set-compact-grid").addEventListener("change", async (e) => {
     state.settings.compact_grid = e.target.checked;
     applyAppearanceSettings();
     await persistSettingsOnly();
+    flashAutoSavedSetting(e.target, "Compact Grid");
   });
 
   // Preferences & Storage Management
@@ -2110,18 +2384,21 @@ export function bindStylistAndFeatureEvents() {
     await persistSettingsOnly();
     syncUserUI();
     toast("Updated active text & scan AI provider.");
+    flashAutoSavedSetting(e.target, "Text & Vision Provider");
   });
   $("#set-image-provider")?.addEventListener("change", async (e) => {
     state.settings.image_provider = e.target.value;
     await persistSettingsOnly();
     syncUserUI();
     toast("Updated active image generation AI provider.");
+    flashAutoSavedSetting(e.target, "Image Gen Provider");
   });
   $("#scan-photo-mode")?.addEventListener("change", async (e) => {
     const val = ["free-cutout", "ai-studio", "original"].includes(e.target.value) ? e.target.value : "free-cutout";
     state.settings.scan_photo_mode = val;
     syncStudioPhotoOptionUI();
     await persistSettingsOnly();
+    flashAutoSavedSetting(e.target, "Scan Photo Mode");
   });
 
   $("#studio-photo-option-bar")?.addEventListener("click", (e) => {
@@ -2135,6 +2412,7 @@ export function bindStylistAndFeatureEvents() {
       selectEl.dispatchEvent(new Event("change", { bubbles: true }));
     }
     syncPhotoModeCards();
+    flashAutoSavedSetting(card, "Scan Photo Mode");
   });
   syncPhotoModeCards();
 
@@ -2202,6 +2480,7 @@ export function bindStylistAndFeatureEvents() {
     });
     renderStylistAboutMeBar();
     await persistSettingsOnly();
+    flashAutoSavedSetting(e.target, "Profile Photo Context");
   });
 
   $("#clear-about-me-btn")?.addEventListener("click", async () => {
@@ -2219,6 +2498,15 @@ export function bindStylistAndFeatureEvents() {
     setSettingsTab("basic");
     $("#about-me-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
     setTimeout(() => $("#set-skin-depth")?.focus({ preventScroll: true }), 120);
+  });
+
+  $("#settings-form")?.addEventListener("input", () => refreshSettingsDirtyState());
+  $("#settings-form")?.addEventListener("change", () => refreshSettingsDirtyState());
+
+  $("#settings-discard-btn")?.addEventListener("click", () => {
+    syncUserUI();
+    refreshSettingsDirtyState();
+    toast("Discarded unsaved preference changes.");
   });
 
   $("#settings-form").addEventListener("submit", async (e) => {
@@ -2248,6 +2536,7 @@ export function bindStylistAndFeatureEvents() {
     renderWardrobe();
     renderSavedOutfits();
     renderStats();
+    refreshSettingsDirtyState({ justSaved: true });
     toast("Preferences saved to your storage.");
   });
 

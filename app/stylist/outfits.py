@@ -94,21 +94,39 @@ def _is_sleeveless_top(item: Dict[str, Any]) -> bool:
 
 
 _MIDLAYER_KEYWORDS = (
+    "jacket",
+    "coat",
+    "overcoat",
+    "trench",
+    "parka",
+    "puffer",
+    "bomber",
+    "blazer",
+    "anorak",
+    "windbreaker",
+    "shell",
+    "shacket",
+    "overshirt",
+    "chore",
+    "zip-up",
+    "zip up",
+    "full-zip",
+    "quarter-zip",
+    "half-zip",
     "sweater",
     "cardigan",
     "hoodie",
     "sweatshirt",
     "pullover",
-    "quarter-zip",
-    "half-zip",
     "fleece",
     "jumper",
     "knit top",
     "cashmere knit",
     "merino knit",
     "cable knit",
-    "shacket",
-    "overshirt",
+    "gilet",
+    "cape",
+    "poncho",
 )
 
 _BOTH_LAYER_KEYWORDS = (
@@ -122,21 +140,29 @@ _BOTH_LAYER_KEYWORDS = (
 
 _BASE_LAYER_KEYWORDS = (
     "t-shirt",
+    "tshirt",
     "tank",
     "camisole",
     "polo",
     "henley",
     "long-sleeve",
+    "long sleeve",
     "thermal",
+    "undershirt",
+    "base layer",
     "blouse",
+    "bodysuit",
+    "crop top",
 )
 
 
 def _infer_top_layer_role(item: Dict[str, Any]) -> str:
     """Infer whether a top garment acts as a base layer, midlayer, both, or solo piece.
 
-    Respects explicit ``item["layer_role"]`` values in ``{"base", "midlayer", "both", "solo"}``
-    and treats ``""`` or ``"auto"`` as auto-inferred from subcategory, name, and fabric.
+    Checks explicit ``item["layer_role"]`` values in ``{"base", "midlayer", "both", "solo"}``
+    first, then legacy strict boolean ``item["is_base_layer"]`` (``True`` -> ``"base"``,
+    ``False`` -> ``"midlayer"``), then keyword inference from subcategory, name, and fabric.
+    Unrecognized tops safely default to ``"solo"``.
 
     Args:
         item: Wardrobe garment dictionary.
@@ -149,18 +175,21 @@ def _infer_top_layer_role(item: Dict[str, Any]) -> str:
     explicit = str(item.get("layer_role") or "").strip().lower()
     if explicit in {"base", "midlayer", "both", "solo"}:
         return explicit
+    is_base = item.get("is_base_layer")
+    if isinstance(is_base, bool):
+        return "base" if is_base else "midlayer"
 
     text = f"{item.get('subcategory', '')} {item.get('name', '')} {item.get('fabric', '')}".lower()
     if any(k in text for k in _MIDLAYER_KEYWORDS) or re.search(r"\bvests?\b", text):
         return "midlayer"
     if any(k in text for k in _BOTH_LAYER_KEYWORDS) or (
         re.search(r"\bshirt\b", text)
-        and not re.search(r"\b(?:t[\s-]?shirts?|tees?|sweatshirts?)\b", text)
+        and not re.search(r"\b(?:t[\s-]?shirts?|tees?|sweatshirts?|overshirts?)\b", text)
     ):
         return "both"
     if any(k in text for k in _BASE_LAYER_KEYWORDS) or re.search(r"\btees?\b", text):
         return "base"
-    return "base"
+    return "solo"
 
 
 def _is_valid_top_layer_pair(base_top: Dict[str, Any], mid_top: Dict[str, Any]) -> bool:
@@ -241,6 +270,423 @@ def _outfit_core_signature(items: List[Dict[str, Any]]) -> str:
     return ",".join(core)
 
 
+_FORMAL_COLLARED_RE = re.compile(
+    r"\b(?:dress\s+shirts?|button[\s-]?downs?|oxfords?|blazers?|suits?|ties?)\b"
+)
+
+_REFINEMENT_DOWN_PHRASES = (
+    "too formal",
+    "less formal",
+    "more casual",
+    "casual",
+    "relaxed",
+    "chill",
+    "dressed down",
+    "not formal",
+    "no collar",
+    "no dress shirt",
+)
+
+_REFINEMENT_UP_PHRASES = (
+    "more formal",
+    "dressier",
+    "sharper",
+    "elevated",
+    "dressed up",
+    "business",
+    "smarter",
+)
+
+_AVOID_COLLARED_PHRASES = (
+    "no collar",
+    "without collar",
+    "no collared",
+    "no button",
+    "no dress shirt",
+    "too formal",
+    "less formal",
+)
+
+_REFINEMENT_COOL_PHRASES = (
+    "lighter",
+    "cooler",
+    "breathable",
+    "less heavy",
+    "no layers",
+)
+
+_REFINEMENT_WARM_RE = re.compile(r"\b(?:warmer|cozy|layered|layering|layers?|cold|chilly)\b")
+
+_REFINEMENT_COLOR_WORDS = (
+    "black",
+    "dark",
+    "monochrome",
+    "white",
+    "navy",
+    "blue",
+    "grey",
+    "gray",
+    "beige",
+    "brown",
+    "earth",
+    "green",
+    "olive",
+    "red",
+    "burgundy",
+    "bright",
+    "colorful",
+)
+
+_REFINEMENT_FIT_WORDS = (
+    "oversized",
+    "relaxed",
+    "baggy",
+    "slim",
+    "tailored",
+    "fitted",
+    "boxy",
+)
+
+_AVOID_STOP_WORDS = {
+    "more",
+    "less",
+    "very",
+    "really",
+    "super",
+    "too",
+    "that",
+    "this",
+    "what",
+    "when",
+    "with",
+    "into",
+    "wear",
+    "wearing",
+    "like",
+    "want",
+    "need",
+    "good",
+    "bad",
+    "formal",
+    "casual",
+    "heavy",
+    "layers",
+    "layer",
+    "anything",
+    "something",
+}
+
+_AVOID_COLLARED_SKIP_TERMS = {
+    "collar",
+    "collared",
+    "button",
+    "button-up",
+    "button-down",
+    "dress",
+    "shirt",
+    "shirts",
+    "oxford",
+    "oxfords",
+    "blazer",
+    "blazers",
+}
+
+
+def _normalize_target_formality(val: Any) -> Optional[float]:
+    """Parse an optional formality slider value into ``[1.0, 5.0]`` when ``>= 1``.
+
+    Args:
+        val: Raw target formality input from API or caller.
+
+    Returns:
+        Clamped float in ``[1.0, 5.0]``, or ``None`` when unset, invalid, boolean, or ``< 1``.
+    """
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if num != num or num in (float("inf"), float("-inf")) or num < 1.0:
+        return None
+    return max(1.0, min(5.0, num))
+
+
+def _is_formal_collared_piece(item: Dict[str, Any]) -> bool:
+    """Return whether a garment is a formal collared dress shirt, blazer, suit, or tie.
+
+    Excludes footwear so Oxford dress shoes are not mistaken for Oxford collared shirts.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        ``True`` when the piece matches formal collared attire keywords.
+    """
+    if item.get("category") == "shoes":
+        return False
+    text = f"{item.get('name', '')} {item.get('subcategory', '')}".lower()
+    return bool(_FORMAL_COLLARED_RE.search(text))
+
+
+def _parse_refinement_feedback(feedback: str) -> Dict[str, Any]:
+    """Parse free-text restyle feedback into deterministic scoring nudges and a summary.
+
+    Args:
+        feedback: Optional user restyle feedback string (capped at 280 characters).
+
+    Returns:
+        Dictionary containing ``raw``, ``formality_delta``, ``avoid_collared``,
+        ``avoid_terms``, ``warmth_bias``, ``preferred_colors``, ``preferred_fits``,
+        and ``summary``.
+    """
+    raw = str(feedback or "").strip()[:280]
+    if not raw:
+        return {
+            "raw": "",
+            "formality_delta": 0.0,
+            "avoid_collared": False,
+            "avoid_terms": [],
+            "warmth_bias": 0,
+            "preferred_colors": [],
+            "preferred_fits": [],
+            "summary": "",
+        }
+    low = raw.lower()
+    if any(p in low for p in _REFINEMENT_DOWN_PHRASES):
+        formality_delta = -1.0
+    elif any(p in low for p in _REFINEMENT_UP_PHRASES):
+        formality_delta = 1.0
+    else:
+        formality_delta = 0.0
+
+    avoid_collared = any(p in low for p in _AVOID_COLLARED_PHRASES)
+
+    avoid_terms: List[str] = []
+    seen_avoid = set()
+    for m in re.finditer(r"\b(?:no|without|avoid|not)\s+(?:a\s+|an\s+|the\s+|any\s+|too\s+)?([a-z][a-z-]{2,20})\b", low):
+        term = m.group(1)
+        if term in _AVOID_STOP_WORDS:
+            continue
+        if avoid_collared and term in _AVOID_COLLARED_SKIP_TERMS:
+            continue
+        if term not in seen_avoid:
+            seen_avoid.add(term)
+            avoid_terms.append(term)
+            if len(avoid_terms) >= 8:
+                break
+
+    if any(p in low for p in _REFINEMENT_COOL_PHRASES):
+        warmth_bias = -1
+    elif _REFINEMENT_WARM_RE.search(low):
+        warmth_bias = 1
+    else:
+        warmth_bias = 0
+
+    preferred_colors = [c for c in _REFINEMENT_COLOR_WORDS if re.search(rf"\b{re.escape(c)}\b", low)]
+    preferred_fits = [f for f in _REFINEMENT_FIT_WORDS if re.search(rf"\b{re.escape(f)}\b", low)]
+
+    parts: List[str] = []
+    if formality_delta < 0:
+        parts.append("more casual")
+    elif formality_delta > 0:
+        parts.append("more formal")
+    if avoid_collared:
+        parts.append("no collared dress shirts")
+    if avoid_terms:
+        parts.append(f"avoid {', '.join(avoid_terms)}")
+    if warmth_bias > 0:
+        parts.append("warmer / layered")
+    elif warmth_bias < 0:
+        parts.append("lighter / cooler")
+    if preferred_colors:
+        parts.append(f"colors: {', '.join(preferred_colors)}")
+    if preferred_fits:
+        parts.append(f"fit: {', '.join(preferred_fits)}")
+
+    return {
+        "raw": raw,
+        "formality_delta": formality_delta,
+        "avoid_collared": avoid_collared,
+        "avoid_terms": avoid_terms,
+        "warmth_bias": warmth_bias,
+        "preferred_colors": preferred_colors,
+        "preferred_fits": preferred_fits,
+        "summary": "; ".join(parts) if parts else raw,
+    }
+
+
+def _item_matches_color_pref(item: Dict[str, Any], pref_colors: List[str]) -> bool:
+    """Return whether a garment matches any requested color family preference.
+
+    Args:
+        item: Wardrobe garment dictionary.
+        pref_colors: List of preferred color words from parsed refinement feedback.
+
+    Returns:
+        ``True`` when at least one preferred color matches the garment's colors.
+    """
+    if not pref_colors:
+        return False
+    cnames = " ".join(c["name"].lower() for c in extract_item_colors(item))
+    hay = f"{cnames} {item.get('primary_color', '')}".lower()
+    groups = {
+        "dark": ("black", "charcoal", "navy", "espresso", "chocolate", "burgundy", "oxblood", "forest", "slate", "midnight", "dark"),
+        "monochrome": ("black", "white", "grey", "gray", "charcoal", "ivory", "silver"),
+        "earth": ("olive", "khaki", "sand", "camel", "brown", "espresso", "rust", "terracotta", "tan", "beige", "taupe", "sage", "forest"),
+        "bright": ("red", "blue", "green", "yellow", "orange", "purple", "pink", "coral", "teal", "cobalt", "emerald", "burgundy", "wine", "rust"),
+        "colorful": ("red", "blue", "green", "yellow", "orange", "purple", "pink", "coral", "teal", "cobalt", "emerald", "burgundy", "wine", "rust"),
+        "grey": ("grey", "gray", "charcoal", "slate"),
+        "gray": ("grey", "gray", "charcoal", "slate"),
+    }
+    for pref in pref_colors:
+        targets = groups.get(pref, (pref,))
+        if any(t in hay for t in targets):
+            return True
+    return False
+
+
+def _item_matches_fit_pref(item: Dict[str, Any], pref_fits: List[str]) -> bool:
+    """Return whether a garment matches any requested fit preference.
+
+    Args:
+        item: Wardrobe garment dictionary.
+        pref_fits: List of preferred fit words from parsed refinement feedback.
+
+    Returns:
+        ``True`` when the garment's fit or descriptor text matches a requested fit.
+    """
+    if not pref_fits:
+        return False
+    hay = f"{item.get('fit', '')} {item.get('name', '')} {item.get('subcategory', '')}".lower()
+    groups = {
+        "baggy": ("baggy", "oversized", "relaxed", "wide"),
+        "fitted": ("fitted", "slim", "tailored"),
+    }
+    for pref in pref_fits:
+        targets = groups.get(pref, (pref,))
+        if any(t in hay for t in targets):
+            return True
+    return False
+
+
+def _item_matches_warmth_bias(item: Dict[str, Any], warmth_bias: int) -> bool:
+    """Return whether a garment aligns with a warmer (``+1``) or lighter (``-1``) bias.
+
+    Args:
+        item: Wardrobe garment dictionary.
+        warmth_bias: ``1`` for warmer/layered, ``-1`` for lighter/cooler, ``0`` for neutral.
+
+    Returns:
+        ``True`` when the garment aligns with ``warmth_bias``.
+    """
+    if not warmth_bias:
+        return False
+    wtags = {str(t).lower() for t in (item.get("weather_tags") or [])}
+    text = f"{item.get('name', '')} {item.get('subcategory', '')} {item.get('fabric', '')}".lower()
+    if warmth_bias > 0:
+        return (
+            item.get("category") == "outerwear"
+            or _infer_top_layer_role(item) == "midlayer"
+            or "insulated" in wtags
+            or "windproof" in wtags
+            or any(
+                k in text
+                for k in ("wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "hoodie", "jacket", "coat", "heavy", "thermal", "insulated")
+            )
+        )
+    return "breathable" in wtags or any(
+        k in text
+        for k in ("linen", "cotton", "t-shirt", "tee", "tank", "shorts", "light", "sheer", "mesh", "short sleeve", "short-sleeve")
+    )
+
+
+def _item_matches_avoid_terms(item: Dict[str, Any], avoid_terms: List[str]) -> bool:
+    """Return whether a garment matches any avoided keyword from refinement feedback.
+
+    Args:
+        item: Wardrobe garment dictionary.
+        avoid_terms: List of avoided words extracted from user feedback.
+
+    Returns:
+        ``True`` when any avoided word matches the item's text, color, or style tags.
+    """
+    if not avoid_terms:
+        return False
+    cnames = " ".join(c["name"].lower() for c in extract_item_colors(item))
+    tags = " ".join(str(t).lower() for t in (item.get("style_tags") or []))
+    hay = f"{item.get('name', '')} {item.get('subcategory', '')} {item.get('fabric', '')} {item.get('pattern', '')} {cnames} {tags}".lower()
+    return any(re.search(rf"\b{re.escape(term)}s?\b", hay) for term in avoid_terms)
+
+
+def _score_refinement_bias(item: Dict[str, Any], refinement: Optional[Dict[str, Any]]) -> float:
+    """Compute the deterministic per-item score adjustment from parsed refinement feedback.
+
+    Args:
+        item: Wardrobe garment dictionary.
+        refinement: Parsed refinement dictionary from ``_parse_refinement_feedback``.
+
+    Returns:
+        Floating-point score adjustment to apply during category ranking.
+    """
+    if not refinement:
+        return 0.0
+    delta = 0.0
+    if refinement.get("avoid_collared") and _is_formal_collared_piece(item):
+        delta -= 5.5
+    if _item_matches_avoid_terms(item, refinement.get("avoid_terms") or []):
+        delta -= 7.0
+    if _item_matches_color_pref(item, refinement.get("preferred_colors") or []):
+        delta += 3.5
+    if _item_matches_fit_pref(item, refinement.get("preferred_fits") or []):
+        delta += 2.5
+    if _item_matches_warmth_bias(item, int(refinement.get("warmth_bias") or 0)):
+        delta += 3.5
+    return delta
+
+
+def _score_combo_refinement_bias(items: List[Dict[str, Any]], refinement: Optional[Dict[str, Any]]) -> float:
+    """Compute the deterministic outfit-level score adjustment from parsed refinement feedback.
+
+    Args:
+        items: List of garment dictionaries forming a candidate outfit.
+        refinement: Parsed refinement dictionary from ``_parse_refinement_feedback``.
+
+    Returns:
+        Floating-point score adjustment to apply during Stage 1/Stage 2 outfit scoring.
+    """
+    if not refinement or not items:
+        return 0.0
+    delta = 0.0
+    avoid_collared = bool(refinement.get("avoid_collared"))
+    avoid_terms = refinement.get("avoid_terms") or []
+    pref_colors = refinement.get("preferred_colors") or []
+    pref_fits = refinement.get("preferred_fits") or []
+    warmth_bias = int(refinement.get("warmth_bias") or 0)
+
+    for it in items:
+        if avoid_collared and _is_formal_collared_piece(it):
+            delta -= 5.5
+        if _item_matches_avoid_terms(it, avoid_terms):
+            delta -= 7.0
+        if _item_matches_color_pref(it, pref_colors):
+            delta += 3.5
+        if _item_matches_fit_pref(it, pref_fits):
+            delta += 2.5
+
+    if warmth_bias > 0:
+        has_outer = any(i.get("category") == "outerwear" for i in items)
+        tops_count = sum(1 for i in items if i.get("category") == "tops")
+        if has_outer or tops_count >= 2 or any(_item_matches_warmth_bias(i, 1) for i in items):
+            delta += 3.5
+    elif warmth_bias < 0:
+        has_outer = any(i.get("category") == "outerwear" for i in items)
+        tops_count = sum(1 for i in items if i.get("category") == "tops")
+        if not has_outer and tops_count <= 1 and any(_item_matches_warmth_bias(i, -1) for i in items):
+            delta += 3.5
+    return delta
+
+
 def _infer_occasion_target(occasion: str) -> Tuple[float, str, List[str]]:
     """Infer target formality score (1-5), label, and bonus style tags from occasion text.
 
@@ -256,9 +702,10 @@ def _infer_occasion_target(occasion: str) -> Tuple[float, str, List[str]]:
 
     mapping = [
         (("wedding", "gala", "cocktail", "black tie", "formal", "ceremony"), 4.6, "Formal / Special Event", ["formal", "elevated", "tailored"]),
-        (("interview", "presentation", "client", "boardroom", "conference", "work", "office", "business"), 3.6, "Work / Smart Tailored", ["tailored", "smart", "classic", "minimal"]),
+        (("interview", "presentation", "client", "boardroom", "conference"), 3.6, "Work / Smart Tailored", ["tailored", "smart", "classic", "minimal"]),
+        (("work", "office", "business"), 3.2, "Work / Office", ["tailored", "smart", "classic", "minimal"]),
         (("christmas", "xmas", "holiday", "thanksgiving", "new year", "hanukkah", "festive", "party", "celebration", "reception", "gathering", "family", "birthday", "banquet"), 3.2, "Holiday / Party Gathering", ["elevated", "classic", "smart", "cozy", "layered", "tailored"]),
-        (("date", "dinner", "gallery", "museum", "theater", "bar", "night out", "anniversary"), 3.2, "Date / Evening Out", ["elevated", "chic", "date", "tailored"]),
+        (("date", "dinner", "gallery", "museum", "theater", "bar", "night out", "anniversary"), 2.9, "Date / Evening Out", ["elevated", "chic", "date", "tailored"]),
         (("brunch", "coffee", "lunch", "shopping", "casual", "hangout", "weekend", "walk"), 2.0, "Casual Daytime", ["casual", "everyday", "90s", "relaxed"]),
         (("gym", "workout", "run", "hike", "errand", "flight", "travel", "airport"), 1.3, "Active / Travel Comfort", ["athleisure", "sporty", "comfort", "utility", "travel"]),
         (("rain", "commute", "outdoor", "festival", "concert"), 2.1, "Outdoor / All-Weather", ["utility", "layered", "street"]),
@@ -378,18 +825,26 @@ def _score_weather_fit(
 
 
 def _score_occasion_fit(
-    items: List[Dict[str, Any]], occasion: str
+    items: List[Dict[str, Any]],
+    occasion: str,
+    target_formality: Optional[float] = None,
+    refinement: Optional[Dict[str, Any]] = None,
 ) -> Tuple[float, List[str]]:
     """Score formality alignment and cross-piece formality cohesion for an occasion (0-20).
 
     Args:
         items: List of garment dictionaries forming a candidate outfit.
         occasion: Target occasion string.
+        target_formality: Optional explicit formality target override (1.0-5.0).
+        refinement: Optional parsed refinement feedback dictionary.
 
     Returns:
         A ``(occasion_score, applied_tips)`` tuple.
     """
-    target_form, occ_label, occ_tags = _infer_occasion_target(occasion)
+    inferred_form, occ_label, occ_tags = _infer_occasion_target(occasion)
+    norm_tf = _normalize_target_formality(target_formality)
+    fb_delta = float(refinement.get("formality_delta") or 0.0) if refinement else 0.0
+    target_form = max(1.0, min(5.0, (norm_tf if norm_tf is not None else inferred_form) + fb_delta))
     formalities = [_safe_int(i.get("formality", 2), 2) for i in items]
     avg_form = sum(formalities) / len(formalities)
     form_diff = abs(avg_form - target_form)
@@ -415,6 +870,10 @@ def _score_occasion_fit(
             score -= 10.0 if is_winter_holiday else 8.0
         if any(_is_open_sandal(i) for i in items):
             score -= 10.0 if is_winter_holiday else 8.0
+    if target_form <= 2.5:
+        for it in items:
+            if _is_formal_collared_piece(it):
+                score -= 3.5
     if is_winter_holiday and any({str(s).lower() for s in (i.get("seasons") or [])} == {"summer"} for i in items):
         score -= 4.0
 
@@ -497,6 +956,7 @@ def _rank_category_pool(
     anchor_id: Optional[str] = None,
     exclude_item_ids: Optional[set] = None,
     is_winter_holiday: bool = False,
+    refinement: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Filter and rank every wardrobe item in one category by weather, occasion, and trend fit.
 
@@ -515,6 +975,7 @@ def _rank_category_pool(
         anchor_id: Optional item ID that must remain pinned at the front.
         exclude_item_ids: Optional set of item IDs to gently deprioritize for rotation.
         is_winter_holiday: Whether the occasion specifies a winter/holiday gathering.
+        refinement: Optional parsed refinement feedback dictionary.
 
     Returns:
         Sorted list of items starting with the best weather/occasion matches.
@@ -576,6 +1037,8 @@ def _rank_category_pool(
 
         form = _safe_int(it.get("formality", 2), 2)
         s += max(-4.0, 5.0 - abs(form - target_form) * 2.2)
+        if target_form <= 2.5 and _is_formal_collared_piece(it):
+            s -= 3.5
 
         tags = {str(t).lower() for t in (it.get("style_tags") or [])}
         wtags = {str(t).lower() for t in (it.get("weather_tags") or [])}
@@ -592,6 +1055,8 @@ def _rank_category_pool(
             s += 3.0
         if eff_temp <= 55 and any(k in text for k in ("wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated")):
             s += 2.5
+
+        s += _score_refinement_bias(it, refinement)
 
         if it.get("id") in excluded_ids:
             s -= 1.5
@@ -659,6 +1124,8 @@ def _build_scored_outfit_candidates(
     time_of_day: str = "all_day",
     exclude_item_ids: Optional[set] = None,
     ranked_out: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    target_formality: Optional[float] = None,
+    refinement_feedback: str = "",
 ) -> Tuple[List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
     """Generate and rank outfit combinations using full-closet filtering and two-stage scoring.
 
@@ -676,6 +1143,8 @@ def _build_scored_outfit_candidates(
         time_of_day: Time-of-day selector (``"all_day"``, ``"day"``, ``"night"``, etc.).
         exclude_item_ids: Optional set of item IDs to gently deprioritize for repeat rotation.
         ranked_out: Optional dict populated in place with ranked category pools for swaps.
+        target_formality: Optional explicit formality slider target (1.0-5.0).
+        refinement_feedback: Optional free-text restyle feedback string.
 
     Returns:
         A ``(scored_candidates, items_by_category)`` tuple sorted descending by score.
@@ -692,7 +1161,13 @@ def _build_scored_outfit_candidates(
     anchor_id = anchor_item["id"] if anchor_item else None
     cond_low = (condition or "mild").lower()
     eff_temp = _effective_temp_f(temp_f, cond_low, time_of_day)
-    target_form, _occ_label, occ_tags = _infer_occasion_target(occasion)
+    inferred_form, _occ_label, occ_tags = _infer_occasion_target(occasion)
+    norm_tf = _normalize_target_formality(target_formality)
+    parsed_fb = _parse_refinement_feedback(refinement_feedback)
+    effective_target_form = max(
+        1.0,
+        min(5.0, (norm_tf if norm_tf is not None else inferred_form) + parsed_fb["formality_delta"]),
+    )
     is_winter_holiday = _is_winter_holiday_occasion(occasion)
 
     ranked_by_cat: Dict[str, List[Dict[str, Any]]] = {
@@ -701,12 +1176,13 @@ def _build_scored_outfit_candidates(
             c,
             eff_temp=eff_temp,
             condition=cond_low,
-            target_form=target_form,
+            target_form=effective_target_form,
             occ_tags=occ_tags,
             trend_key=trend,
             anchor_id=anchor_id,
             exclude_item_ids=exclude_item_ids,
             is_winter_holiday=is_winter_holiday,
+            refinement=parsed_fb,
         )
         for c in CATEGORIES
     }
@@ -747,9 +1223,10 @@ def _build_scored_outfit_candidates(
             core = [top, bottom]
             c_score = evaluate_palette_harmony(core)["score"]
             wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
-            occ_s, _ = _score_occasion_fit(core, occasion)
+            occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
             prop_s, _ = _score_proportion_texture(core)
-            core_scored.append((c_score + wx_s + occ_s + prop_s, core, False))
+            fb_s = _score_combo_refinement_bias(core, parsed_fb)
+            core_scored.append((c_score + wx_s + occ_s + prop_s + fb_s, core, False))
 
         if allow_two_tops and len(ranked_by_cat["tops"]) >= 2:
             top_pool = list(ranked_by_cat["tops"][:12])
@@ -781,9 +1258,10 @@ def _build_scored_outfit_candidates(
                 core = [base_top, mid_top, bottom]
                 c_score = evaluate_palette_harmony(core)["score"]
                 wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
-                occ_s, _ = _score_occasion_fit(core, occasion)
+                occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
                 prop_s, _ = _score_proportion_texture(core)
-                core_scored.append((c_score + wx_s + occ_s + prop_s, core, True))
+                fb_s = _score_combo_refinement_bias(core, parsed_fb)
+                core_scored.append((c_score + wx_s + occ_s + prop_s + fb_s, core, True))
 
     if ranked_by_cat["dresses"]:
         dresses = [anchor_item] if (anchor_item and anchor_item.get("category") == "dresses") else ranked_by_cat["dresses"][:10]
@@ -791,8 +1269,9 @@ def _build_scored_outfit_candidates(
             core = [dress]
             c_score = evaluate_palette_harmony(core)["score"]
             wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
-            occ_s, _ = _score_occasion_fit(core, occasion)
-            core_scored.append((c_score + wx_s + occ_s + 5.0, core, False))
+            occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
+            fb_s = _score_combo_refinement_bias(core, parsed_fb)
+            core_scored.append((c_score + wx_s + occ_s + 5.0 + fb_s, core, False))
 
     if anchor_item and anchor_item.get("category") in ("tops", "bottoms", "dresses"):
         anchored_cores = [tup for tup in core_scored if any(it["id"] == anchor_item["id"] for it in tup[1])]
@@ -885,12 +1364,14 @@ def _build_scored_outfit_candidates(
     for combo in candidates:
         color_res = evaluate_palette_harmony(combo)
         wx_score, wx_tips = _score_weather_fit(combo, temp_f, condition, time_of_day=time_of_day)
-        occ_score, occ_tips = _score_occasion_fit(combo, occasion)
+        occ_score, occ_tips = _score_occasion_fit(combo, occasion, target_formality=norm_tf, refinement=parsed_fb)
         prop_score, prop_tips = _score_proportion_texture(combo)
         trend_score, trend_tips = _score_trend_fit(combo, trend)
+        fb_score = _score_combo_refinement_bias(combo, parsed_fb)
 
-        total = round(color_res["score"] + wx_score + occ_score + prop_score + trend_score, 1)
-        all_tips = list(dict.fromkeys(color_res["tips"] + wx_tips + prop_tips + occ_tips + trend_tips))
+        total = round(color_res["score"] + wx_score + occ_score + prop_score + trend_score + fb_score, 1)
+        fb_tips = [f"Restyle Adjustment: {parsed_fb['summary']}."] if parsed_fb["summary"] else []
+        all_tips = list(dict.fromkeys(color_res["tips"] + wx_tips + prop_tips + occ_tips + trend_tips + fb_tips))
 
         tops_in_combo = [i for i in combo if i.get("category") == "tops"]
         layer_roles = (
@@ -902,7 +1383,7 @@ def _build_scored_outfit_candidates(
             {
                 "items": combo,
                 "layer_roles": layer_roles,
-                "score": min(100.0, total),
+                "score": round(max(0.0, min(100.0, total)), 1),
                 "breakdown": {
                     "color": color_res["score"],
                     "weather": wx_score,
@@ -1053,6 +1534,8 @@ def recommend_outfits(
     about_me: Optional[Dict[str, Any]] = None,
     user_photo_data: str = "",
     exclude_signatures: Optional[List[str]] = None,
+    target_formality: Optional[float] = None,
+    refinement_feedback: str = "",
 ) -> Dict[str, Any]:
     """Generate ranked outfit recommendations from the user's wardrobe with optional AI styling notes.
 
@@ -1077,22 +1560,15 @@ def recommend_outfits(
         about_me: Optional user About Me profile dictionary.
         user_photo_data: Optional user reference photo data URL for vision-assisted styling notes.
         exclude_signatures: Optional list of previously shown outfit core signatures to skip.
+        target_formality: Optional explicit formality slider target (1.0-5.0).
+        refinement_feedback: Optional free-text restyle feedback string.
 
     Returns:
         Dictionary containing ``outfits``, ``missing_categories``, ``trend_info``,
-        ``about_me_applied``, ``used_profile_photo_vision``, ``cycled_all``, and
-        optional ``ai_source``/``ai_warning``.
+        ``about_me_applied``, ``used_profile_photo_vision``, ``cycled_all``,
+        ``effective_formality``, ``applied_feedback``, and optional
+        ``ai_source``/``ai_warning``.
     """
-    if not wardrobe:
-        return {
-            "outfits": [],
-            "missing_categories": list(CATEGORIES),
-            "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
-            "about_me_applied": False,
-            "used_profile_photo_vision": False,
-            "cycled_all": False,
-        }
-
     tod_labels = {
         "all_day": "All Day",
         "day": "Daytime",
@@ -1106,6 +1582,27 @@ def recommend_outfits(
     effective_occasion = occasion
     if not effective_occasion and tod_key in ("night", "evening"):
         effective_occasion = "Evening / Night Out"
+
+    inferred_form, _occ_label, _occ_tags = _infer_occasion_target(effective_occasion)
+    norm_tf = _normalize_target_formality(target_formality)
+    parsed_fb = _parse_refinement_feedback(refinement_feedback)
+    effective_target_form = max(
+        1.0,
+        min(5.0, (norm_tf if norm_tf is not None else inferred_form) + parsed_fb["formality_delta"]),
+    )
+    eff_form_rounded = round(effective_target_form, 1)
+
+    if not wardrobe:
+        return {
+            "outfits": [],
+            "missing_categories": list(CATEGORIES),
+            "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
+            "about_me_applied": False,
+            "used_profile_photo_vision": False,
+            "cycled_all": False,
+            "effective_formality": eff_form_rounded,
+            "applied_feedback": parsed_fb["summary"],
+        }
 
     safe_temp = _safe_int(temp_f, 68)
     safe_limit = max(1, min(10, _safe_int(limit, 3)))
@@ -1129,6 +1626,8 @@ def recommend_outfits(
         time_of_day=tod_key,
         exclude_item_ids=excluded_item_ids,
         ranked_out=ranked_by_cat,
+        target_formality=norm_tf,
+        refinement_feedback=parsed_fb["raw"],
     )
 
     picked: List[Dict[str, Any]] = []
@@ -1287,10 +1786,20 @@ def recommend_outfits(
             }
             for idx, o in enumerate(picked)
         ]
+        formality_clause = (
+            f"FormalityTarget={eff_form_rounded:.1f}/5 (user slider: {norm_tf:.1f}/5)"
+            if norm_tf is not None
+            else f"FormalityTarget={eff_form_rounded:.1f}/5"
+        )
         prompt = (
             "You are a modern personal fashion stylist. Write one crisp, practical 2-sentence styling insight "
-            f"for each outfit below tailored to: Occasion='{effective_occasion or 'Everyday'}', TimeOfDay='{tod_label}', Temp={temp_prompt_str}, "
+            f"for each outfit below tailored to: Occasion='{effective_occasion or 'Everyday'}', {formality_clause}, TimeOfDay='{tod_label}', Temp={temp_prompt_str}, "
             f"Weather={condition}, Trend='{TREND_PROFILES.get(trend, TREND_PROFILES['balanced'])['label']}'.\n"
+            + (
+                f"UserRestyleRequest='{parsed_fb['raw']}' (acknowledge these preferences clearly in each note).\n"
+                if parsed_fb["raw"]
+                else ""
+            )
             + (f"{about_me_text}\n" if about_me_text else "")
             + (
                 "An optional reference photo of the user is attached — use it strictly as constructive visual context "
@@ -1339,6 +1848,8 @@ def recommend_outfits(
         "about_me_applied": bool(about_me_text or has_photo_vision),
         "used_profile_photo_vision": bool(has_photo_vision and ai_source_used),
         "cycled_all": cycled_all,
+        "effective_formality": eff_form_rounded,
+        "applied_feedback": parsed_fb["summary"],
     }
     if ai_source_used:
         out_res["ai_source"] = ai_source_used

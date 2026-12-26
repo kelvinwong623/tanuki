@@ -145,9 +145,73 @@ function isSleevelessTop(item) {
   return /\b(tank|camisole|sleeveless|halter|tube\s+top)\b/.test(text);
 }
 
+const MIDLAYER_KEYWORDS = [
+  "jacket",
+  "coat",
+  "overcoat",
+  "trench",
+  "parka",
+  "puffer",
+  "bomber",
+  "blazer",
+  "anorak",
+  "windbreaker",
+  "shell",
+  "shacket",
+  "overshirt",
+  "chore",
+  "zip-up",
+  "zip up",
+  "full-zip",
+  "quarter-zip",
+  "half-zip",
+  "sweater",
+  "cardigan",
+  "hoodie",
+  "sweatshirt",
+  "pullover",
+  "fleece",
+  "jumper",
+  "knit top",
+  "cashmere knit",
+  "merino knit",
+  "cable knit",
+  "gilet",
+  "cape",
+  "poncho",
+];
+
+const BOTH_LAYER_KEYWORDS = [
+  "flannel",
+  "button-up",
+  "button down",
+  "oxford",
+  "turtleneck",
+  "mock neck",
+];
+
+const BASE_LAYER_KEYWORDS = [
+  "t-shirt",
+  "tshirt",
+  "tank",
+  "camisole",
+  "polo",
+  "henley",
+  "long-sleeve",
+  "long sleeve",
+  "thermal",
+  "undershirt",
+  "base layer",
+  "blouse",
+  "bodysuit",
+  "crop top",
+];
+
 /**
  * Infer or return the explicit layering role (`"base"`, `"midlayer"`, `"both"`, or `"solo"`) for a top.
- * Non-`"tops"` items always return `""`.
+ * Non-`"tops"` items always return `""`. Checks explicit `layer_role` first,
+ * then legacy boolean `is_base_layer` (`true` -> `"base"`, `false` -> `"midlayer"`),
+ * then keyword inference; unrecognized tops safely fall back to `"solo"`.
  * @param {Record<string, any>|null|undefined} item - Wardrobe garment item.
  * @returns {string} Layer role string (`"base"`, `"midlayer"`, `"both"`, `"solo"`, or `""` for non-tops).
  */
@@ -157,52 +221,23 @@ export function inferTopLayerRole(item) {
   if (explicit === "base" || explicit === "midlayer" || explicit === "both" || explicit === "solo") {
     return explicit;
   }
+  if (typeof item.is_base_layer === "boolean") {
+    return item.is_base_layer ? "base" : "midlayer";
+  }
   const text = `${item.subcategory || ""} ${item.name || ""} ${item.fabric || ""}`.toLowerCase();
-  const midlayerKeywords = [
-    "sweater",
-    "cardigan",
-    "hoodie",
-    "sweatshirt",
-    "pullover",
-    "quarter-zip",
-    "half-zip",
-    "fleece",
-    "jumper",
-    "vest",
-    "knit top",
-    "cashmere knit",
-    "merino knit",
-    "cable knit",
-    "shacket",
-    "overshirt",
-  ];
-  if (midlayerKeywords.some((k) => text.includes(k))) return "midlayer";
-
-  const bothKeywords = ["flannel", "button-up", "button down", "oxford", "turtleneck", "mock neck"];
+  if (MIDLAYER_KEYWORDS.some((k) => text.includes(k)) || /\bvests?\b/.test(text)) {
+    return "midlayer";
+  }
   if (
-    bothKeywords.some((k) => text.includes(k)) ||
-    (/\bshirt\b/.test(text) &&
-      !text.includes("t-shirt") &&
-      !/\btees?\b/.test(text) &&
-      !text.includes("sweatshirt"))
+    BOTH_LAYER_KEYWORDS.some((k) => text.includes(k)) ||
+    (/\bshirt\b/.test(text) && !/\b(?:t[\s-]?shirts?|tees?|sweatshirts?|overshirts?)\b/.test(text))
   ) {
     return "both";
   }
-
-  const baseKeywords = [
-    "t-shirt",
-    "tee",
-    "tank",
-    "camisole",
-    "polo",
-    "henley",
-    "long-sleeve",
-    "thermal",
-    "blouse",
-  ];
-  if (baseKeywords.some((k) => text.includes(k))) return "base";
-
-  return "base";
+  if (BASE_LAYER_KEYWORDS.some((k) => text.includes(k)) || /\btees?\b/.test(text)) {
+    return "base";
+  }
+  return "solo";
 }
 
 /**
@@ -266,6 +301,351 @@ function outfitCoreSignature(items) {
   return core.join(",");
 }
 
+const FORMAL_COLLARED_RE = /\b(?:dress\s+shirts?|button[\s-]?downs?|oxfords?|blazers?|suits?|ties?)\b/;
+
+const REFINEMENT_DOWN_PHRASES = [
+  "too formal",
+  "less formal",
+  "more casual",
+  "casual",
+  "relaxed",
+  "chill",
+  "dressed down",
+  "not formal",
+  "no collar",
+  "no dress shirt",
+];
+
+const REFINEMENT_UP_PHRASES = [
+  "more formal",
+  "dressier",
+  "sharper",
+  "elevated",
+  "dressed up",
+  "business",
+  "smarter",
+];
+
+const AVOID_COLLARED_PHRASES = [
+  "no collar",
+  "without collar",
+  "no collared",
+  "no button",
+  "no dress shirt",
+  "too formal",
+  "less formal",
+];
+
+const REFINEMENT_COOL_PHRASES = [
+  "lighter",
+  "cooler",
+  "breathable",
+  "less heavy",
+  "no layers",
+];
+
+const REFINEMENT_WARM_RE = /\b(?:warmer|cozy|layered|layering|layers?|cold|chilly)\b/;
+
+const REFINEMENT_COLOR_WORDS = [
+  "black",
+  "dark",
+  "monochrome",
+  "white",
+  "navy",
+  "blue",
+  "grey",
+  "gray",
+  "beige",
+  "brown",
+  "earth",
+  "green",
+  "olive",
+  "red",
+  "burgundy",
+  "bright",
+  "colorful",
+];
+
+const REFINEMENT_FIT_WORDS = [
+  "oversized",
+  "relaxed",
+  "baggy",
+  "slim",
+  "tailored",
+  "fitted",
+  "boxy",
+];
+
+const AVOID_STOP_WORDS = new Set([
+  "more",
+  "less",
+  "very",
+  "really",
+  "super",
+  "too",
+  "that",
+  "this",
+  "what",
+  "when",
+  "with",
+  "into",
+  "wear",
+  "wearing",
+  "like",
+  "want",
+  "need",
+  "good",
+  "bad",
+  "formal",
+  "casual",
+  "heavy",
+  "layers",
+  "layer",
+  "anything",
+  "something",
+]);
+
+const AVOID_COLLARED_SKIP_TERMS = new Set([
+  "collar",
+  "collared",
+  "button",
+  "button-up",
+  "button-down",
+  "dress",
+  "shirt",
+  "shirts",
+  "oxford",
+  "oxfords",
+  "blazer",
+  "blazers",
+]);
+
+/**
+ * Parse an optional formality slider value into `[1.0, 5.0]` when `>= 1`.
+ * @param {unknown} val - Raw target formality input.
+ * @returns {number|null} Clamped float in `[1.0, 5.0]`, or `null` when unset, invalid, boolean, or `< 1`.
+ */
+function normalizeTargetFormality(val) {
+  if (val === null || val === undefined || val === "" || typeof val === "boolean") return null;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 1) return null;
+  return Math.max(1, Math.min(5, num));
+}
+
+/**
+ * Check whether a garment is a formal collared dress shirt, blazer, suit, or tie.
+ * Excludes footwear so Oxford dress shoes are not mistaken for Oxford collared shirts.
+ * @param {Record<string, any>} item - Wardrobe garment object.
+ * @returns {boolean} `true` when the piece matches formal collared attire keywords.
+ */
+function isFormalCollaredPiece(item) {
+  if (!item || item.category === "shoes") return false;
+  const text = `${item.name || ""} ${item.subcategory || ""}`.toLowerCase();
+  return FORMAL_COLLARED_RE.test(text);
+}
+
+/**
+ * Parse free-text restyle feedback into deterministic scoring nudges and a human-readable summary.
+ * @param {string} feedback - Optional user restyle feedback string (capped at 280 chars).
+ * @returns {{raw: string, formality_delta: number, avoid_collared: boolean, avoid_terms: string[], warmth_bias: number, preferred_colors: string[], preferred_fits: string[], summary: string}} Parsed feedback directives.
+ */
+export function parseRefinementFeedback(feedback) {
+  const raw = String(feedback || "").trim().slice(0, 280);
+  if (!raw) {
+    return {
+      raw: "",
+      formality_delta: 0,
+      avoid_collared: false,
+      avoid_terms: [],
+      warmth_bias: 0,
+      preferred_colors: [],
+      preferred_fits: [],
+      summary: "",
+    };
+  }
+  const low = raw.toLowerCase();
+  let formalityDelta = 0;
+  if (REFINEMENT_DOWN_PHRASES.some((p) => low.includes(p))) formalityDelta = -1.0;
+  else if (REFINEMENT_UP_PHRASES.some((p) => low.includes(p))) formalityDelta = 1.0;
+
+  const avoidCollared = AVOID_COLLARED_PHRASES.some((p) => low.includes(p));
+
+  const avoidTerms = [];
+  const seenAvoid = new Set();
+  const avoidRe = /\b(?:no|without|avoid|not)\s+(?:a\s+|an\s+|the\s+|any\s+|too\s+)?([a-z][a-z-]{2,20})\b/g;
+  let match;
+  while ((match = avoidRe.exec(low)) !== null) {
+    const term = match[1];
+    if (AVOID_STOP_WORDS.has(term)) continue;
+    if (avoidCollared && AVOID_COLLARED_SKIP_TERMS.has(term)) continue;
+    if (!seenAvoid.has(term)) {
+      seenAvoid.add(term);
+      avoidTerms.push(term);
+      if (avoidTerms.length >= 8) break;
+    }
+  }
+
+  let warmthBias = 0;
+  if (REFINEMENT_COOL_PHRASES.some((p) => low.includes(p))) warmthBias = -1;
+  else if (REFINEMENT_WARM_RE.test(low)) warmthBias = 1;
+
+  const preferredColors = REFINEMENT_COLOR_WORDS.filter((c) => new RegExp(`\\b${c}\\b`).test(low));
+  const preferredFits = REFINEMENT_FIT_WORDS.filter((f) => new RegExp(`\\b${f}\\b`).test(low));
+
+  const parts = [];
+  if (formalityDelta < 0) parts.push("more casual");
+  else if (formalityDelta > 0) parts.push("more formal");
+  if (avoidCollared) parts.push("no collared dress shirts");
+  if (avoidTerms.length) parts.push(`avoid ${avoidTerms.join(", ")}`);
+  if (warmthBias > 0) parts.push("warmer / layered");
+  else if (warmthBias < 0) parts.push("lighter / cooler");
+  if (preferredColors.length) parts.push(`colors: ${preferredColors.join(", ")}`);
+  if (preferredFits.length) parts.push(`fit: ${preferredFits.join(", ")}`);
+
+  return {
+    raw,
+    formality_delta: formalityDelta,
+    avoid_collared: avoidCollared,
+    avoid_terms: avoidTerms,
+    warmth_bias: warmthBias,
+    preferred_colors: preferredColors,
+    preferred_fits: preferredFits,
+    summary: parts.length ? parts.join("; ") : raw,
+  };
+}
+
+/**
+ * Check whether a garment matches any requested color family preference.
+ * @param {Record<string, any>} item - Wardrobe garment object.
+ * @param {string[]} prefColors - Preferred color words from parsed refinement feedback.
+ * @returns {boolean} `true` when at least one preferred color matches.
+ */
+function itemMatchesColorPref(item, prefColors) {
+  if (!prefColors?.length) return false;
+  const cnames = extractItemColors(item).map((c) => c.name.toLowerCase()).join(" ");
+  const hay = `${cnames} ${item.primary_color || ""}`.toLowerCase();
+  const groups = {
+    dark: ["black", "charcoal", "navy", "espresso", "chocolate", "burgundy", "oxblood", "forest", "slate", "midnight", "dark"],
+    monochrome: ["black", "white", "grey", "gray", "charcoal", "ivory", "silver"],
+    earth: ["olive", "khaki", "sand", "camel", "brown", "espresso", "rust", "terracotta", "tan", "beige", "taupe", "sage", "forest"],
+    bright: ["red", "blue", "green", "yellow", "orange", "purple", "pink", "coral", "teal", "cobalt", "emerald", "burgundy", "wine", "rust"],
+    colorful: ["red", "blue", "green", "yellow", "orange", "purple", "pink", "coral", "teal", "cobalt", "emerald", "burgundy", "wine", "rust"],
+    grey: ["grey", "gray", "charcoal", "slate"],
+    gray: ["grey", "gray", "charcoal", "slate"],
+  };
+  return prefColors.some((pref) => (groups[pref] || [pref]).some((t) => hay.includes(t)));
+}
+
+/**
+ * Check whether a garment matches any requested fit preference.
+ * @param {Record<string, any>} item - Wardrobe garment object.
+ * @param {string[]} prefFits - Preferred fit words from parsed refinement feedback.
+ * @returns {boolean} `true` when the garment's fit or descriptor text matches.
+ */
+function itemMatchesFitPref(item, prefFits) {
+  if (!prefFits?.length) return false;
+  const hay = `${item.fit || ""} ${item.name || ""} ${item.subcategory || ""}`.toLowerCase();
+  const groups = {
+    baggy: ["baggy", "oversized", "relaxed", "wide"],
+    fitted: ["fitted", "slim", "tailored"],
+  };
+  return prefFits.some((pref) => (groups[pref] || [pref]).some((t) => hay.includes(t)));
+}
+
+/**
+ * Check whether a garment aligns with a warmer (`+1`) or lighter (`-1`) bias.
+ * @param {Record<string, any>} item - Wardrobe garment object.
+ * @param {number} warmthBias - `1` for warmer/layered, `-1` for lighter/cooler, `0` for neutral.
+ * @returns {boolean} `true` when the garment aligns with `warmthBias`.
+ */
+function itemMatchesWarmthBias(item, warmthBias) {
+  if (!warmthBias) return false;
+  const wtags = new Set((item.weather_tags || []).map((t) => String(t).toLowerCase()));
+  const text = `${item.name || ""} ${item.subcategory || ""} ${item.fabric || ""}`.toLowerCase();
+  if (warmthBias > 0) {
+    return (
+      item.category === "outerwear" ||
+      inferTopLayerRole(item) === "midlayer" ||
+      wtags.has("insulated") ||
+      wtags.has("windproof") ||
+      ["wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "hoodie", "jacket", "coat", "heavy", "thermal", "insulated"].some((k) =>
+        text.includes(k)
+      )
+    );
+  }
+  return (
+    wtags.has("breathable") ||
+    ["linen", "cotton", "t-shirt", "tee", "tank", "shorts", "light", "sheer", "mesh", "short sleeve", "short-sleeve"].some((k) =>
+      text.includes(k)
+    )
+  );
+}
+
+/**
+ * Check whether a garment matches any avoided keyword from refinement feedback.
+ * @param {Record<string, any>} item - Wardrobe garment object.
+ * @param {string[]} avoidTerms - Avoided words extracted from user feedback.
+ * @returns {boolean} `true` when any avoided term matches.
+ */
+function itemMatchesAvoidTerms(item, avoidTerms) {
+  if (!avoidTerms?.length) return false;
+  const cnames = extractItemColors(item).map((c) => c.name.toLowerCase()).join(" ");
+  const tags = (item.style_tags || []).map((t) => String(t).toLowerCase()).join(" ");
+  const hay = `${item.name || ""} ${item.subcategory || ""} ${item.fabric || ""} ${item.pattern || ""} ${cnames} ${tags}`.toLowerCase();
+  return avoidTerms.some((term) => new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}s?\\b`).test(hay));
+}
+
+/**
+ * Compute deterministic per-item score adjustment from parsed refinement feedback.
+ * @param {Record<string, any>} item - Wardrobe garment object.
+ * @param {Record<string, any>|null} refinement - Parsed feedback directives.
+ * @returns {number} Score adjustment delta for category ranking.
+ */
+function scoreRefinementBias(item, refinement) {
+  if (!refinement) return 0;
+  let delta = 0;
+  if (refinement.avoid_collared && isFormalCollaredPiece(item)) delta -= 5.5;
+  if (itemMatchesAvoidTerms(item, refinement.avoid_terms)) delta -= 7.0;
+  if (itemMatchesColorPref(item, refinement.preferred_colors)) delta += 3.5;
+  if (itemMatchesFitPref(item, refinement.preferred_fits)) delta += 2.5;
+  if (itemMatchesWarmthBias(item, Number(refinement.warmth_bias || 0))) delta += 3.5;
+  return delta;
+}
+
+/**
+ * Compute deterministic outfit-level score adjustment from parsed refinement feedback.
+ * @param {Array<Record<string, any>>} items - Garments forming a candidate outfit.
+ * @param {Record<string, any>|null} refinement - Parsed feedback directives.
+ * @returns {number} Score adjustment delta for Stage 1/Stage 2 scoring.
+ */
+function scoreComboRefinementBias(items, refinement) {
+  if (!refinement || !items?.length) return 0;
+  let delta = 0;
+  const avoidCollared = Boolean(refinement.avoid_collared);
+  const avoidTerms = refinement.avoid_terms || [];
+  const prefColors = refinement.preferred_colors || [];
+  const prefFits = refinement.preferred_fits || [];
+  const warmthBias = Number(refinement.warmth_bias || 0);
+
+  for (const it of items) {
+    if (avoidCollared && isFormalCollaredPiece(it)) delta -= 5.5;
+    if (itemMatchesAvoidTerms(it, avoidTerms)) delta -= 7.0;
+    if (itemMatchesColorPref(it, prefColors)) delta += 3.5;
+    if (itemMatchesFitPref(it, prefFits)) delta += 2.5;
+  }
+
+  if (warmthBias > 0) {
+    const hasOuter = items.some((i) => i.category === "outerwear");
+    const topsCount = items.filter((i) => i.category === "tops").length;
+    if (hasOuter || topsCount >= 2 || items.some((i) => itemMatchesWarmthBias(i, 1))) delta += 3.5;
+  } else if (warmthBias < 0) {
+    const hasOuter = items.some((i) => i.category === "outerwear");
+    const topsCount = items.filter((i) => i.category === "tops").length;
+    if (!hasOuter && topsCount <= 1 && items.some((i) => itemMatchesWarmthBias(i, -1))) delta += 3.5;
+  }
+  return delta;
+}
+
 /**
  * Infer target formality score, label, and preferred style tags for a free-text occasion.
  * @param {string} occasion - Occasion name or prompt.
@@ -276,9 +656,10 @@ function inferOccasionTarget(occasion) {
   if (!low) return [2.3, "Everyday Versatile", ["casual", "everyday", "minimal"]];
   const mapping = [
     [["wedding", "gala", "cocktail", "black tie", "formal", "ceremony"], 4.6, "Formal / Special Event", ["formal", "elevated", "tailored"]],
-    [["interview", "presentation", "client", "boardroom", "conference", "work", "office", "business"], 3.6, "Work / Smart Tailored", ["tailored", "smart", "classic", "minimal"]],
+    [["interview", "presentation", "client", "boardroom", "conference"], 3.6, "Work / Smart Tailored", ["tailored", "smart", "classic", "minimal"]],
+    [["work", "office", "business"], 3.2, "Work / Office", ["tailored", "smart", "classic", "minimal"]],
     [["christmas", "xmas", "holiday", "thanksgiving", "new year", "hanukkah", "festive", "party", "celebration", "reception", "gathering", "family", "birthday", "banquet"], 3.2, "Holiday / Party Gathering", ["elevated", "classic", "smart", "cozy", "layered", "tailored"]],
-    [["date", "dinner", "gallery", "museum", "theater", "bar", "night out", "anniversary"], 3.2, "Date / Evening Out", ["elevated", "chic", "date", "tailored"]],
+    [["date", "dinner", "gallery", "museum", "theater", "bar", "night out", "anniversary"], 2.9, "Date / Evening Out", ["elevated", "chic", "date", "tailored"]],
     [["brunch", "coffee", "lunch", "shopping", "casual", "hangout", "weekend", "walk"], 2.0, "Casual Daytime", ["casual", "everyday", "90s", "relaxed"]],
     [["gym", "workout", "run", "hike", "errand", "flight", "travel", "airport"], 1.3, "Active / Travel Comfort", ["athleisure", "sporty", "comfort", "utility", "travel"]],
     [["rain", "commute", "outdoor", "festival", "concert"], 2.1, "Outdoor / All-Weather", ["utility", "layered", "street"]],
@@ -381,10 +762,15 @@ function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day") {
  * Score how closely an outfit's formality and style tags fit a target occasion (0-20 pts).
  * @param {Array<Record<string, any>>} items - Garments in the candidate outfit.
  * @param {string} occasion - Target occasion string.
+ * @param {number|null} [targetFormality=null] - Optional explicit formality target override (1.0-5.0).
+ * @param {Record<string, any>|null} [refinement=null] - Optional parsed refinement feedback object.
  * @returns {[number, string[]]} Tuple of `[occasionScore, stylingTips]`.
  */
-function scoreOccasionFit(items, occasion) {
-  const [targetForm, occLabel, occTags] = inferOccasionTarget(occasion);
+function scoreOccasionFit(items, occasion, targetFormality = null, refinement = null) {
+  const [inferredForm, occLabel, occTags] = inferOccasionTarget(occasion);
+  const normTf = normalizeTargetFormality(targetFormality);
+  const fbDelta = Number(refinement?.formality_delta || 0);
+  const targetForm = Math.max(1, Math.min(5, (normTf !== null ? normTf : inferredForm) + fbDelta));
   const formalities = items.map((i) => safeInt(i.formality ?? 2, 2));
   const avgForm = formalities.reduce((a, b) => a + b, 0) / formalities.length;
   let score = Math.max(4, 15 - Math.abs(avgForm - targetForm) * 4);
@@ -400,6 +786,11 @@ function scoreOccasionFit(items, occasion) {
   if (targetForm >= 3.0) {
     if (items.some(isShortsBottom)) score -= winterHoliday ? 10 : 8;
     if (items.some(isOpenSandal)) score -= winterHoliday ? 10 : 8;
+  }
+  if (targetForm <= 2.5) {
+    for (const it of items) {
+      if (isFormalCollaredPiece(it)) score -= 3.5;
+    }
   }
   if (
     winterHoliday &&
@@ -485,6 +876,7 @@ function scoreTrendFit(items, trendKey) {
  * @param {string|null} [params.anchorId=null] - Optional anchored piece ID pinned first.
  * @param {Set<string>|null} [params.excludeItemIds=null] - Optional IDs gently deprioritized for rotation.
  * @param {boolean} [params.isWinterHoliday=false] - Whether winter/holiday keywords were detected.
+ * @param {Record<string, any>|null} [params.refinement=null] - Optional parsed refinement feedback object.
  * @returns {Array<Record<string, any>>} Weather/occasion-ranked category pool.
  */
 function rankCategoryPool({
@@ -498,6 +890,7 @@ function rankCategoryPool({
   anchorId = null,
   excludeItemIds = null,
   isWinterHoliday = false,
+  refinement = null,
 }) {
   if (!items.length) return [];
   const excludedIds = excludeItemIds || new Set();
@@ -541,6 +934,7 @@ function rankCategoryPool({
 
     const form = safeInt(it.formality ?? 2, 2);
     s += Math.max(-4, 5 - Math.abs(form - targetForm) * 2.2);
+    if (targetForm <= 2.5 && isFormalCollaredPiece(it)) s -= 3.5;
 
     const tags = new Set((it.style_tags || []).map((t) => String(t).toLowerCase()));
     const wtags = new Set((it.weather_tags || []).map((t) => String(t).toLowerCase()));
@@ -557,6 +951,7 @@ function rankCategoryPool({
     ) {
       s += 2.5;
     }
+    s += scoreRefinementBias(it, refinement);
     if (excludedIds.has(it.id)) s -= 1.5;
     return s;
   };
@@ -614,6 +1009,8 @@ function buildSwapOptions(combo, byCat, rankedByCat = null) {
  * @param {string|null} [params.anchorItemId=null] - Optional piece ID that must appear in every outfit.
  * @param {string} [params.timeOfDay="all_day"] - Time-of-day selector.
  * @param {Set<string>|null} [params.excludeItemIds=null] - Optional item IDs to deprioritize during repeat rotation.
+ * @param {number|null} [params.targetFormality=null] - Optional explicit formality slider target (1.0-5.0).
+ * @param {string} [params.refinementFeedback=""] - Optional free-text restyle feedback string.
  * @returns {{scored: Array<Record<string, any>>, byCat: Record<string, Array<Record<string, any>>>, rankedByCat: Record<string, Array<Record<string, any>>>}} Ranked candidates, full category pools, and ranked pools.
  */
 export function buildScoredOutfitCandidates({
@@ -625,6 +1022,8 @@ export function buildScoredOutfitCandidates({
   anchorItemId = null,
   timeOfDay = "all_day",
   excludeItemIds = null,
+  targetFormality = null,
+  refinementFeedback = "",
 }) {
   const byCat = Object.fromEntries(CATEGORIES.map((c) => [c, []]));
   for (const item of wardrobe) {
@@ -638,7 +1037,13 @@ export function buildScoredOutfitCandidates({
   const condLow = String(condition || "mild").toLowerCase();
   const safeTemp = safeInt(tempF, 68);
   const effTemp = effectiveTempF(safeTemp, condLow, timeOfDay);
-  const [targetForm, _occLabel, occTags] = inferOccasionTarget(occasion);
+  const [inferredForm, _occLabel, occTags] = inferOccasionTarget(occasion);
+  const normTf = normalizeTargetFormality(targetFormality);
+  const parsedFb = parseRefinementFeedback(refinementFeedback);
+  const effectiveTargetForm = Math.max(
+    1,
+    Math.min(5, (normTf !== null ? normTf : inferredForm) + parsedFb.formality_delta)
+  );
   const winterHoliday = isWinterHolidayOccasion(occasion);
 
   const rankedByCat = Object.fromEntries(
@@ -649,12 +1054,13 @@ export function buildScoredOutfitCandidates({
         category: c,
         effTemp,
         condition: condLow,
-        targetForm,
+        targetForm: effectiveTargetForm,
         occTags,
         trendKey: trend,
         anchorId,
         excludeItemIds,
         isWinterHoliday: winterHoliday,
+        refinement: parsedFb,
       }),
     ])
   );
@@ -692,9 +1098,10 @@ export function buildScoredOutfitCandidates({
         const core = [top, bottom];
         const cScore = evaluatePaletteHarmony(core).score;
         const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay);
-        const [occS] = scoreOccasionFit(core, occasion);
+        const [occS] = scoreOccasionFit(core, occasion, normTf, parsedFb);
         const [propS] = scoreProportionTexture(core);
-        coreScored.push([cScore + wxS + occS + propS, core]);
+        const fbS = scoreComboRefinementBias(core, parsedFb);
+        coreScored.push([cScore + wxS + occS + propS + fbS, core]);
       }
     }
   }
@@ -730,9 +1137,10 @@ export function buildScoredOutfitCandidates({
           const core = [baseTop, midTop, bottom];
           const cScore = evaluatePaletteHarmony(core).score;
           const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay);
-          const [occS] = scoreOccasionFit(core, occasion);
+          const [occS] = scoreOccasionFit(core, occasion, normTf, parsedFb);
           const [propS] = scoreProportionTexture(core);
-          coreScored.push([cScore + wxS + occS + propS, core]);
+          const fbS = scoreComboRefinementBias(core, parsedFb);
+          coreScored.push([cScore + wxS + occS + propS + fbS, core]);
         }
       }
     }
@@ -744,8 +1152,9 @@ export function buildScoredOutfitCandidates({
       const core = [dress];
       const cScore = evaluatePaletteHarmony(core).score;
       const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay);
-      const [occS] = scoreOccasionFit(core, occasion);
-      coreScored.push([cScore + wxS + occS + 5, core]);
+      const [occS] = scoreOccasionFit(core, occasion, normTf, parsedFb);
+      const fbS = scoreComboRefinementBias(core, parsedFb);
+      coreScored.push([cScore + wxS + occS + 5 + fbS, core]);
     }
   }
   if (anchorItem && ["tops", "bottoms", "dresses"].includes(anchorItem.category)) {
@@ -834,11 +1243,13 @@ export function buildScoredOutfitCandidates({
   const scored = candidates.map((combo) => {
     const colorRes = evaluatePaletteHarmony(combo);
     const [wxScore, wxTips] = scoreWeatherFit(combo, safeTemp, condition, timeOfDay);
-    const [occScore, occTips] = scoreOccasionFit(combo, occasion);
+    const [occScore, occTips] = scoreOccasionFit(combo, occasion, normTf, parsedFb);
     const [propScore, propTips] = scoreProportionTexture(combo);
     const [trendScore, trendTips] = scoreTrendFit(combo, trend);
-    const total = Math.round((colorRes.score + wxScore + occScore + propScore + trendScore) * 10) / 10;
-    const allTips = Array.from(new Set([...colorRes.tips, ...wxTips, ...propTips, ...occTips, ...trendTips]));
+    const fbScore = scoreComboRefinementBias(combo, parsedFb);
+    const total = Math.round((colorRes.score + wxScore + occScore + propScore + trendScore + fbScore) * 10) / 10;
+    const fbTips = parsedFb.summary ? [`Restyle Adjustment: ${parsedFb.summary}.`] : [];
+    const allTips = Array.from(new Set([...colorRes.tips, ...wxTips, ...propTips, ...occTips, ...trendTips, ...fbTips]));
     const topsInCombo = combo.filter((i) => i.category === "tops");
     const layerRoles =
       topsInCombo.length === 2
@@ -848,7 +1259,7 @@ export function buildScoredOutfitCandidates({
     return {
       items: combo,
       layer_roles: layerRoles,
-      score: Math.min(100, total),
+      score: Math.round(Math.max(0, Math.min(100, total)) * 10) / 10,
       breakdown: {
         color: colorRes.score,
         weather: wxScore,
@@ -886,8 +1297,10 @@ export function buildScoredOutfitCandidates({
  * @param {Record<string, any>|null} [params.aboutMe=null] - Optional About Me styling profile.
  * @param {string} [params.userPhotoData=""] - Optional user reference photo data URL for vision context.
  * @param {string[]} [params.excludeSignatures=[]] - Optional previously shown core signatures to rotate past.
+ * @param {number|null} [params.targetFormality=null] - Optional explicit formality slider target (1.0-5.0).
+ * @param {string} [params.refinementFeedback=""] - Optional free-text restyle feedback string.
  * @param {Record<string, any>} [params.env={}] - Cloudflare Worker environment bindings.
- * @returns {Promise<Record<string, any>>} Ranked outfits, missing categories, trend info, rotation flag, and AI metadata.
+ * @returns {Promise<Record<string, any>>} Ranked outfits, missing categories, trend info, rotation flag, formality/feedback metadata, and AI metadata.
  */
 export async function recommendOutfits({
   wardrobe = [],
@@ -905,19 +1318,10 @@ export async function recommendOutfits({
   aboutMe = null,
   userPhotoData = "",
   excludeSignatures = [],
+  targetFormality = null,
+  refinementFeedback = "",
   env = {},
 }) {
-  if (!wardrobe.length) {
-    return {
-      outfits: [],
-      missing_categories: [...CATEGORIES],
-      trend_info: TREND_PROFILES[trend] || TREND_PROFILES.balanced,
-      about_me_applied: false,
-      used_profile_photo_vision: false,
-      cycled_all: false,
-    };
-  }
-
   const todLabels = {
     all_day: "All Day",
     day: "Daytime",
@@ -932,6 +1336,28 @@ export async function recommendOutfits({
     !occasion && (todKey === "night" || todKey === "evening")
       ? "Evening / Night Out"
       : occasion;
+
+  const [inferredForm] = inferOccasionTarget(effectiveOccasion);
+  const normTf = normalizeTargetFormality(targetFormality);
+  const parsedFb = parseRefinementFeedback(refinementFeedback);
+  const effectiveTargetForm = Math.max(
+    1,
+    Math.min(5, (normTf !== null ? normTf : inferredForm) + parsedFb.formality_delta)
+  );
+  const effFormRounded = Math.round(effectiveTargetForm * 10) / 10;
+
+  if (!wardrobe.length) {
+    return {
+      outfits: [],
+      missing_categories: [...CATEGORIES],
+      trend_info: TREND_PROFILES[trend] || TREND_PROFILES.balanced,
+      about_me_applied: false,
+      used_profile_photo_vision: false,
+      cycled_all: false,
+      effective_formality: effFormRounded,
+      applied_feedback: parsedFb.summary,
+    };
+  }
 
   const safeTemp = safeInt(tempF, 68);
   const safeLimit = Math.max(1, Math.min(10, safeInt(limit, 3)));
@@ -959,6 +1385,8 @@ export async function recommendOutfits({
     anchorItemId,
     timeOfDay: todKey,
     excludeItemIds: excludedItemIds,
+    targetFormality: normTf,
+    refinementFeedback: parsedFb.raw,
   });
 
   const picked = [];
@@ -1097,10 +1525,17 @@ export async function recommendOutfits({
       }),
       harmony: o.harmony_type,
     }));
+    const formalityClause =
+      normTf !== null
+        ? `FormalityTarget=${effFormRounded.toFixed(1)}/5 (user slider: ${normTf.toFixed(1)}/5)`
+        : `FormalityTarget=${effFormRounded.toFixed(1)}/5`;
     const prompt =
       "You are a modern personal fashion stylist. Write one crisp, practical 2-sentence styling insight " +
-      `for each outfit below tailored to: Occasion='${effectiveOccasion || "Everyday"}', TimeOfDay='${todLabel}', Temp=${tempPromptStr}, ` +
+      `for each outfit below tailored to: Occasion='${effectiveOccasion || "Everyday"}', ${formalityClause}, TimeOfDay='${todLabel}', Temp=${tempPromptStr}, ` +
       `Weather=${condition}, Trend='${(TREND_PROFILES[trend] || TREND_PROFILES.balanced).label}'.\n` +
+      (parsedFb.raw
+        ? `UserRestyleRequest='${parsedFb.raw}' (acknowledge these preferences clearly in each note).\n`
+        : "") +
       (aboutMeText ? `${aboutMeText}\n` : "") +
       (hasPhotoVision
         ? "An optional reference photo of the user is attached — use it strictly as constructive visual context " +
@@ -1145,6 +1580,8 @@ export async function recommendOutfits({
     about_me_applied: Boolean(aboutMeText || hasPhotoVision),
     used_profile_photo_vision: Boolean(hasPhotoVision && aiSourceUsed),
     cycled_all: cycledAll,
+    effective_formality: effFormRounded,
+    applied_feedback: parsedFb.summary,
     ...(aiSourceUsed ? { ai_source: aiSourceUsed } : {}),
     ...(aiWarning ? { ai_warning: aiWarning } : {}),
   };
