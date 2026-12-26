@@ -25,8 +25,10 @@ When starting work on a new computer or in a fresh AI conversation:
 - **Drive Naming & Approval:** New users store data at `Tanuki/tanuki-wardrobe.json`. Legacy `Atelier Wardrobe/atelier-wardrobe.json` folders/files must **never** be renamed silently—detect them and require explicit user approval via `#drive-rename-modal` (`renameLegacyToTanuki()`).
 - **Schema vs. Metadata Versioning:** Keep `CURRENT_SCHEMA_VERSION` (`static/storage.js`) and `CURRENT_METADATA_VERSION` (`static/wardrobe_utils.js`) distinct. Bump `CURRENT_METADATA_VERSION` when adding new scan metadata fields so older items are surfaced as `OLDER METADATA` for optional targeted rescanning without invalidating existing photos.
 
-## Dual-Backend Parity & Key Isolation
-- Keep Python (`server.py`, `app/*.py`) and Cloudflare Pages Functions (`functions/api/[[path]].js`, `functions/_lib/*.js`) in strict parity.
+## Dual-Backend Parity, Modularity & Key Isolation
+- Keep Python (`server.py`, `app/server_*.py`, `app/stylist/*.py`) and Cloudflare Pages Functions (`functions/api/[[path]].js`, `functions/_lib/api_*.js`, `functions/_lib/stylist/*.js`) in strict parity, preserving the thin compatibility facades (`app/ai_stylist.py`, `functions/_lib/ai_stylist.js`).
+- Keep frontend code modular under `static/js/*.js` (bootstrapped by `static/app.js`) and `static/css/01..10.css` (linked in exact cascade order in `static/index.html`) so parallel subagents can edit separate feature modules cleanly without file collisions.
+- Document every new or modified function with clear JSDoc (`@param`, `@returns`) in JS or Google-style docstrings (`Args:`, `Returns:`) in Python.
 - **Zero Node.js built-ins** inside `functions/` (Web APIs only for Cloudflare Workers runtime).
 - Preserve strict dual-key separation: `GEMINI_FREE_API_KEY` is for text/vision only; `GEMINI_PAID_API_KEY` is for paid image generation / virtual try-on only.
 

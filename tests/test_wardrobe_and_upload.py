@@ -11,7 +11,7 @@ from io import BytesIO
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import ROOT, TINY_DATA_URL, TINY_PNG_B64, StatelessServerTestCase, api_req
+from tests.helpers import ROOT, TINY_DATA_URL, TINY_PNG_B64, StatelessServerTestCase, api_req, read_frontend_js
 
 
 class TestWardrobeAndUpload(StatelessServerTestCase):
@@ -924,7 +924,7 @@ console.log("WHITE_QUALITY_AND_PRE_DUP_OK");
         ):
             self.assertIn(attr, html)
 
-        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        app_js = read_frontend_js()
         for token in ('data-q-rescan-hint="', 'data-q-rescan="', "[data-q-rescan]", "isExactFingerprintMatch(candFp, exFp)"):
             self.assertIn(token, app_js)
         self.assertNotIn("if (sim >= 99 &&", app_js)
@@ -938,7 +938,9 @@ console.log("WHITE_QUALITY_AND_PRE_DUP_OK");
 
     def test_back_photo_rescan_prompt_and_batch_scan_lock_hooks(self) -> None:
         html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        app_js = read_frontend_js()
+        events_js = (ROOT / "static" / "js" / "events_core_and_wardrobe.js").read_text(encoding="utf-8")
+        upload_js = (ROOT / "static" / "js" / "upload_scan.js").read_text(encoding="utf-8")
 
         for attr in (
             'id="pdp-photo-rescan-banner"',
@@ -960,15 +962,15 @@ console.log("WHITE_QUALITY_AND_PRE_DUP_OK");
         ):
             self.assertIn(token, app_js)
 
-        fn_start = app_js.index("async function rescanOpenEditItem(")
-        fn_end = app_js.index('$("#rescan-item-btn")?.addEventListener', fn_start)
-        fn_body = app_js[fn_start:fn_end]
+        fn_start = events_js.index("async function rescanOpenEditItem(")
+        fn_end = events_js.index('$("#rescan-item-btn")?.addEventListener', fn_start)
+        fn_body = events_js[fn_start:fn_end]
         self.assertIn("back_image_data: scanBack", fn_body)
         self.assertIn("hidePdpPhotoRescanBanner()", fn_body)
 
-        scan_start = app_js.index("async function runStagedBatchScan(")
-        scan_end = app_js.index("function syncQueueHeaderButtons(", scan_start)
-        scan_body = app_js[scan_start:scan_end]
+        scan_start = upload_js.index("async function runStagedBatchScan(")
+        scan_end = upload_js.index("function syncQueueHeaderButtons(", scan_start)
+        scan_body = upload_js[scan_start:scan_end]
         self.assertIn("showBlockingSaveOverlay(", scan_body)
         self.assertIn("updateBlockingSaveOverlay(", scan_body)
         self.assertIn("hideBlockingSaveOverlay()", scan_body)

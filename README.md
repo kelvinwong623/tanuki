@@ -97,36 +97,53 @@ Users choose where their closet lives:
 
 ```text
 tanuki/
-├── static/                 # Cloudflare Pages build output (zero build step)
-│   ├── index.html          # Single-page app shell & modals
-│   ├── styles.css          # Uniqlo Option A flat theme (light/dark/light-wells)
-│   ├── app.js              # SPA controller, UI flows & API client
-│   ├── storage.js          # IndexedDB + GoogleDriveStore (Tanuki rename approval)
-│   ├── wardrobe_utils.js   # Pure helpers: batch cap, batch delete, stale metadata
-│   ├── calendar_utils.js   # Pure calendar grid & wear insight helpers
-│   ├── bg_removal.js       # On-device $0 cutout engine
-│   ├── theme_system.js     # 4 palettes x Light/Dark/Auto manager
-│   ├── weekly-trends.json  # Curated Explore fallback trends
-│   └── explore/            # Bundled male/female Explore archetype assets
-├── app/                    # Python local server modules
-├── functions/              # Cloudflare Pages Functions (ES modules, zero Node builtins)
-│   ├── api/[[path]].js     # Catch-all /api/* router
-│   └── _lib/               # Parity mirrors of app/*.py
+├── static/                        # Cloudflare Pages build output (zero build step)
+│   ├── index.html                 # Single-page app shell & modals (parallel CSS module links)
+│   ├── styles.css                 # Compatibility @import manifest for static/css/01..10
+│   ├── css/                       # 10 cascade-ordered Uniqlo Option A flat stylesheets (01..10)
+│   ├── app.js                     # Thin SPA entry point bootstrapping modular static/js/*
+│   ├── js/                        # 13 focused feature ES modules (state, api_and_quota, color_and_items,
+│   │                              # storage_sync, image_processing, wardrobe_view, item_modal, upload_scan,
+│   │                              # stylist_and_explore, stats_view, calendar_and_shopcheck, events_*)
+│   ├── storage.js                 # IndexedDB + GoogleDriveStore (Tanuki rename approval & XHR progress)
+│   ├── wardrobe_utils.js          # Pure helpers: batch cap, batch delete, stale metadata, fingerprint matching
+│   ├── calendar_utils.js          # Pure calendar grid & wear insight helpers
+│   ├── bg_removal.js              # On-device $0 cutout engine
+│   ├── theme_system.js            # 4 palettes x Light/Dark/Auto manager
+│   ├── weekly-trends.json         # Curated Explore fallback trends
+│   └── explore/                   # Bundled male/female Explore archetype assets
+├── app/                           # Python local server modules (Google-style docstrings)
+│   ├── ai_stylist.py              # Compatibility facade re-exporting app/stylist/*
+│   ├── stylist/                   # Modular AI stylist (constants, _dispatch, providers, garment, outfits, planning, shop_fit)
+│   ├── server_helpers.py          # .env loader, OAuth bearer check, key/quota helpers & secret redaction
+│   ├── server_routes_get.py       # GET /api/* & static asset route handler
+│   ├── server_routes_post.py      # POST /api/* route handler
+│   ├── access.py / quota.py / color_utils.py / starter_wardrobe.py / weather.py
+├── functions/                     # Cloudflare Pages Functions (Web Standard ES modules, zero Node builtins)
+│   ├── api/[[path]].js            # Thin catch-all /api/* entry router
+│   └── _lib/
+│       ├── ai_stylist.js          # ES barrel re-exporting functions/_lib/stylist/*
+│       ├── stylist/               # 1-to-1 JS parity mirrors of app/stylist/*
+│       ├── api_helpers.js         # Shared CF response, OAuth, key/quota & redaction helpers
+│       ├── api_get_routes.js      # GET /api/* routes
+│       ├── api_post_routes.js     # POST /api/* routes
+│       └── access.js / quota.js / color_utils.js / starter_wardrobe.js / weather.js
 ├── tests/
-│   ├── helpers.py                  # Shared ephemeral server fixture & API helpers
+│   ├── helpers.py                  # Ephemeral server fixture & modular source readers
 │   ├── test_access_and_quotas.py   # Tiers, allowlists, dual-key quotas & spend caps
 │   ├── test_ai_providers_and_keys.py # Provider routing, discovery fallback & key ping
 │   ├── test_wardrobe_and_upload.py # Multi-color, quality score, batch cap/delete & stale metadata
 │   ├── test_stylist_and_tryon.py   # About Me profile, prompt injection & virtual try-on
 │   ├── test_calendar_and_shopping.py # Calendar utils, outfit photo match & Shop Fit Check
-│   ├── test_storage_and_drive.py   # Drive Tanuki rename approval flow & modal integrity
+│   ├── test_storage_and_drive.py   # Drive sync, modal integrity, mobile/Stats guards & modularization checks
 │   └── test_cloudflare_parity.py   # Cloudflare Pages Functions parity checks
 ├── .githooks/
-│   └── pre-commit          # Runs JS syntax checks + full unittest suite before every commit
-├── server.py               # Local stateless HTTP server (`TanukiStatelessHandler`)
-├── wrangler.toml           # Cloudflare Pages & USAGE_QUOTA_KV config
-├── README.md               # This file
-└── AGENTS.md               # Engineering & AI-agent continuity handbook
+│   ├── pre-commit                 # Runs node --check on all JS modules + full unittest suite
+│   └── pre-push                   # Blocks accidental direct pushes to production main
+├── server.py                      # Thin local stateless HTTP server entry point (`TanukiStatelessHandler`)
+├── wrangler.toml                  # Cloudflare Pages & USAGE_QUOTA_KV config
+├── README.md                      # This file
+└── AGENTS.md                      # Engineering & AI-agent continuity handbook
 ```
 
 **Parity rule:** Any API, quota, prompt, or access change must stay in lockstep between `server.py` + `app/*.py` and `functions/api/[[path]].js` + `functions/_lib/*.js` (with **zero Node.js built-in imports** inside `functions/`).
@@ -159,7 +176,7 @@ tanuki/
    python server.py
    ```
    Defaults to `http://0.0.0.0:8080` (override with `HOST=127.0.0.1` and `PORT=8765`).
-3. **Enable the pre-commit test hook and run the full test suite (`24` tests across `7` modules):**
+3. **Enable the pre-commit test hook and run the full test suite (`35` tests across `7` modules):**
    ```bash
    git config core.hooksPath .githooks
    python -m unittest discover -s tests -v

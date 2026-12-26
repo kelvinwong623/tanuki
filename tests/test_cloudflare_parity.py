@@ -11,26 +11,34 @@ from io import BytesIO
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import ROOT, TINY_DATA_URL, TINY_PNG_B64, StatelessServerTestCase, api_req
+from tests.helpers import (
+    ROOT,
+    TINY_DATA_URL,
+    TINY_PNG_B64,
+    StatelessServerTestCase,
+    api_req,
+    read_cf_router_js,
+    read_cf_stylist_js,
+)
 
 
 class TestCloudflareParity(StatelessServerTestCase):
     def test_cloudflare_js_parity(self) -> None:
         from app.ai_stylist import GEMINI_IMAGE_MODELS, GEMINI_TEXT_VISION_MODELS
 
-        js_ai = (ROOT / "functions" / "_lib" / "ai_stylist.js").read_text(encoding="utf-8")
-        js_router = (ROOT / "functions" / "api" / "[[path]].js").read_text(encoding="utf-8")
+        js_ai = read_cf_stylist_js()
+        js_router = read_cf_router_js()
+        get_section = (ROOT / "functions" / "_lib" / "api_get_routes.js").read_text(encoding="utf-8")
+        post_section = (ROOT / "functions" / "_lib" / "api_post_routes.js").read_text(encoding="utf-8")
 
-        # Verify broken GET blocks were removed from functions/api/[[path]].js and check-features is wired
-        get_section = js_router.split('if (method === "POST")')[0]
+        # Verify broken GET blocks stay removed from GET routes and check-features is wired in POST routes
         self.assertNotIn("/api/validate-person-photo", get_section)
         self.assertNotIn("/api/explore-tryon", get_section)
-        self.assertIn('path === "/api/ai/check-features"', js_router)
+        self.assertIn('path === "/api/ai/check-features"', post_section)
         self.assertIn("checkAiFeatures", js_router)
-        post_section = js_router.split('if (method === "POST")')[1]
         self.assertIn('path === "/api/validate-person-photo"', post_section)
         self.assertIn('path === "/api/explore-tryon"', post_section)
-        self.assertIn("timeOfDay", js_router)
+        self.assertIn("timeOfDay", post_section)
         self.assertIn('["TEXT", "IMAGE"]', js_ai)
         for m in GEMINI_TEXT_VISION_MODELS:
             self.assertIn(f'"{m}"', js_ai)

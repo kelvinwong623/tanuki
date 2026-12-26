@@ -9,7 +9,7 @@ import subprocess
 import unittest
 from collections import Counter
 
-from tests.helpers import ROOT
+from tests.helpers import ROOT, read_frontend_css, read_frontend_js
 
 
 class TestStorageAndDrive(unittest.TestCase):
@@ -224,19 +224,19 @@ console.log("GDRIVE_TANUKI_RENAME_ALL_OK");
             self.assertIn(required_attr, html)
 
     def test_modal_and_ui_symbol_integrity(self) -> None:
-        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        app_js = read_frontend_js()
         html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
 
         self.assertIn("function openModal(", app_js)
         self.assertIn("function closeModal(", app_js)
 
-        # Ensure every *Modal* function invoked in app.js is defined in app.js
+        # Ensure every *Modal* function invoked in modular frontend JS is defined
         modal_defs = set(
             re.findall(r"(?:function|const|let|var)\s+([a-zA-Z0-9_$]*[Mm]odal[a-zA-Z0-9_$]*)\b", app_js)
         )
         modal_calls = set(re.findall(r"\b([a-zA-Z0-9_$]*[Mm]odal[a-zA-Z0-9_$]*)\s*\(", app_js))
         missing = sorted(modal_calls - modal_defs)
-        self.assertEqual(missing, [], msg=f"Undefined modal helper calls in static/app.js: {missing}")
+        self.assertEqual(missing, [], msg=f"Undefined modal helper calls in frontend JS: {missing}")
 
         # Strip comments/scripts/styles before checking HTML IDs
         stripped_html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
@@ -248,7 +248,7 @@ console.log("GDRIVE_TANUKI_RENAME_ALL_OK");
 
         id_set = set(html_ids)
         for modal_id in re.findall(r'(?:openModal|closeModal)\("([^"]+)"\)', app_js):
-            self.assertIn(modal_id, id_set, msg=f"Modal ID referenced in app.js missing from index.html: {modal_id}")
+            self.assertIn(modal_id, id_set, msg=f"Modal ID referenced in frontend JS missing from index.html: {modal_id}")
 
         # Ensure global uncaught runtime / promise error handlers surface error toasts
         self.assertIn('window.addEventListener("error"', app_js)
@@ -257,7 +257,7 @@ console.log("GDRIVE_TANUKI_RENAME_ALL_OK");
 
     def test_admin_system_health_and_error_log_hooks(self) -> None:
         html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        app_js = read_frontend_js()
         for attr in (
             'id="settings-tab-system"',
             'id="settings-panel-system"',
@@ -422,7 +422,8 @@ console.log("GDRIVE_RETRY_SERIAL_OK");
 
     def test_blocking_save_overlay_and_wardrobe_color_filter_hooks(self) -> None:
         html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        app_js = read_frontend_js()
+        wardrobe_js = (ROOT / "static" / "js" / "wardrobe_view.js").read_text(encoding="utf-8")
 
         for required_html in (
             'id="blocking-save-overlay"',
@@ -447,16 +448,16 @@ console.log("GDRIVE_RETRY_SERIAL_OK");
         ):
             self.assertIn(required_js, app_js)
 
-        start_idx = app_js.find("function renderWardrobe()")
-        self.assertNotEqual(start_idx, -1, msg="function renderWardrobe() not found in static/app.js")
-        end_idx = app_js.find("const top20RankCount", start_idx)
-        self.assertNotEqual(end_idx, -1, msg="const top20RankCount not found after renderWardrobe() in static/app.js")
-        render_slice = app_js[start_idx:end_idx]
+        start_idx = wardrobe_js.find("function renderWardrobe()")
+        self.assertNotEqual(start_idx, -1, msg="function renderWardrobe() not found in static/js/wardrobe_view.js")
+        end_idx = wardrobe_js.find("const top20RankCount", start_idx)
+        self.assertNotEqual(end_idx, -1, msg="const top20RankCount not found after renderWardrobe() in wardrobe_view.js")
+        render_slice = wardrobe_js[start_idx:end_idx]
         self.assertNotIn("Palette:", render_slice)
         self.assertNotIn("palette-dots", render_slice)
 
     def test_mobile_pdp_padding_and_responsive_layout_guards(self) -> None:
-        css = (ROOT / "static" / "styles.css").read_text(encoding="utf-8")
+        css = read_frontend_css()
 
         # Prevent regression of the (0,2,0) specificity wipeout that zeroed out #item-modal horizontal padding
         self.assertIsNone(
@@ -471,13 +472,23 @@ console.log("GDRIVE_RETRY_SERIAL_OK");
         self.assertIn("100dvh", css)
         self.assertIn("92dvh", css)
         self.assertIn("font-size: max(16px, 1rem);", css)
-        self.assertEqual(css.count("{"), css.count("}"), msg="Unbalanced braces in static/styles.css")
-        non_none_shadows = [
-            m.group(0).strip()
-            for m in re.finditer(r"box-shadow\s*:[^;}\n]+", css)
-            if "none" not in m.group(0).lower()
-        ]
-        self.assertEqual(non_none_shadows, [], msg=f"Unexpected non-none box-shadow rules: {non_none_shadows}")
+        for css_file in sorted((ROOT / "static" / "css").glob("*.css")):
+            text = css_file.read_text(encoding="utf-8")
+            self.assertEqual(
+                text.count("{"),
+                text.count("}"),
+                msg=f"Unbalanced braces in {css_file.relative_to(ROOT)}",
+            )
+            non_none = [
+                m.group(0).strip()
+                for m in re.finditer(r"box-shadow\s*:[^;}\n]+", text)
+                if "none" not in m.group(0).lower()
+            ]
+            self.assertEqual(
+                non_none,
+                [],
+                msg=f"Unexpected non-none box-shadow rules in {css_file.relative_to(ROOT)}: {non_none}",
+            )
 
     def test_gdrive_upload_progress_and_blocking_pct_hooks(self) -> None:
         node_bin = shutil.which("node")
@@ -577,7 +588,7 @@ try {{
         html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
         self.assertIn('id="blocking-save-pct"', html)
 
-        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+        app_js = read_frontend_js()
         for token in (
             "function createDriveProgressReporter(",
             "onUploadProgress:",
@@ -588,14 +599,14 @@ try {{
         self.assertNotIn("progress: 78,", app_js)
 
     def test_stats_single_page_layout_and_style_lean_color_parity(self) -> None:
-        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
-        css = (ROOT / "static" / "styles.css").read_text(encoding="utf-8")
+        stats_js = (ROOT / "static" / "js" / "stats_view.js").read_text(encoding="utf-8")
+        css = read_frontend_css()
 
-        start_idx = app_js.find("function renderStats()")
-        self.assertNotEqual(start_idx, -1, msg="function renderStats() not found in static/app.js")
-        end_idx = app_js.find("async function addStarterBundle()", start_idx)
-        self.assertNotEqual(end_idx, -1, msg="async function addStarterBundle() not found after renderStats()")
-        stats_slice = app_js[start_idx:end_idx]
+        start_idx = stats_js.find("function renderStats()")
+        self.assertNotEqual(start_idx, -1, msg="function renderStats() not found in static/js/stats_view.js")
+        end_idx = stats_js.find("function renderStatsHabitsHtml(", start_idx)
+        self.assertNotEqual(end_idx, -1, msg="function renderStatsHabitsHtml() not found after renderStats()")
+        stats_slice = stats_js[start_idx:end_idx]
 
         # Zero minimized/collapsible sections inside Stats
         self.assertNotIn("<details", stats_slice)
@@ -637,17 +648,147 @@ try {{
         self.assertNotIn(".stats-more-details", css)
 
     def test_admin_no_quotas_card_rendering_guard(self) -> None:
-        app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
-        start_idx = app_js.find("if (unlimited) {")
-        self.assertNotEqual(start_idx, -1, msg="if (unlimited) block not found in static/app.js")
-        end_idx = app_js.find("} else if (effectiveTier === 2)", start_idx)
+        quota_js = (ROOT / "static" / "js" / "api_and_quota.js").read_text(encoding="utf-8")
+        start_idx = quota_js.find("if (unlimited) {")
+        self.assertNotEqual(start_idx, -1, msg="if (unlimited) block not found in static/js/api_and_quota.js")
+        end_idx = quota_js.find("} else if (effectiveTier === 2)", start_idx)
         self.assertNotEqual(end_idx, -1, msg="effectiveTier === 2 branch not found after unlimited block")
-        admin_slice = app_js[start_idx:end_idx]
+        admin_slice = quota_js[start_idx:end_idx]
 
         self.assertIn("Admin Account — No Quotas", admin_slice)
         self.assertIn("No weekly limits", admin_slice)
         self.assertNotIn("Weekly AI Scans", admin_slice)
         self.assertNotIn("resetText", admin_slice)
+
+    def test_modular_architecture_and_function_documentation(self) -> None:
+        import ast
+
+        # 1. Entry points and compatibility facades stay slim
+        slim_limits = {
+            ROOT / "static" / "app.js": 200,
+            ROOT / "static" / "styles.css": 40,
+            ROOT / "app" / "ai_stylist.py": 220,
+            ROOT / "server.py": 220,
+            ROOT / "functions" / "_lib" / "ai_stylist.js": 120,
+            ROOT / "functions" / "api" / "[[path]].js": 120,
+        }
+        for path, max_lines in slim_limits.items():
+            line_count = len(path.read_text(encoding="utf-8").splitlines())
+            self.assertLessEqual(
+                line_count,
+                max_lines,
+                msg=f"{path.relative_to(ROOT)} has {line_count} lines (expected <= {max_lines})",
+            )
+
+        # 2. index.html loads all ordered CSS modules 01..10 in exact cascade order
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        css_files = sorted((ROOT / "static" / "css").glob("*.css"))
+        self.assertEqual(len(css_files), 10)
+        linked = re.findall(r'<link\s+rel="stylesheet"\s+href="css/([^"]+)"\s*/?>', html)
+        self.assertEqual(linked, [p.name for p in css_files])
+
+        # 3. Every JS module under static/ and functions/ has valid syntax, JSDoc, and zero Node builtins in functions/
+        node_bin = shutil.which("node")
+        js_modules = [
+            ROOT / "static" / "app.js",
+            *sorted((ROOT / "static" / "js").glob("*.js")),
+            ROOT / "functions" / "_lib" / "ai_stylist.js",
+            ROOT / "functions" / "api" / "[[path]].js",
+            *sorted((ROOT / "functions" / "_lib" / "stylist").glob("*.js")),
+            ROOT / "functions" / "_lib" / "api_helpers.js",
+            ROOT / "functions" / "_lib" / "api_get_routes.js",
+            ROOT / "functions" / "_lib" / "api_post_routes.js",
+        ]
+        for js_path in js_modules:
+            text = js_path.read_text(encoding="utf-8")
+            self.assertIn("/**", text, msg=f"Missing JSDoc comments in {js_path.relative_to(ROOT)}")
+            if node_bin:
+                proc = subprocess.run([node_bin, "--check", str(js_path)], capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, msg=f"node --check failed for {js_path}: {proc.stderr}")
+
+        for cf_path in sorted((ROOT / "functions").rglob("*.js")):
+            text = cf_path.read_text(encoding="utf-8")
+            self.assertIsNone(
+                re.search(r'from\s+["\']node:|require\s*\(|process\.env|\bBuffer\.', text),
+                msg=f"Node.js builtin detected in Cloudflare function {cf_path.relative_to(ROOT)}",
+            )
+
+        # 4. Verify zero missing cross-module imports (including spread calls `...fn()` and `...CONST`)
+        for js_dir, sibling_root in (
+            (ROOT / "static" / "js", ROOT / "static"),
+            (ROOT / "functions" / "_lib" / "stylist", ROOT / "functions" / "_lib"),
+        ):
+            exported_map: dict[str, list[str]] = {}
+            file_exports: dict[str, set[str]] = {}
+            dir_files = sorted(js_dir.glob("*.js"))
+            for p in dir_files:
+                txt = p.read_text(encoding="utf-8")
+                ex = set(re.findall(r"^\s*export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z0-9_$]+)", txt, re.M))
+                for m in re.finditer(r"^\s*export\s*\{([^}]+)\}", txt, re.M):
+                    for part in m.group(1).split(","):
+                        part = part.strip()
+                        if part:
+                            ex.add(part.split(" as ")[-1].strip())
+                file_exports[p.name] = ex
+                for name in ex:
+                    exported_map.setdefault(name, []).append(p.name)
+            for p in sorted(sibling_root.glob("*.js")):
+                if p.name in ("app.js", "ai_stylist.js"):
+                    continue
+                txt = p.read_text(encoding="utf-8")
+                for name in re.findall(r"^\s*export\s+(?:async\s+)?(?:function|const|let|class)\s+([A-Za-z0-9_$]+)", txt, re.M):
+                    exported_map.setdefault(name, []).append(p.name)
+            missing_imports: list[str] = []
+            for p in dir_files:
+                txt = p.read_text(encoding="utf-8")
+                imported: set[str] = set()
+                for m in re.finditer(r"import\s*\{([^}]+)\}\s*from\s*[\"'][^\"']+[\"']", txt, re.S):
+                    for part in m.group(1).split(","):
+                        part = part.strip()
+                        if part:
+                            imported.add(part.split(" as ")[-1].strip())
+                for m in re.finditer(r"import\s+([A-Za-z0-9_$]+)\s+from\s*[\"'][^\"']+[\"']", txt):
+                    imported.add(m.group(1))
+                local_defs = set(file_exports[p.name])
+                local_defs.update(re.findall(r"\b(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)", txt))
+                clean = re.sub(r"/\*[\s\S]*?\*/", " ", txt)
+                clean = re.sub(r"//[^\n]*", " ", clean)
+                clean = re.sub(r'"(?:\\.|[^"\\])*"', '""', clean)
+                clean = re.sub(r"'(?:\\.|[^'\\])*'", "''", clean)
+                for m in re.finditer(r"(?:(?<!\.)|(?<=\.\.\.))(?<![\w$])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", clean):
+                    fn = m.group(1)
+                    if fn in exported_map and fn not in imported and fn not in local_defs:
+                        before = clean[max(0, m.start() - 12) : m.start()]
+                        if not re.search(r"function\s*\*?\s*$", before):
+                            missing_imports.append(f"{p.relative_to(ROOT)}: {fn}()")
+                for m in re.finditer(r"\.\.\.([A-Za-z_$][A-Za-z0-9_$]*)\b", clean):
+                    sym = m.group(1)
+                    if sym in exported_map and sym not in imported and sym not in local_defs:
+                        missing_imports.append(f"{p.relative_to(ROOT)}: ...{sym}")
+                for m in re.finditer(r"(?:(?<!\.)|(?<=\.\.\.))(?<![\w$])([A-Z][A-Z0-9_]{2,})\b(?!\s*:)", clean):
+                    sym = m.group(1)
+                    if sym in exported_map and sym not in imported and sym not in local_defs:
+                        missing_imports.append(f"{p.relative_to(ROOT)}: {sym}")
+            self.assertEqual(sorted(set(missing_imports)), [], msg=f"Missing JS module imports: {sorted(set(missing_imports))}")
+
+        # 5. Every modular Python file has module + function docstrings
+        py_modules = [
+            *sorted((ROOT / "app" / "stylist").glob("*.py")),
+            ROOT / "app" / "server_helpers.py",
+            ROOT / "app" / "server_routes_get.py",
+            ROOT / "app" / "server_routes_post.py",
+            ROOT / "app" / "ai_stylist.py",
+            ROOT / "server.py",
+        ]
+        for py_path in py_modules:
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+            self.assertIsNotNone(ast.get_docstring(tree), msg=f"Missing module docstring in {py_path.relative_to(ROOT)}")
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    self.assertIsNotNone(
+                        ast.get_docstring(node),
+                        msg=f"Missing docstring on {node.name} in {py_path.relative_to(ROOT)}",
+                    )
 
 
 if __name__ == "__main__":

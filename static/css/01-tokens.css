@@ -1,0 +1,333 @@
+/* ==========================================================================
+   01-tokens.css — Design Tokens, Theme Palettes & Base Reset
+   --------------------------------------------------------------------------
+   Sections & Scope:
+     - Light & Dark root tokens plus Classic, Twilight Plum, Tokyo Skyline,
+       and Kyoto Sage palettes ([data-theme], [data-palette])
+     - Soft neutral garment wells inside dark themes ([data-light-wells])
+     - Semantic Style Lean (--lean-casual/semi/formal) & Brand (--brand-seg-*)
+     - Base box-sizing, typography, and .hidden / .muted utilities
+   Key Tokens:
+     --bg, --surface, --surface-alt, --ink, --muted, --border, --border-strong,
+     --accent, --cta-bg, --garment-well, --radius (2px/0px), --shadow (none)
+   Uniqlo Option A Invariants:
+     Flat editorial surface hierarchy (box-shadow: none), sharp 0px-2px corners.
+   ========================================================================== */
+
+:root,
+[data-theme="light"],
+[data-palette="classic"]:not([data-theme="dark"]),
+[data-palette="classic"][data-theme="light"] {
+  color-scheme: light;
+  --bg: #FFFFFF;
+  --surface: #FFFFFF;
+  --surface-alt: #F4F4F4;
+  --surface-subtle: #FAFAFA;
+  --ink: #111111;
+  --ink-soft: #555555;
+  --muted: #767676;
+  --border: #E5E5E5;
+  --border-strong: #111111;
+  --accent: #C0392B;
+  --badge-accent: #C0392B;
+  --badge-accent-fg: #FFFFFF;
+  --cta-bg: #111111;
+  --cta-fg: #FFFFFF;
+  --accent-soft: #FBF0EE;
+  --accent-hover: #A93226;
+  --accent-ink: #A93226;
+  --link: #111111;
+  --link-hover: #C0392B;
+  --garment-well: var(--surface-alt);
+  --mobile-header-bg: rgba(255, 255, 255, 0.94);
+
+  /* Legacy token mappings */
+  --ink-muted: var(--ink-soft);
+  --text: var(--ink);
+  --sage: #1F6F4A;
+  --sage-soft: #EAF4EE;
+  --lean-casual: var(--sage, #1F6F4A);
+  --lean-semi: #2F6690;
+  --lean-formal: #18181B;
+  --brand-seg-0: #18181B;
+  --brand-seg-1: #4B5563;
+  --brand-seg-2: #8B939E;
+  --brand-seg-3: #D4D4D8;
+  --danger: #B42318;
+  --danger-soft: #FEF3F2;
+  --radius: 2px;
+  --radius-sm: 2px;
+  --radius-xs: 0px;
+  --shadow: none;
+  --shadow-lg: none;
+  --font-sans: "Helvetica Neue", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  --font-serif: var(--font-sans);
+  --base-font-size: 15px;
+  --sidebar-w: 196px;
+  --sidebar-w-collapsed: 64px;
+}
+
+[data-theme="dark"],
+[data-palette="classic"][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1F2126;
+  --surface: #272A30;
+  --surface-alt: #32363F;
+  --surface-subtle: #23262C;
+  --ink: #F2F0EC;
+  --ink-soft: #C6C9D1;
+  --muted: #A8ACB6;
+  --border: #3D414C;
+  --border-strong: #F2F0EC;
+  --accent: #E06B55;
+  --badge-accent: #E06B55;
+  --badge-accent-fg: #1A1412;
+  --cta-bg: #F2F0EC;
+  --cta-fg: #1F2126;
+  --accent-soft: #382826;
+  --accent-hover: #EA816D;
+  --accent-ink: #F29C8A;
+  --link: #F2F0EC;
+  --link-hover: #E06B55;
+  --garment-well: var(--surface-alt);
+  --mobile-header-bg: rgba(31, 33, 38, 0.94);
+
+  /* Legacy token mappings */
+  --ink-muted: var(--ink-soft);
+  --text: var(--ink);
+  --sage: #6FC293;
+  --sage-soft: rgba(111, 194, 147, 0.14);
+  --lean-casual: var(--sage, #6FC293);
+  --lean-semi: #6FA8DC;
+  --lean-formal: #E4E4E7;
+  --brand-seg-0: #E4E4E7;
+  --brand-seg-1: #A1A1AA;
+  --brand-seg-2: #6B7280;
+  --brand-seg-3: #454A54;
+  --danger: #F2918E;
+  --danger-soft: rgba(242, 145, 142, 0.16);
+  --shadow: none;
+  --shadow-lg: none;
+}
+
+/* Twilight Plum Palette */
+[data-palette="plum"]:not([data-theme="dark"]),
+[data-palette="plum"][data-theme="light"] {
+  color-scheme: light;
+  --bg: #FAF8FF;
+  --surface: #FFFFFF;
+  --surface-alt: #F0ECF8;
+  --surface-subtle: #F5F2FC;
+  --ink: #1E1930;
+  --ink-soft: #4F4668;
+  --muted: #665B82;
+  --border: #E1D9F0;
+  --border-strong: #1E1930;
+  --accent: #7C3AED;
+  --badge-accent: #C02674;
+  --badge-accent-fg: #FFFFFF;
+  --cta-bg: #1E1930;
+  --cta-fg: #FFFFFF;
+  --accent-soft: #F3ECFF;
+  --accent-hover: #6D28D9;
+  --accent-ink: #5B21B6;
+  --link: #5B21B6;
+  --link-hover: #7C3AED;
+  --mobile-header-bg: rgba(250, 248, 255, 0.94);
+}
+
+[data-palette="plum"][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #211D30;
+  --surface: #2B2540;
+  --surface-alt: #37304F;
+  --surface-subtle: #262138;
+  --ink: #F5F2FF;
+  --ink-soft: #D3CBEB;
+  --muted: #B8AED4;
+  --border: #494068;
+  --border-strong: #A78BFA;
+  --accent: #A78BFA;
+  --badge-accent: #E879A9;
+  --badge-accent-fg: #1B1628;
+  --cta-bg: #A78BFA;
+  --cta-fg: #1B1628;
+  --accent-soft: #34294E;
+  --accent-hover: #C4B5FD;
+  --accent-ink: #D8CEFF;
+  --link: #C4B5FD;
+  --link-hover: #DDD6FE;
+  --mobile-header-bg: rgba(33, 29, 48, 0.94);
+}
+
+/* Tokyo Skyline Palette */
+[data-palette="tokyo"]:not([data-theme="dark"]),
+[data-palette="tokyo"][data-theme="light"] {
+  color-scheme: light;
+  --bg: #F7F9FC;
+  --surface: #FFFFFF;
+  --surface-alt: #EDF1F7;
+  --surface-subtle: #F2F5FA;
+  --ink: #151E30;
+  --ink-soft: #43526E;
+  --muted: #5A6A87;
+  --border: #D7DFEB;
+  --border-strong: #151E30;
+  --accent: #0284C7;
+  --badge-accent: #E15342;
+  --badge-accent-fg: #FFFFFF;
+  --cta-bg: #151E30;
+  --cta-fg: #FFFFFF;
+  --accent-soft: #EBF4FB;
+  --accent-hover: #0369A1;
+  --accent-ink: #0369A1;
+  --link: #0369A1;
+  --link-hover: #0284C7;
+  --mobile-header-bg: rgba(247, 249, 252, 0.94);
+}
+
+[data-palette="tokyo"][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #192033;
+  --surface: #222C45;
+  --surface-alt: #2E3A59;
+  --surface-subtle: #1D253B;
+  --ink: #F0F4FA;
+  --ink-soft: #C6D2E6;
+  --muted: #9FB0CC;
+  --border: #3D4C70;
+  --border-strong: #7CC6FE;
+  --accent: #7CC6FE;
+  --badge-accent: #FF6B57;
+  --badge-accent-fg: #192033;
+  --cta-bg: #F0F4FA;
+  --cta-fg: #192033;
+  --accent-soft: #253352;
+  --accent-hover: #9AD3FE;
+  --accent-ink: #B7E0FF;
+  --link: #7CC6FE;
+  --link-hover: #B7E0FF;
+  --mobile-header-bg: rgba(25, 32, 51, 0.94);
+}
+
+/* Kyoto Sage Palette */
+[data-palette="sage"]:not([data-theme="dark"]),
+[data-palette="sage"][data-theme="light"] {
+  color-scheme: light;
+  --bg: #F7F9F7;
+  --surface: #FFFFFF;
+  --surface-alt: #EDF1ED;
+  --surface-subtle: #F2F5F2;
+  --ink: #16201B;
+  --ink-soft: #425249;
+  --muted: #57685F;
+  --border: #D8E0D9;
+  --border-strong: #16201B;
+  --accent: #2F6F56;
+  --badge-accent: #B45309;
+  --badge-accent-fg: #FFFFFF;
+  --cta-bg: #16201B;
+  --cta-fg: #FFFFFF;
+  --accent-soft: #E8F2EC;
+  --accent-hover: #245743;
+  --accent-ink: #245743;
+  --link: #245743;
+  --link-hover: #2F6F56;
+  --mobile-header-bg: rgba(247, 249, 247, 0.94);
+}
+
+[data-palette="sage"][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1C2421;
+  --surface: #232E2A;
+  --surface-alt: #2D3A35;
+  --surface-subtle: #1F2825;
+  --ink: #EEF3F0;
+  --ink-soft: #C4D2CA;
+  --muted: #A4B6AC;
+  --border: #3C4C46;
+  --border-strong: #84B899;
+  --accent: #84B899;
+  --badge-accent: #E08E5A;
+  --badge-accent-fg: #1C2421;
+  --cta-bg: #EEF3F0;
+  --cta-fg: #1C2421;
+  --accent-soft: #25362E;
+  --accent-hover: #9BC7AD;
+  --accent-ink: #B7D9C4;
+  --link: #84B899;
+  --link-hover: #B7D9C4;
+  --mobile-header-bg: rgba(28, 36, 33, 0.94);
+}
+
+/* Soft Neutral Garment Wells inside Dark Themes */
+[data-theme="dark"][data-light-wells="true"] {
+  --garment-well: #EAEAE8;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: var(--base-font-size, 15px);
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+body {
+  font-size: 1rem;
+}
+
+img {
+  max-width: 100%;
+  display: block;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.9;
+}
+
+a {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+a:hover {
+  color: var(--link-hover);
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--ink);
+}
+
+.hidden {
+  display: none !important;
+}
+
+.muted {
+  color: var(--muted);
+}
+

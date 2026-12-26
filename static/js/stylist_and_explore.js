@@ -1,0 +1,1086 @@
+/* Tanuki — Outfit Stylist engine, piece swap modal, Explore lookbook & weekly trends, saved outfits, and piece ideas. */
+
+import {
+  $,
+  WARDROBE_PLACEHOLDER_IMG,
+  esc,
+  inputTempToF,
+  state,
+  toDisplayTemp,
+  toast,
+} from "./state.js";
+import { api, getActiveImageProvider, getAiPayload, hasEffectiveImageAi } from "./api_and_quota.js";
+import { getSafeHttpUrl } from "./calendar_and_shopcheck.js";
+import { getAboutMeAiFields, normalizeItemColors } from "./color_and_items.js";
+import { capFirst, closeModal } from "./item_modal.js";
+import { persistSettingsOnly } from "./storage_sync.js";
+import { switchView } from "./wardrobe_view.js";
+
+/**
+ * Loads available fashion trend presets from `/api/trends` and populates the Stylist trend dropdown.
+ * @returns {Promise<void>}
+ */
+export async function loadTrends() {
+  const data = await api("/api/trends");
+  state.trends = data.trends || [];
+  const sel = $("#trend-select");
+  const optionsHtml = state.trends
+    .map((t) => `<option value="${esc(t.key)}">${esc(t.label)}</option>`)
+    .join("");
+  sel.innerHTML = optionsHtml;
+  const sugSel = $("#suggester-trend");
+  if (sugSel) sugSel.innerHTML = optionsHtml;
+  updateTrendDesc();
+}
+
+/**
+ * Updates the descriptive helper text below the Stylist trend selector to match the selected trend.
+ * @returns {void}
+ */
+export function updateTrendDesc() {
+  const key = $("#trend-select").value;
+  const found = state.trends.find((t) => t.key === key);
+  $("#trend-desc").textContent = found ? found.description : "";
+}
+
+/**
+ * Populates the Stylist "Build Around Piece" anchor dropdown with all pieces currently in the user's wardrobe.
+ * @returns {void}
+ */
+export function populateAnchorSelect() {
+  const sel = $("#anchor-select");
+  const current = sel.value;
+  sel.innerHTML =
+    `<option value="">Any piece in wardrobe</option>` +
+    state.wardrobe
+      .map((i) => `<option value="${esc(i.id)}">${esc(i.name)} (${esc(i.primary_color)})</option>`)
+      .join("");
+  if (current) sel.value = current;
+}
+
+/**
+ * Resolves the active time-of-day label (`morning`, `afternoon`, `evening`, `night`) from Stylist controls.
+ * @returns {string} Active time-of-day identifier.
+ */
+export function getEffectiveTimeOfDay() {
+  const specific = ($("#stylist-specific-time")?.value || "").trim();
+  return specific || state.timeOfDay || "all_day";
+}
+
+/**
+ * Collects the active temperature (°F), condition, and date/time context from the Stylist weather controls.
+ * @returns {{temp_f: number, condition: string, time_of_day: string, date: string, specific_time: string}} Effective Stylist weather payload.
+ */
+export function getEffectiveStylistWeather() {
+  const tod = getEffectiveTimeOfDay();
+  const wx = state.stylistWeather;
+  let tempF = inputTempToF($("#wx-temp").value);
+  let condition = state.weatherCondition || "sunny";
+
+  if (wx && Array.isArray(wx.slots) && wx.slots.length) {
+    const byLabel = Object.fromEntries(wx.slots.map((s) => [String(s.label || "").toLowerCase(), s]));
+    if (tod === "morning" && byLabel.morning) {
+      tempF = byLabel.morning.temp_f;
+      condition = byLabel.morning.condition;
+    } else if (tod === "afternoon" && byLabel.afternoon) {
+      tempF = byLabel.afternoon.temp_f;
+      condition = byLabel.afternoon.condition;
+    } else if ((tod === "night" || tod === "evening") && byLabel.evening) {
+      tempF = byLabel.evening.temp_f;
+      condition = byLabel.evening.condition;
+    } else if (tod === "day") {
+      const daySlots = [byLabel.morning, byLabel.afternoon].filter(Boolean);
+      if (daySlots.length) {
+        tempF = Math.round(daySlots.reduce((sum, s) => sum + Number(s.temp_f || 65), 0) / daySlots.length);
+        const rainSlot = daySlots.find((s) => s.condition === "rainy" || s.condition === "snowy");
+        condition = rainSlot ? rainSlot.condition : (byLabel.afternoon?.condition || condition);
+      }
+    }
+  }
+  return { tempF, condition, timeOfDay: tod };
+}
+
+/**
+ * Requests AI or algorithmic outfit recommendations from `/api/recommend` using the current Stylist controls and wardrobe.
+ * @returns {Promise<void>}
+ */
+export async function generateOutfits() {
+  if (!state.activeInspiration) {
+    $("#stylist-inspiration-banner")?.classList.add("hidden");
+  }
+  const btn = $("#generate-outfits-btn");
+  btn.disabled = true;
+  btn.textContent = "Styling...";
+  try {
+    const { tempF, condition, timeOfDay } = getEffectiveStylistWeather();
+    const lightWardrobe = state.wardrobe.map(({ image_data, ...meta }) => meta);
+    const data = await api("/api/recommend", {
+      method: "POST",
+      body: JSON.stringify({
+        wardrobe: lightWardrobe,
+        occasion: $("#occ-input").value.trim(),
+        temp_f: tempF,
+        condition,
+        time_of_day: timeOfDay,
+        trend: $("#trend-select").value || "balanced",
+        anchor_item_id: $("#anchor-select").value || null,
+        limit: 3,
+        ...getAiPayload(),
+        ...getAboutMeAiFields({ includePhoto: true }),
+      }),
+    });
+
+    const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
+    state.recommendations = (data.outfits || []).map((o) => ({
+      ...o,
+      items: o.items.map((it) => byId.get(it.id) || it),
+      swap_options: Object.fromEntries(
+        Object.entries(o.swap_options || {}).map(([cat, alts]) => [
+          cat,
+          alts.map((a) => byId.get(a.id) || a),
+        ])
+      ),
+    }));
+    renderStylistResults();
+    if (data.ai_warning) {
+      toast(`AI Stylist fallback: ${data.ai_warning} Used built-in styling notes.`, true);
+    }
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Style My Outfits";
+  }
+}
+
+/**
+ * Picks a randomized occasion, trend, and optional anchor piece to generate a "Surprise Me" outfit recommendation.
+ * @returns {Promise<void>}
+ */
+export async function generateSurpriseOutfit() {
+  if (!state.wardrobe.length) {
+    toast("Add a few pieces to your wardrobe first!", true);
+    return;
+  }
+  const btn = $("#surprise-me-btn");
+  state.activeInspiration = null;
+  btn.disabled = true;
+  btn.textContent = "Surprising...";
+  try {
+    const trendPool = state.trends.length
+      ? state.trends
+      : [
+          { key: "balanced", label: "Current Mix (2026 Editorial)" },
+          { key: "quiet-luxury", label: "Quiet Luxury & Tailoring" },
+          { key: "90s-relaxed", label: "90s Relaxed Heritage" },
+          { key: "espresso-burgundy", label: "Espresso, Burgundy & Cream" },
+          { key: "utility-earth", label: "Utility & Gorpcore Edge" },
+          { key: "smart-athleisure", label: "Smart Athleisure" },
+          { key: "preppy-layered", label: "Preppy Layered" },
+        ];
+    const randTrend = trendPool[Math.floor(Math.random() * trendPool.length)];
+    const occasions = [
+      "Casual Coffee / Weekend",
+      "Dinner / Date Night",
+      "Gallery Visit / Creative Day",
+      "City Walk & Errands",
+      "Smart Casual Workday",
+      "Weekend Brunch",
+    ];
+    const randOcc = occasions[Math.floor(Math.random() * occasions.length)];
+    const temps = [54, 62, 68, 75];
+    const randTempF = temps[Math.floor(Math.random() * temps.length)];
+    const conds = ["sunny", "cloudy", "windy"];
+    const randCond = conds[Math.floor(Math.random() * conds.length)];
+
+    const shuffledWardrobe = state.wardrobe.map(({ image_data, ...meta }) => meta);
+    for (let i = shuffledWardrobe.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffledWardrobe[i], shuffledWardrobe[j]] = [shuffledWardrobe[j], shuffledWardrobe[i]];
+    }
+
+    const anchorPool = shuffledWardrobe.filter((it) =>
+      ["tops", "outerwear", "dresses", "bottoms"].includes(it.category)
+    );
+    const randAnchor = anchorPool.length
+      ? anchorPool[Math.floor(Math.random() * anchorPool.length)].id
+      : null;
+
+    const data = await api("/api/recommend", {
+      method: "POST",
+      body: JSON.stringify({
+        wardrobe: shuffledWardrobe,
+        occasion: randOcc,
+        temp_f: randTempF,
+        condition: randCond,
+        trend: randTrend.key,
+        anchor_item_id: randAnchor,
+        limit: 3,
+        ...getAiPayload(),
+        ...getAboutMeAiFields({ includePhoto: true }),
+      }),
+    });
+
+    const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
+    const mapped = (data.outfits || []).map((o) => ({
+      ...o,
+      items: o.items.map((it) => byId.get(it.id) || it),
+      swap_options: Object.fromEntries(
+        Object.entries(o.swap_options || {}).map(([cat, alts]) => [
+          cat,
+          alts.map((a) => byId.get(a.id) || a),
+        ])
+      ),
+    }));
+
+    if (mapped.length > 1) {
+      const pickIdx = Math.floor(Math.random() * mapped.length);
+      const picked = mapped[pickIdx];
+      state.recommendations = [picked, ...mapped.filter((_, i) => i !== pickIdx)];
+    } else {
+      state.recommendations = mapped;
+    }
+
+    const banner = $("#stylist-inspiration-banner");
+    const bannerText = $("#stylist-inspiration-text");
+    if (banner && bannerText) {
+      bannerText.innerHTML = `<strong>Surprise Me:</strong> Randomly styled in <em>${esc(randTrend.label)}</em> for <em>${esc(randOcc)}</em> (inputs above ignored).`;
+      banner.classList.remove("hidden");
+    }
+
+    renderStylistResults();
+    if (data.ai_warning) {
+      toast(`Gemini Stylist fallback: ${data.ai_warning} Used built-in styling notes.`, true);
+    }
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Surprise Me";
+  }
+}
+
+/**
+ * Renders generated outfit recommendation cards with piece thumbnails, swap controls, save buttons, and AI try-on triggers.
+ * @returns {void}
+ */
+export function renderStylistResults() {
+  const root = $("#stylist-results");
+  const outfits = state.recommendations;
+
+  if (!outfits.length) {
+    root.innerHTML = `
+      <div class="empty-state">
+        <h3>Add a few pieces to start styling</h3>
+        <p>Upload at least a top and bottom (or dress) plus shoes, or load starter pieces in Settings.</p>
+      </div>
+    `;
+    return;
+  }
+
+  root.innerHTML = outfits
+    .map((outfit, oIdx) => {
+      const itemsList = Array.isArray(outfit.items) ? outfit.items : [];
+      const firstSwapPiece = itemsList.find((p) => ((outfit.swap_options && outfit.swap_options[p.category]) || []).length > 0);
+      const firstSwapCat = firstSwapPiece ? firstSwapPiece.category : "";
+      const pieceNames = itemsList.map((p) => String(p.name || "").trim()).filter(Boolean);
+      const cardTitle = pieceNames.length ? pieceNames.slice(0, 2).join(" & ") : `Look #${oIdx + 1}`;
+      const paletteDots = (outfit.color_palette || [])
+        .map((c) => `<span class="palette-dot" title="${esc(c.name)}" style="background:${esc(c.hex)}"></span>`)
+        .join("");
+      const tilesHtml = itemsList
+        .slice(0, 4)
+        .map((piece) => {
+          const alts = (outfit.swap_options && outfit.swap_options[piece.category]) || [];
+          return `
+            <div class="outfit-collage-tile">
+              <img src="${esc(piece.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(piece.name)}" />
+              ${
+                alts.length
+                  ? `<button type="button" class="outfit-tile-swap-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(piece.category)}" title="Swap ${esc(piece.name)}" aria-label="Swap ${esc(piece.subcategory || piece.category)} (${alts.length} options)">↻</button>`
+                  : ""
+              }
+            </div>
+          `;
+        })
+        .join("");
+      const showingTryOn = Boolean(outfit.tryOnImageUrl && outfit.showTryOn);
+      const viewToggleHtml = outfit.tryOnImageUrl
+        ? `<div class="outfit-view-toggle" role="group" aria-label="Outfit preview mode">
+            <button type="button" class="outfit-view-toggle-btn${!showingTryOn ? " active" : ""}" data-outfit-view="flat" data-outfit-idx="${oIdx}" aria-pressed="${!showingTryOn}">Flat Lay</button>
+            <button type="button" class="outfit-view-toggle-btn${showingTryOn ? " active" : ""}" data-outfit-view="tryon" data-outfit-idx="${oIdx}" aria-pressed="${showingTryOn}">On Me · Paid AI</button>
+          </div>`
+        : "";
+      return `
+      <article class="outfit-card" data-outfit-idx="${oIdx}">
+        <div class="outfit-collage-plate">
+          ${oIdx === 0 ? `<span class="outfit-best-badge">BEST MATCH</span>` : ""}
+          ${
+            showingTryOn
+              ? `<img class="outfit-tryon-preview" src="${esc(outfit.tryOnImageUrl)}" alt="Virtual try-on of ${esc(cardTitle)}" />`
+              : tilesHtml
+          }
+          ${viewToggleHtml}
+        </div>
+        <div class="outfit-card-body">
+          <div class="outfit-meta-line">
+            <span class="outfit-meta-text">${esc(outfit.harmony_type)} · ${Math.round(outfit.score)}/100</span>
+            ${paletteDots ? `<span class="palette-dots">${paletteDots}</span>` : ""}
+          </div>
+          <h3 class="outfit-card-title">${esc(cardTitle)}</h3>
+          <div class="why-box">
+            <p class="outfit-stylist-note">${esc(outfit.stylist_note)}</p>
+            ${
+              (outfit.tips_applied || []).length
+                ? `<details class="tips-details"><summary>Why it works (${outfit.tips_applied.length})</summary><ul class="tips-list">${outfit.tips_applied.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>`
+                : ""
+            }
+          </div>
+          <hr class="outfit-card-divider" />
+          <div class="outfit-inline-actions">
+            ${
+              firstSwapCat
+                ? `<button type="button" class="outfit-inline-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(firstSwapCat)}">Swap Piece</button>`
+                : ""
+            }
+            <button type="button" class="outfit-inline-btn is-primary" data-open-save-outfit="${oIdx}">Save Look</button>
+            <button type="button" class="outfit-inline-btn" data-log-stylist-outfit="${oIdx}" title="Log this outfit to today's calendar">Log to Calendar</button>
+            ${
+              !state.access?.is_guest
+                ? `<button type="button" class="outfit-inline-btn outfit-tryon-btn" data-tryon-outfit="${oIdx}" title="Paid feature: generate an AI image of you wearing this outfit (~$0.04)"${outfit.tryOnLoading ? " disabled" : ""}>${outfit.tryOnLoading ? "Generating..." : outfit.tryOnImageUrl ? "↻ Regenerate Try-On" : "Try On · Paid AI"}</button>`
+                : ""
+            }
+          </div>
+        </div>
+      </article>
+    `;
+    })
+    .join("");
+}
+
+/**
+ * Opens the Piece Swap modal listing alternative wardrobe items in the requested category for a recommended outfit.
+ * @param {number} outfitIdx - Index of the recommendation in `state.recommendations`.
+ * @param {string} category - Garment category slot to swap.
+ * @returns {void}
+ */
+export function openSwapModal(outfitIdx, category) {
+  const outfit = state.recommendations[outfitIdx];
+  if (!outfit) return;
+  const alts = (outfit.swap_options && outfit.swap_options[category]) || [];
+  state.pendingSwap = { outfitIdx, category };
+  $("#swap-modal-title").textContent = `Swap ${capFirst(category)}`;
+  $("#swap-options-list").innerHTML = alts
+    .map((a) => {
+      const cNames = normalizeItemColors(a).map((c) => c.name).join(" + ");
+      return `
+      <button type="button" class="swap-option" data-pick-swap-id="${esc(a.id)}">
+        <img src="${esc(a.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(a.name)}" />
+        <div>
+          <strong>${esc(a.name)}</strong>
+          <div class="garment-meta">${esc(a.subcategory || category)} · ${esc(cNames)}</div>
+        </div>
+      </button>
+    `;
+    })
+    .join("");
+  $("#swap-modal").classList.remove("hidden");
+}
+
+/**
+ * Replaces a garment slot in the pending recommended outfit with the chosen wardrobe item ID and re-renders results.
+ * @param {string} newItemId - Replacement wardrobe item ID.
+ * @returns {void}
+ */
+export function applySwap(newItemId) {
+  const { outfitIdx, category } = state.pendingSwap || {};
+  const outfit = state.recommendations[outfitIdx];
+  const fullNewItem = state.wardrobe.find((i) => i.id === newItemId);
+  if (!outfit || !fullNewItem) return;
+
+  const oldItem = outfit.items.find((i) => i.category === category);
+  outfit.items = outfit.items.map((i) => (i.category === category ? fullNewItem : i));
+  outfit.item_ids = outfit.items.map((i) => i.id);
+  outfit.tryOnImageUrl = "";
+  outfit.showTryOn = false;
+
+  if (oldItem && outfit.swap_options && outfit.swap_options[category]) {
+    outfit.swap_options[category] = [
+      oldItem,
+      ...outfit.swap_options[category].filter((x) => x.id !== newItemId),
+    ];
+  }
+
+  closeModal("swap-modal");
+  renderStylistResults();
+  toast(`Swapped in ${fullNewItem.name}.`);
+}
+
+export const EXPLORE_CURATED_EXAMPLES = [
+  {
+    id: "exp-quiet-luxury",
+    title: "Tonal Cashmere & Wool Tailoring",
+    imageUrl: "/explore/quiet-luxury.jpg",
+    category: "minimal",
+    trendKey: "quiet-luxury",
+    trendLabel: "Quiet Luxury & Tailoring",
+    occasion: "Work / Office Presentation",
+    weatherLabel: "Mild / Cool (58°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Camel Wool Overcoat", colorName: "Camel", hex: "#C19A6B" },
+      { slot: "Top", type: "top", name: "Ivory Fine-Knit Crewneck", colorName: "Ivory", hex: "#F5F0E6" },
+      { slot: "Bottom", type: "bottom", name: "Espresso Pleated Trousers", colorName: "Espresso", hex: "#3D2B1F" },
+      { slot: "Shoes", type: "shoes", name: "Dark Brown Leather Loafers", colorName: "Chocolate", hex: "#5C3A21" },
+    ],
+    palette: [
+      { name: "Espresso", hex: "#3D2B1F", pct: 60 },
+      { name: "Ivory", hex: "#F5F0E6", pct: 30 },
+      { name: "Camel", hex: "#C19A6B", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "Understated luxury built on rich fabrics, clean lines, and zero loud logos.",
+      proportion: "Structured wool overcoat frames a fluid pleated trouser for an elongated vertical silhouette.",
+      colorTheory: "Warm analogous neutrals (Espresso, Ivory, Camel) create high-contrast depth without harsh black.",
+    },
+  },
+  {
+    id: "exp-espresso-burgundy",
+    title: "Espresso, Oxblood & Butter Cream",
+    imageUrl: "/explore/espresso-burgundy.jpg",
+    category: "editorial",
+    trendKey: "espresso-burgundy",
+    trendLabel: "Espresso, Burgundy & Cream",
+    occasion: "Dinner / Date Night",
+    weatherLabel: "Crisp Evening (55°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Oxblood Leather Jacket", colorName: "Oxblood", hex: "#4A1525" },
+      { slot: "Top", type: "top", name: "Butter Cream Silk Knit", colorName: "Butter Cream", hex: "#F3E5AB" },
+      { slot: "Bottom", type: "bottom", name: "Espresso Straight Trousers", colorName: "Espresso", hex: "#3D2B1F" },
+      { slot: "Shoes", type: "shoes", name: "Burgundy Chelsea Boots", colorName: "Burgundy", hex: "#6B1D2F" },
+    ],
+    palette: [
+      { name: "Espresso", hex: "#3D2B1F", pct: 60 },
+      { name: "Butter Cream", hex: "#F3E5AB", pct: 30 },
+      { name: "Burgundy", hex: "#6B1D2F", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "2026's signature evening palette—replacing stark black with deep wine and roasted coffee tones.",
+      proportion: "Cropped jacket hits at the waist to balance high-rise straight trousers.",
+      colorTheory: "Sandwich Method: Burgundy/Oxblood repeats at the jacket and boots, framing warm Butter Cream at the center.",
+    },
+  },
+  {
+    id: "exp-90s-heritage",
+    title: "90s Boxy Tee & Vintage Denim",
+    imageUrl: "/explore/90s-heritage.jpg",
+    category: "casual",
+    trendKey: "90s-relaxed",
+    trendLabel: "90s Relaxed Heritage",
+    occasion: "Casual Coffee / Weekend",
+    weatherLabel: "Sunny & Mild (66°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Vintage Charcoal Blazer", colorName: "Charcoal", hex: "#3F3F46" },
+      { slot: "Top", type: "top", name: "Crisp White Boxy Tee", colorName: "Crisp White", hex: "#FAFAFA" },
+      { slot: "Bottom", type: "bottom", name: "Straight Indigo Denim", colorName: "Denim Blue", hex: "#4A6FA5" },
+      { slot: "Shoes", type: "shoes", name: "Low-Top Retro Sneakers", colorName: "White / Gum", hex: "#EAE6DF" },
+    ],
+    palette: [
+      { name: "Denim Blue", hex: "#4A6FA5", pct: 60 },
+      { name: "Crisp White", hex: "#FAFAFA", pct: 30 },
+      { name: "Charcoal", hex: "#3F3F46", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "Effortless off-duty 90s minimalism that feels intentional rather than sloppy.",
+      proportion: "Relaxed boxy tee and straight-leg jeans grounded by a slightly oversized tailored blazer.",
+      colorTheory: "Cool-toned denim blue and charcoal anchored by bright white at the top and shoes.",
+    },
+  },
+  {
+    id: "exp-utility-earth",
+    title: "Olive Field Jacket & Earth Layers",
+    imageUrl: "/explore/utility-earth.jpg",
+    category: "utility",
+    trendKey: "utility-earth",
+    trendLabel: "Utility & Gorpcore Edge",
+    occasion: "Travel / Errands",
+    weatherLabel: "Windy / Light Rain (54°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Olive Technical Shell", colorName: "Olive", hex: "#556B2F" },
+      { slot: "Top", type: "top", name: "Oatmeal Waffle Knit", colorName: "Oatmeal", hex: "#C8B8A6" },
+      { slot: "Bottom", type: "bottom", name: "Charcoal Utility Cargo", colorName: "Charcoal", hex: "#3F3F46" },
+      { slot: "Shoes", type: "shoes", name: "Trail / Lug-Sole Boots", colorName: "Obsidian Black", hex: "#18181B" },
+    ],
+    palette: [
+      { name: "Olive", hex: "#556B2F", pct: 60 },
+      { name: "Charcoal", hex: "#3F3F46", pct: 30 },
+      { name: "Oatmeal", hex: "#C8B8A6", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "Functional outdoor-inspired layering refined with matte textures and muted earth tones.",
+      proportion: "Roomy utility shell over a textured mid-layer balances tapered cargo trousers.",
+      colorTheory: "Earthy Olive and Oatmeal soften dark Charcoal and Black for an organic, weather-ready palette.",
+    },
+  },
+  {
+    id: "exp-preppy-layered",
+    title: "Modern Ivy Oxford & Knit",
+    imageUrl: "/explore/preppy-layered.jpg",
+    category: "casual",
+    trendKey: "preppy-layered",
+    trendLabel: "Preppy Layered",
+    occasion: "Brunch / Gallery Visit",
+    weatherLabel: "Breezy (62°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Navy Tailored Trench", colorName: "Classic Navy", hex: "#1E3A5F" },
+      { slot: "Top", type: "top", name: "Powder Blue Oxford Shirt", colorName: "Powder Blue", hex: "#93C5FD" },
+      { slot: "Bottom", type: "bottom", name: "Sand Pleated Chinos", colorName: "Sand", hex: "#D6C5B3" },
+      { slot: "Shoes", type: "shoes", name: "Cognac Penny Loafers", colorName: "Cognac", hex: "#9A5B32" },
+    ],
+    palette: [
+      { name: "Classic Navy", hex: "#1E3A5F", pct: 60 },
+      { name: "Sand", hex: "#D6C5B3", pct: 30 },
+      { name: "Cognac", hex: "#9A5B32", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "Contemporary Ivy League styling—crisp shirting paired with relaxed chinos and heritage leather.",
+      proportion: "Longline trench adds movement over structured shirting and clean-hemmed trousers.",
+      colorTheory: "Complementary warm/cool balance: cool Navy & Powder Blue against warm Sand & Cognac.",
+    },
+  },
+  {
+    id: "exp-smart-athleisure",
+    title: "Structured Coat & Sleek Knitwear",
+    imageUrl: "/explore/smart-athleisure.jpg",
+    category: "utility",
+    trendKey: "smart-athleisure",
+    trendLabel: "Smart Athleisure",
+    occasion: "Travel / Flight & City Walk",
+    weatherLabel: "Cool & Clear (60°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Slate Wool Topcoat", colorName: "Slate Blue", hex: "#64748B" },
+      { slot: "Top", type: "top", name: "Heather Grey Hoodie", colorName: "Heather Grey", hex: "#9CA3AF" },
+      { slot: "Bottom", type: "bottom", name: "Obsidian Tailored Joggers", colorName: "Obsidian Black", hex: "#18181B" },
+      { slot: "Shoes", type: "shoes", name: "Minimal White Sneakers", colorName: "Crisp White", hex: "#FAFAFA" },
+    ],
+    palette: [
+      { name: "Obsidian Black", hex: "#18181B", pct: 60 },
+      { name: "Heather Grey", hex: "#9CA3AF", pct: 30 },
+      { name: "Slate Blue", hex: "#64748B", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "High-low sport chic: elevating cozy knitwear by topping it with sharp tailoring.",
+      proportion: "Long tailored coat streamlines relaxed fleece and tapered joggers.",
+      colorTheory: "Monochromatic cool grayscale accented by muted Slate Blue and crisp white sneakers.",
+    },
+  },
+  {
+    id: "exp-editorial-balanced",
+    title: "2026 Editorial Olive & Ivory Mix",
+    imageUrl: "/explore/editorial-balanced.jpg",
+    category: "editorial",
+    trendKey: "balanced",
+    trendLabel: "Current Mix (2026 Editorial)",
+    occasion: "Creative Studio / Dinner",
+    weatherLabel: "Mild (64°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Taupe Relaxed Blazer", colorName: "Taupe", hex: "#8B7D70" },
+      { slot: "Top", type: "top", name: "Ivory Ribbed Tank", colorName: "Ivory", hex: "#F5F0E6" },
+      { slot: "Bottom", type: "bottom", name: "Forest Wide-Leg Trousers", colorName: "Forest Green", hex: "#1B4332" },
+      { slot: "Accessory", type: "bag", name: "Cognac Crossbody Bag", colorName: "Cognac", hex: "#9A5B32" },
+    ],
+    palette: [
+      { name: "Forest Green", hex: "#1B4332", pct: 60 },
+      { name: "Ivory", hex: "#F5F0E6", pct: 30 },
+      { name: "Cognac", hex: "#9A5B32", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "Modern editorial balance combining a fitted base layer with fluid wide-leg tailoring.",
+      proportion: "Fitted ribbed top tucks cleanly into high-waisted wide trousers to define the waist.",
+      colorTheory: "Deep Forest Green acts as a rich neutral anchor while Ivory brightens the face and Cognac warms the look.",
+    },
+  },
+  {
+    id: "exp-monochrome-minimal",
+    title: "Architectural Charcoal Monochrome",
+    imageUrl: "/explore/monochrome-minimal.jpg",
+    category: "minimal",
+    trendKey: "quiet-luxury",
+    trendLabel: "Quiet Luxury & Tailoring",
+    occasion: "Evening Cocktail / Gallery",
+    weatherLabel: "Cool Evening (56°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Obsidian Minimal Coat", colorName: "Obsidian Black", hex: "#18181B" },
+      { slot: "Top", type: "top", name: "Charcoal Merino Turtleneck", colorName: "Charcoal", hex: "#3F3F46" },
+      { slot: "Bottom", type: "bottom", name: "Slate Tailored Trousers", colorName: "Slate", hex: "#52525B" },
+      { slot: "Shoes", type: "shoes", name: "Black Leather Derby", colorName: "Obsidian Black", hex: "#18181B" },
+    ],
+    palette: [
+      { name: "Obsidian Black", hex: "#18181B", pct: 60 },
+      { name: "Charcoal", hex: "#3F3F46", pct: 30 },
+      { name: "Slate", hex: "#52525B", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "Sleek architectural minimalism where tonal shifts and fabric texture replace color contrast.",
+      proportion: "Slim knit turtleneck beneath an enveloping coat creates sharp, clean column lines.",
+      colorTheory: "Tonal grayscale gradation prevents flat all-black outfits by separating matte wool, fine knit, and polished leather.",
+    },
+  },
+  {
+    id: "exp-coastal-linen",
+    title: "Mediterranean Linen & Sand",
+    imageUrl: "/explore/coastal-linen.jpg",
+    category: "minimal",
+    trendKey: "quiet-luxury",
+    trendLabel: "Quiet Luxury & Tailoring",
+    occasion: "Warm Brunch / Resort Walk",
+    weatherLabel: "Sunny & Warm (76°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Sand Linen Overshirt", colorName: "Sand", hex: "#D6C5B3" },
+      { slot: "Top", type: "top", name: "Ivory Cotton Tee", colorName: "Ivory", hex: "#F5F0E6" },
+      { slot: "Bottom", type: "bottom", name: "Ecru Wide-Leg Linen", colorName: "Cream", hex: "#EFECE6" },
+      { slot: "Shoes", type: "shoes", name: "Cognac Leather Sandals", colorName: "Cognac", hex: "#9A5B32" },
+    ],
+    palette: [
+      { name: "Ecru / Ivory", hex: "#F5F0E6", pct: 60 },
+      { name: "Sand", hex: "#D6C5B3", pct: 30 },
+      { name: "Cognac", hex: "#9A5B32", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "Breezy coastal tailoring using breathable natural linen and relaxed, sunlit silhouettes.",
+      proportion: "Open overshirt over a tucked tee elongates wide-leg linen trousers without feeling heavy.",
+      colorTheory: "Warm tonal creams and sand keep the look cool and bright, anchored by rich Cognac leather.",
+    },
+  },
+  {
+    id: "exp-street-varsity",
+    title: "Forest Varsity & Tailored Street",
+    imageUrl: "/explore/street-varsity.jpg",
+    category: "casual",
+    trendKey: "90s-relaxed",
+    trendLabel: "90s Relaxed Heritage",
+    occasion: "Casual Coffee / Weekend",
+    weatherLabel: "Crisp Daylight (59°F)",
+    pieces: [
+      { slot: "Outer", type: "coat", name: "Forest Varsity Bomber", colorName: "Forest Green", hex: "#1B4332" },
+      { slot: "Top", type: "top", name: "Heather Grey Sweatshirt", colorName: "Heather Grey", hex: "#9CA3AF" },
+      { slot: "Bottom", type: "bottom", name: "Charcoal Pleated Trousers", colorName: "Charcoal", hex: "#3F3F46" },
+      { slot: "Shoes", type: "shoes", name: "Retro White Sneakers", colorName: "Crisp White", hex: "#FAFAFA" },
+    ],
+    palette: [
+      { name: "Charcoal", hex: "#3F3F46", pct: 60 },
+      { name: "Forest Green", hex: "#1B4332", pct: 30 },
+      { name: "Crisp White", hex: "#FAFAFA", pct: 10 },
+    ],
+    explanation: {
+      aesthetic: "Elevated varsity streetwear—blending sporty heritage outerwear with tailored pleated bottoms.",
+      proportion: "Boxy bomber jacket hits at the hip to frame relaxed, full-length pleated trousers.",
+      colorTheory: "Deep Forest Green pops against cool Charcoal and Heather Grey, echoed by crisp white sneakers.",
+    },
+  },
+];
+
+/**
+ * Generates an inline SVG garment illustration for an Explore lookbook piece when no AI photo is generated.
+ * @param {string} type - Garment silhouette type (`top`, `bottom`, `outerwear`, `shoes`, `accessory`).
+ * @param {string} hex - Fill color hex string.
+ * @returns {string} Inline SVG markup string.
+ */
+export function exploreGarmentSvg(type, hex) {
+  const fill = esc(hex || "#9CA3AF");
+  const stroke = "rgba(24, 24, 27, 0.35)";
+  if (type === "coat") {
+    return `<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M16 7l8 4 8-4 8 6-3 11-4-1v18H15V23l-4 1-3-11z" fill="${fill}" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"/><path d="M24 11v30M19 9l5 6 5-6" fill="none" stroke="${stroke}" stroke-width="1.4"/></svg>`;
+  }
+  if (type === "bottom") {
+    return `<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M14 8h20l3 33h-9l-4-19-4 19h-9z" fill="${fill}" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+  }
+  if (type === "shoes") {
+    return `<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M8 29c4 0 7-4 9-10l6 2c2 5 6 7 15 8 2 0 3 2 3 4v3H8v-7z" fill="${fill}" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+  }
+  if (type === "bag") {
+    return `<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M17 17v-3a7 7 0 0 1 14 0v3" fill="none" stroke="${stroke}" stroke-width="1.8"/><rect x="10" y="17" width="28" height="22" rx="4" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/></svg>`;
+  }
+  // default: top
+  return `<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M16 9c2 3 5 4 8 4s6-1 8-4l8 5-4 9-4-2v19H16V21l-4 2-4-9z" fill="${fill}" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+}
+
+/**
+ * Computes the current ISO week key and human-readable week date range for weekly Explore trend refreshes.
+ * @returns {{weekKey: string, label: string, startIso: string}} Current week metadata.
+ */
+export function getCurrentWeekInfo() {
+  const now = new Date();
+  const d = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNum = Math.ceil(((d - yearStart) / 86400000 + 1) / 7);
+  const weekKey = `${d.getUTCFullYear()}-W${String(weekNum).padStart(2, "0")}`;
+  return { weekKey, weekNum, label: `Week ${weekNum}, ${d.getUTCFullYear()}` };
+}
+
+/**
+ * Fetches curated weekly site trends from `/weekly-trends.json` into `state.siteWeeklyTrends`.
+ * @returns {Promise<void>}
+ */
+export async function loadSiteWeeklyTrends() {
+  try {
+    const data = await api("/api/weekly-trends");
+    if (data && Array.isArray(data.looks) && data.looks.length) {
+      state.siteWeeklyTrends = data;
+      if (state.activeView === "explore") {
+        renderExploreGrid();
+      }
+    }
+  } catch {
+    // fallback to built-in weekly rotation
+  }
+}
+
+/**
+ * Returns the active pool of Explore lookbook items combining user-generated, weekly site, and curated examples.
+ * @returns {Object[]} Array of Explore style example objects.
+ */
+export function getWeeklyTrendsPool() {
+  const { weekKey, weekNum } = getCurrentWeekInfo();
+  const cached = state.settings.weekly_trends;
+  if (cached && cached.week_key === weekKey && Array.isArray(cached.looks) && cached.looks.length) {
+    return cached.looks;
+  }
+  if (state.siteWeeklyTrends && Array.isArray(state.siteWeeklyTrends.looks) && state.siteWeeklyTrends.looks.length) {
+    return state.siteWeeklyTrends.looks;
+  }
+  const base = [...EXPLORE_CURATED_EXAMPLES];
+  const shift = weekNum % base.length;
+  return [...base.slice(shift), ...base.slice(0, shift)];
+}
+
+/**
+ * Checks whether an Explore trend look ID is bookmarked in the user's saved trends list.
+ * @param {string} trendId - Explore style example ID.
+ * @returns {boolean} `true` if the trend is saved.
+ */
+export function isTrendSaved(trendId) {
+  return Array.isArray(state.settings.saved_trends) && state.settings.saved_trends.some((t) => t.id === trendId);
+}
+
+/**
+ * Renders the HTML card markup for a single Explore style lookbook example, including AI try-on and save buttons.
+ * @param {Object} ex - Explore style example object.
+ * @param {Object} [options={}] - Rendering options (`isSavedSection`).
+ * @returns {string} HTML markup for the Explore card.
+ */
+export function renderExploreCardHtml(ex, { isSavedSection = false } = {}) {
+  const gender = state.settings.explore_model_gender === "male" ? "male" : "female";
+  const tryOnImg = !isSavedSection ? state.tryOnImages?.[ex.id] : "";
+  const isCustomDataImg = String(tryOnImg || ex.imageUrl || "").startsWith("data:");
+  const slug =
+    String(ex.imageUrl || "")
+      .replace(/^\/explore\/(?:female|male)\//, "")
+      .replace(/^\/explore\//, "")
+      .replace(/\.jpg$/, "") || "editorial-balanced";
+  const imgSrc = tryOnImg || (isCustomDataImg ? ex.imageUrl : `/explore/${gender}/${slug}.jpg`);
+  const badgeText = tryOnImg ? "Try-On (My Photo)" : (ex.imageGeneratedByUserKey ? "My AI Look" : "AI Lookbook");
+  const saved = isTrendSaved(ex.id);
+  const pieces = Array.isArray(ex.pieces) ? ex.pieces : [];
+  const palette = Array.isArray(ex.palette) ? ex.palette : [];
+  const explanation = ex.explanation || {};
+
+  return `
+    <article class="explore-card" data-explore-id="${esc(ex.id)}">
+      ${
+        isSavedSection
+          ? ""
+          : `
+      <div class="explore-lookbook-wrap">
+        <img class="explore-lookbook-img" src="${esc(imgSrc)}" alt="${esc(ex.title)} (${gender} lookbook)" loading="lazy" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='/explore/${gender}/editorial-balanced.jpg';}" />
+        <span class="explore-ai-badge">${badgeText}</span>
+      </div>`
+      }
+
+      <div class="explore-body">
+        <div class="explore-title-row">
+          <h3>${esc(ex.title)}</h3>
+          <div class="explore-meta-pills">
+            <span class="explore-style-pill">${esc(ex.trendLabel || "Editorial")}</span>
+            <span class="explore-ctx-pill">${esc(ex.occasion || "Everyday")}</span>
+            <span class="explore-ctx-pill">${esc(ex.weatherLabel || "Mild")}</span>
+          </div>
+        </div>
+
+        <div class="explore-piece-tags">
+          ${pieces
+            .map(
+              (p) => `<span class="explore-piece-tag"><i class="explore-swatch-dot" style="background:${esc(p.hex || "#9CA3AF")};"></i>${esc(p.name)}</span>`
+            )
+            .join("")}
+        </div>
+
+        <div class="explore-palette-wrap">
+          <div class="explore-palette-bar" aria-label="60-30-10 color palette">
+            ${palette
+              .map((c) => `<div style="width:${c.pct}%;background:${esc(c.hex)};"></div>`)
+              .join("")}
+          </div>
+          <div class="explore-palette-legend">
+            ${palette
+              .map(
+                (c) => `
+              <span><i class="explore-swatch-dot" style="background:${esc(c.hex)};"></i>${c.pct}% ${esc(c.name)}</span>
+            `
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="explore-explanation">
+          <p><strong>Style:</strong> ${esc(explanation.aesthetic || "")}</p>
+          <p><strong>Proportion:</strong> ${esc(explanation.proportion || "")}</p>
+          <p><strong>Color Theory:</strong> ${esc(explanation.colorTheory || "")}</p>
+        </div>
+
+        <div class="explore-footer explore-footer-actions">
+          <button type="button" class="btn btn-primary" data-create-from-explore="${esc(ex.id)}">
+            Create Outfit in This Style
+          </button>
+          ${
+            isSavedSection
+              ? `<button type="button" class="btn btn-danger btn-sm" data-remove-saved-trend="${esc(ex.id)}">Remove</button>`
+              : `${state.access?.is_guest ? "" : `<button type="button" class="btn btn-secondary btn-sm" data-tryon-trend="${esc(ex.id)}" ${hasEffectiveImageAi() ? `title="Paid feature: generates try-on using ${esc(getActiveImageProvider().label || "Owner Paid Studio Image Key")}"` : 'disabled title="Paid feature: add a Paid Gemini or ChatGPT (OpenAI) API key in Settings to enable Virtual Try-On"'}>Try On (My Photo · Paid AI)</button>`}
+                 <button type="button" class="btn btn-secondary btn-sm" data-toggle-save-trend="${esc(ex.id)}">${saved ? "Saved ✓" : "Save Trend"}</button>`
+          }
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+/**
+ * Renders the user's bookmarked Explore trend looks inside the Saved Looks / Trends section.
+ * @returns {void}
+ */
+export function renderSavedTrendsGrid() {
+  const grid = $("#saved-trends-grid");
+  const empty = $("#saved-trends-empty");
+  const countBadge = $("#saved-trends-count");
+  const saved = Array.isArray(state.settings.saved_trends) ? state.settings.saved_trends : [];
+  if (countBadge) countBadge.textContent = saved.length;
+  if (!grid || !empty) return;
+  if (!saved.length) {
+    grid.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+  grid.innerHTML = saved.map((ex) => renderExploreCardHtml(ex, { isSavedSection: true })).join("");
+}
+
+/**
+ * Renders the filtered Explore Styles grid and updates active category tabs and weekly metadata.
+ * @returns {void}
+ */
+export function renderExploreGrid() {
+  renderSavedTrendsGrid();
+  const grid = $("#explore-grid");
+  if (!grid) return;
+
+  state.exploreExamples = getWeeklyTrendsPool();
+  const { label } = getCurrentWeekInfo();
+  const badge = $("#weekly-trends-badge");
+  if (badge) {
+    badge.textContent = `${label} · ${state.exploreExamples.length} Looks`;
+  }
+
+  const list =
+    state.exploreCategory === "all"
+      ? state.exploreExamples
+      : state.exploreExamples.filter((ex) => ex.category === state.exploreCategory);
+
+  grid.innerHTML = list.map((ex) => renderExploreCardHtml(ex, { isSavedSection: false })).join("");
+}
+
+/**
+ * Hides the inline Explore AI status/error notice banner and optionally restores keyboard focus.
+ * @param {Object} [options={}] - Focus options (`restoreFocusTo`).
+ * @returns {void}
+ */
+export function hideExploreAiNotice({ restoreFocusTo = null } = {}) {
+  const notice = $("#explore-ai-notice");
+  if (!notice) return;
+  const hadFocus = notice.contains(document.activeElement);
+  notice.innerHTML = "";
+  notice.classList.add("hidden");
+  notice.classList.remove("is-warn", "is-fail");
+  if (hadFocus && restoreFocusTo && typeof restoreFocusTo.focus === "function") {
+    restoreFocusTo.focus();
+  }
+}
+
+/**
+ * Displays an inline status or error notice banner inside the Explore Styles view.
+ * @param {Object} [options={}] - Notice content (`title`, `detail`, `kind`).
+ * @returns {void}
+ */
+export function showExploreAiNotice({ title, detail = "", kind = "warn" } = {}) {
+  const notice = $("#explore-ai-notice");
+  if (!notice) return;
+  notice.classList.remove("hidden", "is-warn", "is-fail");
+  notice.classList.add(kind === "fail" ? "is-fail" : "is-warn");
+  notice.innerHTML = `
+    <div class="explore-ai-notice-body">
+      <strong>${esc(title || "")}</strong>
+      ${detail ? `<span class="explore-ai-notice-detail">${esc(detail)}</span>` : ""}
+    </div>
+    <button type="button" class="btn btn-sm btn-secondary explore-ai-notice-dismiss" data-dismiss-explore-notice="true" aria-label="Dismiss AI image notice">Dismiss</button>
+  `;
+}
+
+/**
+ * Loads an Explore lookbook style as the active inspiration in the Outfit Stylist view and switches to Stylist.
+ * @param {string} exampleId - Explore style example ID.
+ * @returns {void}
+ */
+export function applyExploreStyleToStylist(exampleId) {
+  const saved = Array.isArray(state.settings.saved_trends) ? state.settings.saved_trends : [];
+  const weekly = state.exploreExamples.length ? state.exploreExamples : getWeeklyTrendsPool();
+  const ex = [...saved, ...weekly, ...EXPLORE_CURATED_EXAMPLES].find((item) => item.id === exampleId);
+  if (!ex) return;
+
+  state.activeInspiration = ex;
+  const trendSel = $("#trend-select");
+  if (trendSel && Array.from(trendSel.options).some((opt) => opt.value === ex.trendKey)) {
+    trendSel.value = ex.trendKey;
+    updateTrendDesc();
+  }
+  const occInput = $("#occ-input");
+  if (occInput) {
+    occInput.value = ex.occasion;
+  }
+  const anchorSel = $("#anchor-select");
+  if (anchorSel) {
+    anchorSel.value = "";
+  }
+
+  const banner = $("#stylist-inspiration-banner");
+  const bannerText = $("#stylist-inspiration-text");
+  if (banner && bannerText) {
+    bannerText.innerHTML = `<strong>Inspired by:</strong> ${esc(ex.title)} (${esc(ex.trendLabel)})`;
+    banner.classList.remove("hidden");
+  }
+
+  switchView("stylist");
+  generateOutfits();
+}
+
+/**
+ * Renders the Saved Outfits grid, applying the favorites filter and displaying piece collages and wear actions.
+ * @returns {void}
+ */
+export function renderSavedOutfits() {
+  const grid = $("#saved-grid");
+  const empty = $("#saved-empty");
+  $("#nav-saved-count").textContent = state.outfits.length;
+
+  const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
+  const list = state.favOnly ? state.outfits.filter((o) => o.is_favorite) : state.outfits;
+
+  if (!list.length) {
+    grid.innerHTML = "";
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+
+  grid.innerHTML = list
+    .map((o) => {
+      const hydratedItems = (o.item_ids || []).map((id) => byId.get(id)).filter(Boolean);
+      return `
+      <article class="saved-card" data-saved-id="${esc(o.id)}">
+        <div class="saved-head">
+          <div>
+            <h3>${esc(o.name)}</h3>
+            <div class="garment-meta">
+              ${esc(o.occasion || "Any Occasion")} · ${toDisplayTemp(o.temperature_f)} · Worn ${o.wear_count || 0}×
+            </div>
+          </div>
+          <button type="button" class="fav-star ${o.is_favorite ? "active" : ""}" data-toggle-fav="${esc(o.id)}" title="Toggle Favorite">★</button>
+        </div>
+
+        <div class="saved-thumbs">
+          ${hydratedItems
+            .slice(0, 4)
+            .map((it) => `<div class="saved-thumb"><img src="${esc(it.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(it.name)}" /></div>`)
+            .join("")}
+        </div>
+
+        <div class="tag-row">
+          ${o.color_harmony ? `<span class="mini-tag">${esc(o.color_harmony)}</span>` : ""}
+          ${o.weather_summary ? `<span class="mini-tag">${esc(o.weather_summary)}</span>` : ""}
+        </div>
+
+        ${o.styling_notes ? `<p class="muted" style="margin:0;font-size:0.86rem;">${esc(o.styling_notes)}</p>` : ""}
+
+        <div class="saved-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-log-saved-outfit="${esc(o.id)}" title="Log this outfit to today's calendar">📅 Log</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-wear-outfit="${esc(o.id)}">✓ Wore Today</button>
+          ${(o.wear_count || 0) > 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-unwear-outfit="${esc(o.id)}" title="Remove 1 logged wear">−1 Wear</button>` : ""}
+          <button type="button" class="btn btn-danger btn-sm" data-delete-outfit="${esc(o.id)}">Delete</button>
+        </div>
+      </article>
+    `;
+    })
+    .join("");
+}
+
+/**
+ * Renders bookmarked shopping wishlist / piece ideas saved from the Piece Suggester or Shop Fit Check.
+ * @returns {void}
+ */
+export function renderSavedPieceIdeas() {
+  const listEl = $("#saved-ideas-list");
+  const emptyEl = $("#saved-ideas-empty");
+  const countEl = $("#saved-ideas-count");
+  if (!listEl || !emptyEl || !countEl) return;
+  const ideas = Array.isArray(state.settings.saved_piece_ideas) ? state.settings.saved_piece_ideas : [];
+  countEl.textContent = String(ideas.length);
+  emptyEl.classList.toggle("hidden", ideas.length > 0);
+  listEl.classList.toggle("hidden", ideas.length === 0);
+  if (!ideas.length) {
+    listEl.innerHTML = "";
+    return;
+  }
+  listEl.innerHTML = ideas
+    .map((it) => {
+      const firstLink = Array.isArray(it.shop_links) && it.shop_links.length ? it.shop_links[0] : null;
+      const safeLinkUrl = firstLink ? getSafeHttpUrl(firstLink.url) : "";
+      return `
+        <article class="suggester-wishlist-item">
+          <div class="suggester-wishlist-main">
+            <div class="suggester-swatch-title">
+              <div class="suggester-swatch" style="background:${esc(it.color_hex || "#556B2F")}"></div>
+              <div>
+                <strong>${esc(it.name)}</strong>
+                <p class="muted" style="margin:2px 0 0;font-size:0.78rem;">${esc(it.category || "")} · ${esc(it.color_name || "")}${it.trend_tag ? ` · ${esc(it.trend_tag)}` : ""}${it.est_price ? ` · Est. ${esc(it.est_price)}` : ""}</p>
+              </div>
+            </div>
+            ${it.why_it_fits ? `<p class="muted" style="margin:0;font-size:0.82rem;line-height:1.4;">${esc(it.why_it_fits)}</p>` : ""}
+          </div>
+          <div class="suggester-card-actions">
+            ${safeLinkUrl ? `<a class="shop-link-pill" href="${esc(safeLinkUrl)}" target="_blank" rel="noopener noreferrer">${esc(firstLink.label || "Store Link")} ↗</a>` : ""}
+            <button type="button" class="btn btn-sm btn-danger" data-remove-idea="${esc(it.id)}">Remove</button>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll("[data-remove-idea]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.removeIdea;
+      state.settings.saved_piece_ideas = (state.settings.saved_piece_ideas || []).filter((x) => x.id !== id);
+      await persistSettingsOnly();
+      renderSavedPieceIdeas();
+      toast("Removed piece idea.");
+    });
+  });
+}

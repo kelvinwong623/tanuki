@@ -22,6 +22,46 @@ TINY_PNG_B64 = (
 TINY_DATA_URL = f"data:image/png;base64,{TINY_PNG_B64}"
 
 
+def read_frontend_js() -> str:
+    """Read and concatenate the modular frontend JS entry point and all static/js/*.js modules."""
+    parts = [(ROOT / "static" / "app.js").read_text(encoding="utf-8")]
+    js_dir = ROOT / "static" / "js"
+    if js_dir.is_dir():
+        for path in sorted(js_dir.glob("*.js")):
+            parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def read_frontend_css() -> str:
+    """Read and concatenate all ordered stylesheet modules under static/css/ (fallback: static/styles.css)."""
+    css_dir = ROOT / "static" / "css"
+    css_files = sorted(css_dir.glob("*.css")) if css_dir.is_dir() else []
+    if css_files:
+        return "\n".join(path.read_text(encoding="utf-8") for path in css_files)
+    return (ROOT / "static" / "styles.css").read_text(encoding="utf-8")
+
+
+def read_cf_stylist_js() -> str:
+    """Read and concatenate the Cloudflare AI stylist barrel and all functions/_lib/stylist/*.js modules."""
+    parts = [(ROOT / "functions" / "_lib" / "ai_stylist.js").read_text(encoding="utf-8")]
+    stylist_dir = ROOT / "functions" / "_lib" / "stylist"
+    if stylist_dir.is_dir():
+        for path in sorted(stylist_dir.glob("*.js")):
+            parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def read_cf_router_js() -> str:
+    """Read and concatenate the Cloudflare catch-all API router and its modular route/helper files."""
+    candidates = [
+        ROOT / "functions" / "api" / "[[path]].js",
+        ROOT / "functions" / "_lib" / "api_helpers.js",
+        ROOT / "functions" / "_lib" / "api_get_routes.js",
+        ROOT / "functions" / "_lib" / "api_post_routes.js",
+    ]
+    return "\n".join(path.read_text(encoding="utf-8") for path in candidates if path.is_file())
+
+
 def api_req(base_url: str, method: str, path: str, body=None, extra_headers=None):
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Content-Type": "application/json"} if body is not None else {}

@@ -4,11 +4,9 @@ set -e
 echo "[pre-commit] Running Tanuki JS syntax checks & unit test suite..."
 
 if command -v node >/dev/null 2>&1; then
-  node --check static/app.js
-  node --check static/storage.js
-  node --check static/wardrobe_utils.js
-  node --check static/calendar_utils.js
-  node --check static/theme_system.js
+  for f in static/*.js static/js/*.js functions/api/*.js functions/_lib/*.js functions/_lib/stylist/*.js; do
+    [ -f "$f" ] && node --check "$f"
+  done
 fi
 
 if command -v python >/dev/null 2>&1; then
