@@ -30,6 +30,217 @@ from app.stylist.providers import (
 )
 
 
+def _safe_int(val: Any, default: int) -> int:
+    """Parse an integer value safely, falling back to ``default`` on invalid or missing input.
+
+    Args:
+        val: Arbitrary value expected to represent an integer.
+        default: Fallback integer returned when parsing fails.
+
+    Returns:
+        Parsed integer value or ``default``.
+    """
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _is_shorts_bottom(item: Dict[str, Any]) -> bool:
+    """Return whether a wardrobe item is shorts or a skort in the bottoms category.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        ``True`` when the item represents shorts/bermudas/boardshorts/jorts/skort.
+    """
+    if item.get("category") != "bottoms":
+        return False
+    text = f"{item.get('name', '')} {item.get('subcategory', '')}".lower()
+    return bool(re.search(r"\b(shorts?|bermuda|boardshorts?|sweatshorts?|jorts|skort)\b", text))
+
+
+def _is_open_sandal(item: Dict[str, Any]) -> bool:
+    """Return whether a wardrobe item is an open-toe sandal, slide, flip-flop, or espadrille.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        ``True`` when the item represents open-toe warm-weather footwear.
+    """
+    if item.get("category") != "shoes":
+        return False
+    text = f"{item.get('name', '')} {item.get('subcategory', '')}".lower()
+    return bool(re.search(r"\b(sandals?|slides?|flip[\s-]?flops?|espadrilles?)\b", text))
+
+
+def _is_sleeveless_top(item: Dict[str, Any]) -> bool:
+    """Return whether a wardrobe item is a sleeveless top such as a tank or camisole.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        ``True`` when the item represents a sleeveless warm-weather top.
+    """
+    if item.get("category") != "tops":
+        return False
+    text = f"{item.get('name', '')} {item.get('subcategory', '')}".lower()
+    return bool(re.search(r"\b(tank|camisole|sleeveless|halter|tube\s+top)\b", text))
+
+
+_MIDLAYER_KEYWORDS = (
+    "sweater",
+    "cardigan",
+    "hoodie",
+    "sweatshirt",
+    "pullover",
+    "quarter-zip",
+    "half-zip",
+    "fleece",
+    "jumper",
+    "knit top",
+    "cashmere knit",
+    "merino knit",
+    "cable knit",
+    "shacket",
+    "overshirt",
+)
+
+_BOTH_LAYER_KEYWORDS = (
+    "flannel",
+    "button-up",
+    "button down",
+    "oxford",
+    "turtleneck",
+    "mock neck",
+)
+
+_BASE_LAYER_KEYWORDS = (
+    "t-shirt",
+    "tank",
+    "camisole",
+    "polo",
+    "henley",
+    "long-sleeve",
+    "thermal",
+    "blouse",
+)
+
+
+def _infer_top_layer_role(item: Dict[str, Any]) -> str:
+    """Infer whether a top garment acts as a base layer, midlayer, both, or solo piece.
+
+    Respects explicit ``item["layer_role"]`` values in ``{"base", "midlayer", "both", "solo"}``
+    and treats ``""`` or ``"auto"`` as auto-inferred from subcategory, name, and fabric.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        One of ``"base"``, ``"midlayer"``, ``"both"``, ``"solo"``, or ``""`` for non-tops.
+    """
+    if item.get("category") != "tops":
+        return ""
+    explicit = str(item.get("layer_role") or "").strip().lower()
+    if explicit in {"base", "midlayer", "both", "solo"}:
+        return explicit
+
+    text = f"{item.get('subcategory', '')} {item.get('name', '')} {item.get('fabric', '')}".lower()
+    if any(k in text for k in _MIDLAYER_KEYWORDS) or re.search(r"\bvests?\b", text):
+        return "midlayer"
+    if any(k in text for k in _BOTH_LAYER_KEYWORDS) or (
+        re.search(r"\bshirt\b", text)
+        and not re.search(r"\b(?:t[\s-]?shirts?|tees?|sweatshirts?)\b", text)
+    ):
+        return "both"
+    if any(k in text for k in _BASE_LAYER_KEYWORDS) or re.search(r"\btees?\b", text):
+        return "base"
+    return "base"
+
+
+def _is_valid_top_layer_pair(base_top: Dict[str, Any], mid_top: Dict[str, Any]) -> bool:
+    """Return whether two tops form a valid base-under-midlayer pairing.
+
+    Allows ``base + midlayer``, ``base + both``, and ``both + midlayer`` for distinct tops
+    while rejecting ``solo`` pieces and redundant pairs such as sweater+sweater, tee+tee,
+    or button-up+button-up.
+
+    Args:
+        base_top: Inner (base) top garment dictionary.
+        mid_top: Outer (midlayer) top garment dictionary.
+
+    Returns:
+        ``True`` when the ordered pair is valid for two-top layering.
+    """
+    if base_top.get("id") == mid_top.get("id"):
+        return False
+    base_role = _infer_top_layer_role(base_top)
+    mid_role = _infer_top_layer_role(mid_top)
+    if base_role == "solo" or mid_role == "solo":
+        return False
+    return (base_role == "base" and mid_role in ("midlayer", "both")) or (
+        base_role == "both" and mid_role == "midlayer"
+    )
+
+
+def _effective_temp_f(temp_f: int, condition: str, time_of_day: str = "all_day") -> int:
+    """Estimate feels-like temperature factoring in wind chill and evening/night cooling.
+
+    Args:
+        temp_f: Ambient temperature in degrees Fahrenheit.
+        condition: Weather condition text (e.g. ``"windy"``, ``"cloudy"``).
+        time_of_day: Time-of-day selector (``"all_day"``, ``"night"``, ``"evening"``, etc.).
+
+    Returns:
+        Adjusted effective temperature in degrees Fahrenheit.
+    """
+    eff = _safe_int(temp_f, 68)
+    cond = (condition or "mild").lower()
+    tod = (time_of_day or "all_day").lower()
+    if "wind" in cond and eff <= 65:
+        eff -= 5
+    if tod in ("night", "evening") and eff <= 65:
+        eff -= 3
+    return eff
+
+
+def _is_winter_holiday_occasion(occasion: str) -> bool:
+    """Return whether free-text occasion refers to a winter or cold-season holiday gathering.
+
+    Args:
+        occasion: Free-text occasion description.
+
+    Returns:
+        ``True`` when winter holiday keywords are detected.
+    """
+    low = (occasion or "").lower()
+    return any(k in low for k in ("christmas", "xmas", "holiday", "thanksgiving", "new year", "hanukkah", "festive"))
+
+
+def _outfit_core_signature(items: List[Dict[str, Any]]) -> str:
+    """Build a deterministic signature identifying an outfit's core garment IDs.
+
+    Args:
+        items: Garment dictionaries forming an outfit candidate.
+
+    Returns:
+        Comma-separated sorted IDs of tops/bottoms/dresses (or all pieces as fallback).
+    """
+    core = sorted(
+        str(i.get("id", ""))
+        for i in items
+        if i.get("category") in ("tops", "bottoms", "dresses")
+    )
+    if not core:
+        core = sorted(str(i.get("id", "")) for i in items)
+    return ",".join(core)
+
+
 def _infer_occasion_target(occasion: str) -> Tuple[float, str, List[str]]:
     """Infer target formality score (1-5), label, and bonus style tags from occasion text.
 
@@ -46,6 +257,7 @@ def _infer_occasion_target(occasion: str) -> Tuple[float, str, List[str]]:
     mapping = [
         (("wedding", "gala", "cocktail", "black tie", "formal", "ceremony"), 4.6, "Formal / Special Event", ["formal", "elevated", "tailored"]),
         (("interview", "presentation", "client", "boardroom", "conference", "work", "office", "business"), 3.6, "Work / Smart Tailored", ["tailored", "smart", "classic", "minimal"]),
+        (("christmas", "xmas", "holiday", "thanksgiving", "new year", "hanukkah", "festive", "party", "celebration", "reception", "gathering", "family", "birthday", "banquet"), 3.2, "Holiday / Party Gathering", ["elevated", "classic", "smart", "cozy", "layered", "tailored"]),
         (("date", "dinner", "gallery", "museum", "theater", "bar", "night out", "anniversary"), 3.2, "Date / Evening Out", ["elevated", "chic", "date", "tailored"]),
         (("brunch", "coffee", "lunch", "shopping", "casual", "hangout", "weekend", "walk"), 2.0, "Casual Daytime", ["casual", "everyday", "90s", "relaxed"]),
         (("gym", "workout", "run", "hike", "errand", "flight", "travel", "airport"), 1.3, "Active / Travel Comfort", ["athleisure", "sporty", "comfort", "utility", "travel"]),
@@ -58,14 +270,21 @@ def _infer_occasion_target(occasion: str) -> Tuple[float, str, List[str]]:
 
 
 def _score_weather_fit(
-    items: List[Dict[str, Any]], temp_f: int, condition: str
+    items: List[Dict[str, Any]],
+    temp_f: int,
+    condition: str,
+    time_of_day: str = "all_day",
 ) -> Tuple[float, List[str]]:
-    """Score how well an outfit candidate handles temperature and weather conditions (0-24).
+    """Score how well an outfit candidate handles temperature, wind/rain, and time of day (0-24).
+
+    Applies strong penalties for warm-weather garments (shorts, open sandals, sleeveless tops,
+    and summer-only items) in cold or breezy evening conditions while rewarding thermal layers.
 
     Args:
         items: List of garment dictionaries forming a candidate outfit.
         temp_f: Ambient temperature in degrees Fahrenheit.
         condition: Weather condition label (e.g. ``"mild"``, ``"rainy"``, ``"windy"``).
+        time_of_day: Time-of-day selector used for evening/night cooling adjustments.
 
     Returns:
         A ``(weather_score, applied_tips)`` tuple.
@@ -73,9 +292,10 @@ def _score_weather_fit(
     score = 16.0
     tips: List[str] = []
     cond = (condition or "mild").lower()
+    eff_temp = _effective_temp_f(temp_f, cond, time_of_day)
 
-    has_outer = any(i["category"] == "outerwear" for i in items)
-    all_weather_tags = {tag for i in items for tag in i.get("weather_tags", [])}
+    has_outer = any(i.get("category") == "outerwear" for i in items)
+    all_weather_tags = {str(tag).lower() for i in items for tag in (i.get("weather_tags") or [])}
     all_text = " ".join(
         f"{i.get('name','')} {i.get('subcategory','')} {i.get('fabric','')}".lower()
         for i in items
@@ -83,29 +303,50 @@ def _score_weather_fit(
 
     in_range_count = 0
     for it in items:
-        tmin = int(it.get("temp_min_f", 45))
-        tmax = int(it.get("temp_max_f", 82))
-        if tmin - 5 <= temp_f <= tmax + 5:
+        tmin = _safe_int(it.get("temp_min_f", 45), 45)
+        tmax = _safe_int(it.get("temp_max_f", 82), 82)
+        if tmin - 5 <= eff_temp <= tmax + 5:
             in_range_count += 1
-        elif temp_f < tmin - 12 or temp_f > tmax + 12:
-            score -= 3.5
+        elif eff_temp < tmin - 14:
+            score -= 8.0
+        elif eff_temp < tmin - 6:
+            score -= 5.0
+        elif eff_temp > tmax + 12:
+            score -= 4.0
+
+        seasons = {str(s).lower() for s in (it.get("seasons") or [])}
+        if eff_temp <= 55 and seasons == {"summer"}:
+            score -= 5.0
     if items:
         score += (in_range_count / len(items)) * 4.0
 
-    if temp_f <= 58:
+    if eff_temp <= 62:
+        if any(_is_shorts_bottom(i) for i in items):
+            score -= 18.0 if eff_temp <= 55 else 14.0
+        if any(_is_open_sandal(i) for i in items):
+            score -= 10.0
+        if any(_is_sleeveless_top(i) for i in items):
+            score -= 3.0 if has_outer else 8.0
+
+    if eff_temp <= 58:
         if has_outer:
             score += 3.5
             tips.append(f"Thermal Layering: Outerwear included for {temp_f}°F temperatures.")
         else:
             score -= 5.0
-    elif temp_f >= 78:
+        if eff_temp <= 55 and any(
+            k in all_text or k in all_weather_tags
+            for k in ("wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated", "windproof")
+        ):
+            score += 2.5
+    elif eff_temp >= 78:
         if has_outer:
             score -= 5.5
         if "breathable" in all_weather_tags or any(f in all_text for f in ("linen", "cotton", "short")):
             score += 3.0
             tips.append(f"Warm-Weather Breathability: Lightweight fabrics keep {temp_f}°F comfortable.")
 
-    if cond in ("rainy", "snowy"):
+    if "rain" in cond or "snow" in cond:
         if "waterproof" in all_weather_tags or "water-resistant" in all_weather_tags:
             score += 3.5
             tips.append(f"Weather Protection: Water-resistant piece selected for {cond} conditions.")
@@ -113,17 +354,25 @@ def _score_weather_fit(
             score += 1.0
         else:
             score -= 4.0
-        if "sandal" in all_text or "suede" in all_text:
+        if any(_is_open_sandal(i) for i in items) or "suede" in all_text:
             score -= 5.0
-    elif cond == "windy":
+    elif "wind" in cond:
         if "windproof" in all_weather_tags or has_outer:
             score += 2.5
             tips.append("Wind-Ready Layer: Outer layer blocks wind chill.")
-    elif cond in ("hot", "humid"):
+    elif "hot" in cond or "humid" in cond:
         if "wool" in all_text or "fleece" in all_text:
             score -= 6.0
         elif "breathable" in all_weather_tags:
             score += 2.5
+
+    tops = [i for i in items if i.get("category") == "tops"]
+    if len(tops) >= 2 and _is_valid_top_layer_pair(tops[0], tops[1]):
+        if eff_temp <= 62:
+            score += 3.0
+            tips.append("Smart Top Layering: Base layer paired under midlayer for comfortable warmth.")
+        elif eff_temp >= 76:
+            score -= 5.0
 
     return (round(max(0.0, min(24.0, score)), 1), tips)
 
@@ -141,7 +390,7 @@ def _score_occasion_fit(
         A ``(occasion_score, applied_tips)`` tuple.
     """
     target_form, occ_label, occ_tags = _infer_occasion_target(occasion)
-    formalities = [int(i.get("formality", 2)) for i in items]
+    formalities = [_safe_int(i.get("formality", 2), 2) for i in items]
     avg_form = sum(formalities) / len(formalities)
     form_diff = abs(avg_form - target_form)
     score = max(4.0, 15.0 - form_diff * 4.0)
@@ -153,12 +402,21 @@ def _score_occasion_fit(
         score += 2.5
 
     item_tags = {
-        t.lower()
+        str(t).lower()
         for i in items
         for t in (i.get("style_tags") or [])
     }
     overlap = len(item_tags.intersection(occ_tags))
     score += min(3.0, overlap * 1.2)
+
+    is_winter_holiday = _is_winter_holiday_occasion(occasion)
+    if target_form >= 3.0:
+        if any(_is_shorts_bottom(i) for i in items):
+            score -= 10.0 if is_winter_holiday else 8.0
+        if any(_is_open_sandal(i) for i in items):
+            score -= 10.0 if is_winter_holiday else 8.0
+    if is_winter_holiday and any({str(s).lower() for s in (i.get("seasons") or [])} == {"summer"} for i in items):
+        score -= 4.0
 
     tips = [f"Occasion Fit ({occ_label}): Piece formalities align at {avg_form:.1f}/5."]
     return (round(max(0.0, min(20.0, score)), 1), tips)
@@ -166,6 +424,9 @@ def _score_occasion_fit(
 
 def _score_proportion_texture(items: List[Dict[str, Any]]) -> Tuple[float, List[str]]:
     """Score silhouette proportion balance and fabric texture contrast (0-10).
+
+    Uses the outermost top when multiple tops are layered so top/bottom volume balance
+    reflects the visible silhouette while still scoring texture contrast across all pieces.
 
     Args:
         items: List of garment dictionaries forming a candidate outfit.
@@ -175,10 +436,10 @@ def _score_proportion_texture(items: List[Dict[str, Any]]) -> Tuple[float, List[
     """
     score = 6.0
     tips: List[str] = []
-    by_cat = {i["category"]: i for i in items}
-    top = by_cat.get("tops")
-    bottom = by_cat.get("bottoms")
-    outer = by_cat.get("outerwear")
+    tops = [i for i in items if i.get("category") == "tops"]
+    top = tops[-1] if tops else None
+    bottom = next((i for i in items if i.get("category") == "bottoms"), None)
+    outer = next((i for i in items if i.get("category") == "outerwear"), None)
 
     if top and bottom:
         tf = str(top.get("fit", "Regular")).lower()
@@ -225,34 +486,165 @@ def _score_trend_fit(items: List[Dict[str, Any]], trend_key: str) -> Tuple[float
     return (round(min(10.0, score), 1), [profile["tip"]])
 
 
+def _rank_category_pool(
+    items: List[Dict[str, Any]],
+    category: str,
+    eff_temp: int,
+    condition: str,
+    target_form: float,
+    occ_tags: List[str],
+    trend_key: str,
+    anchor_id: Optional[str] = None,
+    exclude_item_ids: Optional[set] = None,
+    is_winter_holiday: bool = False,
+) -> List[Dict[str, Any]]:
+    """Filter and rank every wardrobe item in one category by weather, occasion, and trend fit.
+
+    Inspects the full category pool (never slicing before filtering) and excludes shorts,
+    open sandals, or sleeveless tops in cold or elevated-occasion contexts when suitable
+    alternatives exist in the closet. Anchored items are always preserved at index 0.
+
+    Args:
+        items: Full list of wardrobe items belonging to ``category``.
+        category: Canonical wardrobe category name.
+        eff_temp: Effective feels-like temperature in degrees Fahrenheit.
+        condition: Lowercase weather condition keyword.
+        target_form: Target formality score (1-5) for the requested occasion.
+        occ_tags: Style tags preferred for the requested occasion.
+        trend_key: Selected trend profile key.
+        anchor_id: Optional item ID that must remain pinned at the front.
+        exclude_item_ids: Optional set of item IDs to gently deprioritize for rotation.
+        is_winter_holiday: Whether the occasion specifies a winter/holiday gathering.
+
+    Returns:
+        Sorted list of items starting with the best weather/occasion matches.
+    """
+    if not items:
+        return []
+    excluded_ids = exclude_item_ids or set()
+    profile = TREND_PROFILES.get(trend_key, TREND_PROFILES["balanced"])
+    disqualify_shorts = eff_temp <= 60 or target_form >= 3.0 or is_winter_holiday
+    disqualify_sandals = eff_temp <= 60 or target_form >= 3.0 or is_winter_holiday or "rain" in condition or "snow" in condition
+    disqualify_sleeveless = eff_temp <= 58
+
+    def _is_disqualified(it: Dict[str, Any]) -> bool:
+        """Return whether an item should be excluded when suitable alternatives exist."""
+        if anchor_id and it.get("id") == anchor_id:
+            return False
+        if category == "bottoms" and disqualify_shorts and _is_shorts_bottom(it):
+            return True
+        if category == "shoes" and disqualify_sandals and _is_open_sandal(it):
+            return True
+        if category == "tops" and disqualify_sleeveless and _is_sleeveless_top(it):
+            return True
+        return False
+
+    eligible = [it for it in items if not _is_disqualified(it)]
+    pool = eligible if eligible else list(items)
+
+    def _item_rank_score(it: Dict[str, Any]) -> float:
+        """Compute individual weather, formality, and trend suitability score for ranking."""
+        if anchor_id and it.get("id") == anchor_id:
+            return 1000.0
+        s = 0.0
+        tmin = _safe_int(it.get("temp_min_f", 45), 45)
+        tmax = _safe_int(it.get("temp_max_f", 82), 82)
+        if tmin - 5 <= eff_temp <= tmax + 5:
+            s += 8.0
+        elif eff_temp < tmin - 14:
+            s -= 12.0
+        elif eff_temp < tmin - 6:
+            s -= 7.0
+        elif eff_temp > tmax + 12:
+            s -= 6.0
+
+        seasons = {str(x).lower() for x in (it.get("seasons") or [])}
+        if (eff_temp <= 55 or is_winter_holiday) and seasons == {"summer"}:
+            s -= 8.0
+        elif eff_temp <= 55 and ("winter" in seasons or "fall" in seasons):
+            s += 3.0
+        elif eff_temp >= 78 and "summer" in seasons:
+            s += 3.0
+
+        if eff_temp <= 62 or is_winter_holiday:
+            if _is_shorts_bottom(it):
+                s -= 20.0
+            if _is_open_sandal(it):
+                s -= 14.0
+            if _is_sleeveless_top(it):
+                s -= 6.0
+
+        form = _safe_int(it.get("formality", 2), 2)
+        s += max(-4.0, 5.0 - abs(form - target_form) * 2.2)
+
+        tags = {str(t).lower() for t in (it.get("style_tags") or [])}
+        wtags = {str(t).lower() for t in (it.get("weather_tags") or [])}
+        text = f"{it.get('name', '')} {it.get('subcategory', '')} {it.get('fabric', '')}".lower()
+        s += min(3.0, len(tags.intersection(occ_tags)) * 1.1)
+        if any(pt in tags for pt in profile["preferred_tags"]):
+            s += 1.0
+        if str(it.get("fit", "")).lower() in profile["preferred_fits"]:
+            s += 0.6
+
+        if ("rain" in condition or "snow" in condition) and ("waterproof" in wtags or "water-resistant" in wtags):
+            s += 4.0
+        if "wind" in condition and "windproof" in wtags:
+            s += 3.0
+        if eff_temp <= 55 and any(k in text for k in ("wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated")):
+            s += 2.5
+
+        if it.get("id") in excluded_ids:
+            s -= 1.5
+        return s
+
+    return sorted(pool, key=_item_rank_score, reverse=True)
+
+
 def _build_swap_options(
     combo: List[Dict[str, Any]],
     by_cat: Dict[str, List[Dict[str, Any]]],
+    ranked_by_cat: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Build per-category alternative wardrobe items so users can swap pieces in an outfit.
 
+    Weather- and occasion-ranked alternatives appear first, followed by any deprioritized
+    items (such as shorts in cold weather) so every bottom remains reachable without hiding
+    pants or trousers behind arbitrary upload-order slices.
+
     Args:
         combo: Garment items currently in the outfit.
-        by_cat: Wardrobe items grouped by canonical category.
+        by_cat: Full wardrobe items grouped by canonical category.
+        ranked_by_cat: Optional weather/occasion-ranked pools keyed by category.
 
     Returns:
-        Dictionary mapping each category present in ``combo`` to up to 8 swap candidates.
+        Dictionary mapping each category present in ``combo`` to up to 24 swap candidates.
     """
     selected_ids = {i["id"] for i in combo}
     swaps: Dict[str, List[Dict[str, Any]]] = {}
     for it in combo:
         cat = it["category"]
-        alts = [cand for cand in by_cat.get(cat, []) if cand["id"] not in selected_ids]
+        ordered: List[Dict[str, Any]] = []
+        seen_ids = set(selected_ids)
+        if ranked_by_cat and ranked_by_cat.get(cat):
+            for cand in ranked_by_cat[cat]:
+                if cand["id"] not in seen_ids:
+                    ordered.append(cand)
+                    seen_ids.add(cand["id"])
+        for cand in by_cat.get(cat, []):
+            if cand["id"] not in seen_ids:
+                ordered.append(cand)
+                seen_ids.add(cand["id"])
         swaps[cat] = [
             {
                 "id": a["id"],
                 "name": a["name"],
+                "subcategory": a.get("subcategory", ""),
                 "colors": extract_item_colors(a),
                 "primary_color": a.get("primary_color", ""),
                 "primary_hex": a.get("primary_hex", "#3F3F46"),
                 "image_data": a.get("image_data") or a.get("image_path") or "",
             }
-            for a in alts[:8]
+            for a in ordered[:24]
         ]
     return swaps
 
@@ -264,8 +656,15 @@ def _build_scored_outfit_candidates(
     condition: str = "mild",
     trend: str = "balanced",
     anchor_item_id: Optional[str] = None,
+    time_of_day: str = "all_day",
+    exclude_item_ids: Optional[set] = None,
+    ranked_out: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
-    """Generate and rank all valid outfit combinations from a wardrobe.
+    """Generate and rank outfit combinations using full-closet filtering and two-stage scoring.
+
+    Stage 1 evaluates 100% of every category pool via ``_rank_category_pool`` and scores all
+    top/bottom (and dress) cores, keeping a diverse set of top cores. Stage 2 attaches
+    outerwear, shoes, and accessories without arbitrary cartesian truncation.
 
     Args:
         wardrobe: List of wardrobe garment dictionaries.
@@ -274,62 +673,206 @@ def _build_scored_outfit_candidates(
         condition: Weather condition label.
         trend: Selected trend profile key.
         anchor_item_id: Optional garment ID that must appear in returned combinations.
+        time_of_day: Time-of-day selector (``"all_day"``, ``"day"``, ``"night"``, etc.).
+        exclude_item_ids: Optional set of item IDs to gently deprioritize for repeat rotation.
+        ranked_out: Optional dict populated in place with ranked category pools for swaps.
 
     Returns:
         A ``(scored_candidates, items_by_category)`` tuple sorted descending by score.
     """
     by_cat: Dict[str, List[Dict[str, Any]]] = {c: [] for c in CATEGORIES}
     for item in wardrobe:
+        if not isinstance(item, dict):
+            continue
         cat = item.get("category", "tops")
         if cat in by_cat:
             by_cat[cat].append(item)
 
-    anchor_item = next((i for i in wardrobe if i["id"] == anchor_item_id), None)
+    anchor_item = next((i for i in wardrobe if isinstance(i, dict) and i.get("id") == anchor_item_id), None)
+    anchor_id = anchor_item["id"] if anchor_item else None
+    cond_low = (condition or "mild").lower()
+    eff_temp = _effective_temp_f(temp_f, cond_low, time_of_day)
+    target_form, _occ_label, occ_tags = _infer_occasion_target(occasion)
+    is_winter_holiday = _is_winter_holiday_occasion(occasion)
 
-    need_outer = temp_f <= 62 or condition.lower() in ("rainy", "snowy", "windy")
-    outer_choices: List[Optional[Dict[str, Any]]] = (
-        by_cat["outerwear"] if (need_outer and by_cat["outerwear"]) else [None] + by_cat["outerwear"][:4]
-    )
-    if temp_f >= 78 and condition.lower() not in ("rainy", "windy"):
+    ranked_by_cat: Dict[str, List[Dict[str, Any]]] = {
+        c: _rank_category_pool(
+            by_cat[c],
+            c,
+            eff_temp=eff_temp,
+            condition=cond_low,
+            target_form=target_form,
+            occ_tags=occ_tags,
+            trend_key=trend,
+            anchor_id=anchor_id,
+            exclude_item_ids=exclude_item_ids,
+            is_winter_holiday=is_winter_holiday,
+        )
+        for c in CATEGORIES
+    }
+    if ranked_out is not None:
+        ranked_out.update(ranked_by_cat)
+
+    need_outer = eff_temp <= 62 or any(k in cond_low for k in ("rain", "snow", "wind"))
+    if anchor_item and anchor_item.get("category") == "outerwear":
+        outer_choices: List[Optional[Dict[str, Any]]] = [anchor_item]
+    elif eff_temp >= 78 and "rain" not in cond_low and "wind" not in cond_low:
         outer_choices = [None]
+    elif need_outer and ranked_by_cat["outerwear"]:
+        outer_choices = ranked_by_cat["outerwear"][:5]
+    else:
+        outer_choices = [None] + ranked_by_cat["outerwear"][:4]
 
-    shoe_choices: List[Optional[Dict[str, Any]]] = by_cat["shoes"] if by_cat["shoes"] else [None]
-    acc_choices: List[Optional[Dict[str, Any]]] = [None] + by_cat["accessories"][:3]
+    if anchor_item and anchor_item.get("category") == "shoes":
+        shoe_choices: List[Optional[Dict[str, Any]]] = [anchor_item]
+    else:
+        shoe_choices = ranked_by_cat["shoes"][:5] if ranked_by_cat["shoes"] else [None]
 
+    if anchor_item and anchor_item.get("category") == "accessories":
+        acc_choices: List[Optional[Dict[str, Any]]] = [anchor_item]
+    else:
+        acc_choices = [None] + ranked_by_cat["accessories"][:3]
+
+    # Stage 1: Score all core combinations (single-top, layered two-top, and dress) and keep top diverse cores.
+    allow_two_tops = eff_temp < 74 and (
+        eff_temp <= 66
+        or trend in ("preppy-layered", "90s-relaxed", "utility-earth")
+        or is_winter_holiday
+    )
+    core_scored: List[Tuple[float, List[Dict[str, Any]], bool]] = []
+    if ranked_by_cat["tops"] and ranked_by_cat["bottoms"]:
+        tops = [anchor_item] if (anchor_item and anchor_item.get("category") == "tops") else ranked_by_cat["tops"][:14]
+        bottoms = [anchor_item] if (anchor_item and anchor_item.get("category") == "bottoms") else ranked_by_cat["bottoms"][:12]
+        for top, bottom in itertools.product(tops, bottoms):
+            core = [top, bottom]
+            c_score = evaluate_palette_harmony(core)["score"]
+            wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
+            occ_s, _ = _score_occasion_fit(core, occasion)
+            prop_s, _ = _score_proportion_texture(core)
+            core_scored.append((c_score + wx_s + occ_s + prop_s, core, False))
+
+        if allow_two_tops and len(ranked_by_cat["tops"]) >= 2:
+            top_pool = list(ranked_by_cat["tops"][:12])
+            if anchor_item and anchor_item.get("category") == "tops" and all(
+                t.get("id") != anchor_item.get("id") for t in top_pool
+            ):
+                top_pool.insert(0, anchor_item)
+            base_tops = [t for t in top_pool if _infer_top_layer_role(t) in ("base", "both")][:6]
+            mid_tops = [t for t in top_pool if _infer_top_layer_role(t) in ("midlayer", "both")][:6]
+            if anchor_item and anchor_item.get("category") == "tops":
+                anchor_role = _infer_top_layer_role(anchor_item)
+                if anchor_role in ("base", "both") and all(t.get("id") != anchor_id for t in base_tops):
+                    base_tops = [anchor_item] + base_tops[:5]
+                if anchor_role in ("midlayer", "both") and all(t.get("id") != anchor_id for t in mid_tops):
+                    mid_tops = [anchor_item] + mid_tops[:5]
+            layered_bottoms = (
+                [anchor_item]
+                if (anchor_item and anchor_item.get("category") == "bottoms")
+                else ranked_by_cat["bottoms"][:10]
+            )
+            for base_top, mid_top, bottom in itertools.product(base_tops, mid_tops, layered_bottoms):
+                if not _is_valid_top_layer_pair(base_top, mid_top):
+                    continue
+                if anchor_item and anchor_item.get("category") == "tops" and anchor_id not in (
+                    base_top.get("id"),
+                    mid_top.get("id"),
+                ):
+                    continue
+                core = [base_top, mid_top, bottom]
+                c_score = evaluate_palette_harmony(core)["score"]
+                wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
+                occ_s, _ = _score_occasion_fit(core, occasion)
+                prop_s, _ = _score_proportion_texture(core)
+                core_scored.append((c_score + wx_s + occ_s + prop_s, core, True))
+
+    if ranked_by_cat["dresses"]:
+        dresses = [anchor_item] if (anchor_item and anchor_item.get("category") == "dresses") else ranked_by_cat["dresses"][:10]
+        for dress in dresses:
+            core = [dress]
+            c_score = evaluate_palette_harmony(core)["score"]
+            wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
+            occ_s, _ = _score_occasion_fit(core, occasion)
+            core_scored.append((c_score + wx_s + occ_s + 5.0, core, False))
+
+    if anchor_item and anchor_item.get("category") in ("tops", "bottoms", "dresses"):
+        anchored_cores = [tup for tup in core_scored if any(it["id"] == anchor_item["id"] for it in tup[1])]
+        if anchored_cores:
+            core_scored = anchored_cores
+
+    core_scored.sort(key=lambda tup: tup[0], reverse=True)
+    selected_cores: List[List[Dict[str, Any]]] = []
+    if core_scored:
+        used_core_sigs = set()
+
+        def _pick_diverse_cores(pool: List[Tuple[float, List[Dict[str, Any]], bool]], max_add: int) -> None:
+            """Append up to ``max_add`` diverse cores from ``pool`` into ``selected_cores``.
+
+            Args:
+                pool: Score-sorted ``(score, core_items, is_layered)`` tuples.
+                max_add: Maximum number of cores to append from this pool.
+
+            Returns:
+                None. Updates ``selected_cores`` and ``used_core_sigs`` in place.
+            """
+            top_counts: Dict[Tuple[str, ...], int] = {}
+            bottom_counts: Dict[str, int] = {}
+            added = 0
+            for _s, core, _is_layered in pool:
+                if len(selected_cores) >= 45 or added >= max_add:
+                    break
+                sig = _outfit_core_signature(core)
+                if sig in used_core_sigs:
+                    continue
+                top_key = tuple(sorted(i["id"] for i in core if i["category"] == "tops"))
+                b_id = next((i["id"] for i in core if i["category"] == "bottoms"), "")
+                top_anchored = bool(anchor_id and anchor_id in top_key)
+                if (top_key and top_counts.get(top_key, 0) >= 4 and not top_anchored) or (
+                    b_id and bottom_counts.get(b_id, 0) >= 4 and not (anchor_id == b_id)
+                ):
+                    continue
+                selected_cores.append(core)
+                used_core_sigs.add(sig)
+                if top_key:
+                    top_counts[top_key] = top_counts.get(top_key, 0) + 1
+                if b_id:
+                    bottom_counts[b_id] = bottom_counts.get(b_id, 0) + 1
+                added += 1
+
+        layered_pool = [tup for tup in core_scored if tup[2]]
+        single_pool = [tup for tup in core_scored if not tup[2]]
+        # Pass 1: reserve slots for both layered two-top cores and single-top/dress cores.
+        if layered_pool:
+            _pick_diverse_cores(layered_pool, 18)
+            _pick_diverse_cores(single_pool, 27)
+        else:
+            _pick_diverse_cores(single_pool, 45)
+        if len(selected_cores) < 45:
+            for _s, core, _is_layered in core_scored:
+                sig = _outfit_core_signature(core)
+                if sig in used_core_sigs:
+                    continue
+                selected_cores.append(core)
+                used_core_sigs.add(sig)
+                if len(selected_cores) >= 45:
+                    break
+
+    # Stage 2: Attach top outer/shoe/accessory layers without truncating tops.
     candidates: List[List[Dict[str, Any]]] = []
-
-    if by_cat["tops"] and by_cat["bottoms"]:
-        tops = by_cat["tops"][:10]
-        bottoms = by_cat["bottoms"][:10]
-        for top, bottom, outer, shoe, acc in itertools.product(
-            tops, bottoms, outer_choices[:5], shoe_choices[:5], acc_choices[:3]
-        ):
-            combo = [top, bottom]
-            if outer:
-                combo.append(outer)
-            if shoe:
-                combo.append(shoe)
-            if acc:
-                combo.append(acc)
-            candidates.append(combo)
-
-    if by_cat["dresses"]:
-        for dress, outer, shoe, acc in itertools.product(
-            by_cat["dresses"][:8], outer_choices[:5], shoe_choices[:5], acc_choices[:3]
-        ):
-            combo = [dress]
-            if outer:
-                combo.append(outer)
-            if shoe:
-                combo.append(shoe)
-            if acc:
-                combo.append(acc)
-            candidates.append(combo)
-
-    if not candidates:
-        available_cats = [c for c in ("tops", "bottoms", "outerwear", "dresses", "shoes", "accessories") if by_cat[c]]
+    if selected_cores:
+        for core in selected_cores:
+            for outer, shoe, acc in itertools.product(outer_choices[:4], shoe_choices[:3], acc_choices[:2]):
+                combo = list(core)
+                if outer:
+                    combo.append(outer)
+                if shoe:
+                    combo.append(shoe)
+                if acc:
+                    combo.append(acc)
+                candidates.append(combo)
+    else:
+        available_cats = [c for c in ("tops", "bottoms", "outerwear", "dresses", "shoes", "accessories") if ranked_by_cat[c]]
         if available_cats:
-            pools = [by_cat[c][:4] for c in available_cats]
+            pools = [ranked_by_cat[c][:4] for c in available_cats]
             for tup in itertools.product(*pools):
                 candidates.append(list(tup))
 
@@ -339,9 +882,9 @@ def _build_scored_outfit_candidates(
             candidates = anchored
 
     scored: List[Dict[str, Any]] = []
-    for combo in candidates[:1200]:
+    for combo in candidates:
         color_res = evaluate_palette_harmony(combo)
-        wx_score, wx_tips = _score_weather_fit(combo, temp_f, condition)
+        wx_score, wx_tips = _score_weather_fit(combo, temp_f, condition, time_of_day=time_of_day)
         occ_score, occ_tips = _score_occasion_fit(combo, occasion)
         prop_score, prop_tips = _score_proportion_texture(combo)
         trend_score, trend_tips = _score_trend_fit(combo, trend)
@@ -349,9 +892,16 @@ def _build_scored_outfit_candidates(
         total = round(color_res["score"] + wx_score + occ_score + prop_score + trend_score, 1)
         all_tips = list(dict.fromkeys(color_res["tips"] + wx_tips + prop_tips + occ_tips + trend_tips))
 
+        tops_in_combo = [i for i in combo if i.get("category") == "tops"]
+        layer_roles = (
+            {tops_in_combo[0]["id"]: "base", tops_in_combo[1]["id"]: "midlayer"}
+            if len(tops_in_combo) == 2
+            else {}
+        )
         scored.append(
             {
                 "items": combo,
+                "layer_roles": layer_roles,
                 "score": min(100.0, total),
                 "breakdown": {
                     "color": color_res["score"],
@@ -364,6 +914,7 @@ def _build_scored_outfit_candidates(
                 "color_palette": color_res["colors"],
                 "tips_applied": all_tips[:6],
                 "item_ids": [i["id"] for i in combo],
+                "core_signature": _outfit_core_signature(combo),
             }
         )
 
@@ -501,12 +1052,14 @@ def recommend_outfits(
     claude_api_key: str = "",
     about_me: Optional[Dict[str, Any]] = None,
     user_photo_data: str = "",
+    exclude_signatures: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Generate ranked outfit recommendations from the user's wardrobe with optional AI styling notes.
 
     Evaluates color harmony, weather/temperature suitability, occasion formality,
-    silhouette proportion, and current fashion trends, then optionally enriches
-    top picks with editorial AI notes tailored to the user's About Me profile.
+    silhouette proportion, and current fashion trends across the entire closet, rotates
+    past previously shown core signatures when requested, and optionally enriches top
+    picks with editorial AI notes tailored to the user's About Me profile.
 
     Args:
         wardrobe: List of wardrobe garment dictionaries.
@@ -523,10 +1076,12 @@ def recommend_outfits(
         claude_api_key: Optional Anthropic Claude API key.
         about_me: Optional user About Me profile dictionary.
         user_photo_data: Optional user reference photo data URL for vision-assisted styling notes.
+        exclude_signatures: Optional list of previously shown outfit core signatures to skip.
 
     Returns:
         Dictionary containing ``outfits``, ``missing_categories``, ``trend_info``,
-        ``about_me_applied``, ``used_profile_photo_vision``, and optional ``ai_source``/``ai_warning``.
+        ``about_me_applied``, ``used_profile_photo_vision``, ``cycled_all``, and
+        optional ``ai_source``/``ai_warning``.
     """
     if not wardrobe:
         return {
@@ -535,6 +1090,7 @@ def recommend_outfits(
             "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
             "about_me_applied": False,
             "used_profile_photo_vision": False,
+            "cycled_all": False,
         }
 
     tod_labels = {
@@ -551,43 +1107,143 @@ def recommend_outfits(
     if not effective_occasion and tod_key in ("night", "evening"):
         effective_occasion = "Evening / Night Out"
 
+    safe_temp = _safe_int(temp_f, 68)
+    safe_limit = max(1, min(10, _safe_int(limit, 3)))
+    excluded_sigs = {str(s).strip() for s in (exclude_signatures or []) if str(s).strip()}
+    excluded_item_ids = {
+        part.strip()
+        for sig in excluded_sigs
+        for part in sig.split(",")
+        if part.strip()
+    }
+    eff_temp = _effective_temp_f(safe_temp, condition, tod_key)
+
+    ranked_by_cat: Dict[str, List[Dict[str, Any]]] = {}
     scored, by_cat = _build_scored_outfit_candidates(
         wardrobe,
         occasion=effective_occasion,
-        temp_f=temp_f,
+        temp_f=safe_temp,
         condition=condition,
         trend=trend,
         anchor_item_id=anchor_item_id,
+        time_of_day=tod_key,
+        exclude_item_ids=excluded_item_ids,
+        ranked_out=ranked_by_cat,
     )
 
     picked: List[Dict[str, Any]] = []
     seen_cores = set()
+    used_bottoms = set()
+    used_top_keys = set()
+    picked_sigs = set()
+
+    # Pass 1: skip excluded core signatures and prefer distinct bottoms and top combinations.
     for entry in scored:
-        core_ids = tuple(
-            sorted(
-                i["id"]
-                for i in entry["items"]
-                if i["category"] in ("tops", "bottoms", "dresses")
-            )
-        )
-        if core_ids in seen_cores and len(scored) > limit * 2:
+        core_sig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
+        full_sig = ",".join(str(x) for x in entry["item_ids"])
+        if core_sig in excluded_sigs or core_sig in seen_cores:
             continue
-        seen_cores.add(core_ids)
-        entry["swap_options"] = _build_swap_options(entry["items"], by_cat)
+        bottom_id = next((i["id"] for i in entry["items"] if i["category"] == "bottoms"), "")
+        top_key = tuple(sorted(i["id"] for i in entry["items"] if i["category"] == "tops"))
+        if bottom_id and bottom_id in used_bottoms:
+            continue
+        if top_key and top_key in used_top_keys:
+            continue
+        seen_cores.add(core_sig)
+        picked_sigs.add(full_sig)
+        if bottom_id:
+            used_bottoms.add(bottom_id)
+        if top_key:
+            used_top_keys.add(top_key)
+        entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
         picked.append(entry)
-        if len(picked) >= limit:
+        if len(picked) >= safe_limit:
             break
 
-    if len(picked) < limit:
-        picked_sigs = {tuple(p["item_ids"]) for p in picked}
+    # Pass 2: skip excluded signatures, allowing bottom/top reuse when needed.
+    if len(picked) < safe_limit:
         for entry in scored:
-            sig = tuple(entry["item_ids"])
-            if sig not in picked_sigs:
-                entry["swap_options"] = _build_swap_options(entry["items"], by_cat)
-                picked.append(entry)
-                picked_sigs.add(sig)
-            if len(picked) >= limit:
+            core_sig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
+            full_sig = ",".join(str(x) for x in entry["item_ids"])
+            if core_sig in excluded_sigs or core_sig in seen_cores or full_sig in picked_sigs:
+                continue
+            seen_cores.add(core_sig)
+            picked_sigs.add(full_sig)
+            entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
+            picked.append(entry)
+            if len(picked) >= safe_limit:
                 break
+
+    # Ensure cold-weather picks showcase at least one competitive two-top layered look when available.
+    if eff_temp <= 62 and picked and not any(e.get("layer_roles") for e in picked):
+        top_single_score = max(
+            (p["score"] for p in picked if sum(1 for i in p["items"] if i.get("category") == "tops") == 1),
+            default=picked[0]["score"],
+        )
+        layered_cands = [
+            e
+            for e in scored
+            if e.get("layer_roles")
+            and (e.get("core_signature") or _outfit_core_signature(e["items"])) not in excluded_sigs
+            and (e.get("core_signature") or _outfit_core_signature(e["items"])) not in seen_cores
+            and e["score"] >= top_single_score - 5.0
+        ]
+        if layered_cands:
+            kept_bottoms = {
+                next((i["id"] for i in p["items"] if i["category"] == "bottoms"), "")
+                for p in picked[:-1]
+            }
+            kept_bottoms.discard("")
+            distinct_layered = [
+                e
+                for e in layered_cands
+                if next((i["id"] for i in e["items"] if i["category"] == "bottoms"), "") not in kept_bottoms
+            ]
+            replacement = distinct_layered[0] if distinct_layered else layered_cands[0]
+            dropped = picked.pop()
+            seen_cores.discard(dropped.get("core_signature") or _outfit_core_signature(dropped["items"]))
+            picked_sigs.discard(",".join(str(x) for x in dropped["item_ids"]))
+            rep_core_sig = replacement.get("core_signature") or _outfit_core_signature(replacement["items"])
+            rep_full_sig = ",".join(str(x) for x in replacement["item_ids"])
+            seen_cores.add(rep_core_sig)
+            picked_sigs.add(rep_full_sig)
+            replacement["swap_options"] = _build_swap_options(replacement["items"], by_cat, ranked_by_cat)
+            picked.append(replacement)
+
+    # Pass 3: wrap around to top matches when every unseen combination has been cycled.
+    cycled_all = False
+    if len(picked) < safe_limit and excluded_sigs:
+        cycled_all = True
+    if len(picked) < safe_limit:
+        for entry in scored:
+            core_sig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
+            if core_sig in seen_cores and len(scored) > safe_limit * 2:
+                continue
+            full_sig = ",".join(str(x) for x in entry["item_ids"])
+            if full_sig in picked_sigs:
+                continue
+            seen_cores.add(core_sig)
+            picked_sigs.add(full_sig)
+            entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
+            picked.append(entry)
+            if len(picked) >= safe_limit:
+                break
+
+    if len(picked) < safe_limit:
+        for entry in scored:
+            full_sig = ",".join(str(x) for x in entry["item_ids"])
+            if full_sig not in picked_sigs:
+                entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
+                picked.append(entry)
+                picked_sigs.add(full_sig)
+            if len(picked) >= safe_limit:
+                break
+
+    temp_prompt_str = (
+        f"{safe_temp}F (feels ~{eff_temp}F with wind/nighttime chill)"
+        if eff_temp < safe_temp
+        else f"{safe_temp}F"
+    )
 
     normalized_about = _normalize_about_me(about_me)
     about_me_text = _format_about_me_prompt_block(normalized_about)
@@ -608,20 +1264,32 @@ def recommend_outfits(
     ai_warning: Optional[str] = None
     ai_source_used: Optional[str] = None
     if api_key and picked:
+        def _format_summary_piece(item: Dict[str, Any], layer_roles: Dict[str, str]) -> str:
+            """Format an outfit piece with color, fabric, fit, and optional layer role label.
+
+            Args:
+                item: Garment dictionary included in a recommended outfit.
+                layer_roles: Mapping of garment ID to ``"base"`` or ``"midlayer"``.
+
+            Returns:
+                Display string describing the garment for AI stylist note generation.
+            """
+            role = layer_roles.get(item.get("id", ""), "")
+            role_label = "base layer" if role == "base" else ("midlayer" if role == "midlayer" else "")
+            parts = [p for p in (item.get("primary_color"), item.get("fabric"), item.get("fit"), role_label) if p]
+            return f"{item['name']} ({', '.join(parts)})"
+
         summary_payload = [
             {
                 "index": idx,
-                "pieces": [
-                    f"{i['name']} ({', '.join(p for p in (i.get('primary_color'), i.get('fabric'), i.get('fit')) if p)})"
-                    for i in o["items"]
-                ],
+                "pieces": [_format_summary_piece(i, o.get("layer_roles") or {}) for i in o["items"]],
                 "harmony": o["harmony_type"],
             }
             for idx, o in enumerate(picked)
         ]
         prompt = (
             "You are a modern personal fashion stylist. Write one crisp, practical 2-sentence styling insight "
-            f"for each outfit below tailored to: Occasion='{effective_occasion or 'Everyday'}', TimeOfDay='{tod_label}', Temp={temp_f}F, "
+            f"for each outfit below tailored to: Occasion='{effective_occasion or 'Everyday'}', TimeOfDay='{tod_label}', Temp={temp_prompt_str}, "
             f"Weather={condition}, Trend='{TREND_PROFILES.get(trend, TREND_PROFILES['balanced'])['label']}'.\n"
             + (f"{about_me_text}\n" if about_me_text else "")
             + (
@@ -658,7 +1326,7 @@ def recommend_outfits(
         if not o.get("stylist_note"):
             pieces_str = " + ".join(i["name"] for i in o["items"][:3])
             o["stylist_note"] = (
-                f"{o['harmony_type']}: {pieces_str} balances color, {tod_label.lower()} {temp_f}°F comfort, "
+                f"{o['harmony_type']}: {pieces_str} balances color, {tod_label.lower()} {safe_temp}°F comfort, "
                 f"and {TREND_PROFILES.get(trend, TREND_PROFILES['balanced'])['label']} proportions."
             )
         o["rank"] = idx + 1
@@ -670,6 +1338,7 @@ def recommend_outfits(
         "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
         "about_me_applied": bool(about_me_text or has_photo_vision),
         "used_profile_photo_vision": bool(has_photo_vision and ai_source_used),
+        "cycled_all": cycled_all,
     }
     if ai_source_used:
         out_res["ai_source"] = ai_source_used

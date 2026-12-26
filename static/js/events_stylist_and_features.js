@@ -23,6 +23,7 @@ import {
   DRIVE_RENAME_DEFERRED_KEY,
   WARDROBE_PLACEHOLDER_IMG,
   actions,
+  buildLightWardrobe,
   esc,
   fToInputTemp,
   getActiveKeyModalProvider,
@@ -35,6 +36,7 @@ import {
   sessionErrorLog,
   showGlobalErrorToast,
   state,
+  stripGarmentImages,
   toDisplayTemp,
   toast,
   uid,
@@ -258,7 +260,7 @@ export function attachCityAutocomplete(inputEl, listEl, onSelected) {
  * @returns {Object} Lightweight serializable trip plan object.
  */
 export function serializeTripPlan(plan) {
-  const stripItem = ({ image_data, back_image_data, ...meta }) => meta;
+  const stripItem = stripGarmentImages;
   return {
     id: plan.savedTripId || uid(),
     created_at: plan.created_at || new Date().toISOString(),
@@ -1183,7 +1185,7 @@ export function bindStylistAndFeatureEvents() {
     btn.disabled = true;
     btn.textContent = "Finding New Pieces...";
     try {
-      const lightWardrobe = state.wardrobe.map(({ image_data, back_image_data, ...meta }) => meta);
+      const lightWardrobe = buildLightWardrobe(state.wardrobe);
       const data = await api("/api/suggest-pieces", {
         method: "POST",
         body: JSON.stringify({
@@ -1227,7 +1229,7 @@ export function bindStylistAndFeatureEvents() {
     btn.textContent = "Building Packing Plan...";
     try {
       const selectedOccs = $$("#trip-occasion-pills .pill.active").map((p) => p.dataset.tripOcc).filter(Boolean);
-      const lightWardrobe = state.wardrobe.map(({ image_data, back_image_data, ...meta }) => meta);
+      const lightWardrobe = buildLightWardrobe(state.wardrobe);
       const plan = await api("/api/trip-plan", {
         method: "POST",
         body: JSON.stringify({
@@ -1647,7 +1649,12 @@ export function bindStylistAndFeatureEvents() {
     }
     const swapBtn = e.target.closest("[data-swap-outfit]");
     if (swapBtn) {
-      openSwapModal(Number(swapBtn.dataset.swapOutfit), swapBtn.dataset.swapCat);
+      openSwapModal(
+        Number(swapBtn.dataset.swapOutfit),
+        swapBtn.dataset.swapCat,
+        swapBtn.dataset.swapItemId || null,
+        swapBtn.dataset.swapRole || ""
+      );
       return;
     }
     const logBtn = e.target.closest("[data-log-stylist-outfit]");

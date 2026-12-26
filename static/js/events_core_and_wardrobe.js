@@ -875,6 +875,9 @@ export function bindCoreAndWardrobeEvents() {
     $("#edit-new-subcat-wrap").classList.add("hidden");
     populateSubcategorySelect($("#edit-subcategory"), newCat, "");
     syncEditCategoryMetadataFields(newCat);
+    if (newCat !== "tops" && $("#edit-layer-role")) {
+      $("#edit-layer-role").value = "";
+    }
     if (!categoryUsesFit(newCat) && $("#edit-fabric").value.trim() === "Cotton") {
       $("#edit-fabric").value = getDefaultMaterial(newCat);
     } else if (categoryUsesFit(newCat) && $("#edit-fabric").value.trim() === "Leather") {
@@ -1120,6 +1123,7 @@ export function bindCoreAndWardrobeEvents() {
       pattern: $("#edit-pattern").value.trim(),
       fabric: $("#edit-fabric").value.trim() || getDefaultMaterial(cat),
       fit: categoryUsesFit(cat) ? $("#edit-fit").value : "",
+      layer_role: cat === "tops" ? ($("#edit-layer-role")?.value || "") : "",
       formality: Number($("#edit-formality").value),
       temp_min_f: inputTempToF($("#edit-tmin").value),
       temp_max_f: inputTempToF($("#edit-tmax").value),

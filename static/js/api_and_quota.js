@@ -65,7 +65,13 @@ export async function api(path, options = {}) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const errMsg = data.error || `Request failed (${res.status})`;
+    const statusHint =
+      res.status === 413
+        ? "Request payload was too large (413)."
+        : res.status === 503
+        ? "Service temporarily unavailable (503) — please retry in a moment."
+        : `Request failed (${res.status})`;
+    const errMsg = data.error || statusHint;
     recordSessionError({
       kind: "api",
       label: `API ${res.status}`,

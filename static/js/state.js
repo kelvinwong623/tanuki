@@ -346,6 +346,8 @@ export const state = {
   calendarScanState: null,
   trends: [],
   recommendations: [],
+  lastStylistQueryKey: "",
+  seenStylistSignatures: [],
   activeView: "wardrobe",
   catFilter: "all",
   subcatFilter: "all",
@@ -641,3 +643,39 @@ export function setActiveKeyModalProvider(provider) {
 
 /** Cross-module action registry for late-bound UI callbacks (prevents circular module coupling). */
 export const actions = {};
+
+/**
+ * Strips bulky base64/data-URL image fields from a single wardrobe item so API requests stay tiny.
+ * @param {Object} item - Wardrobe garment object.
+ * @returns {Object} Lightweight metadata copy safe for JSON POST payloads and compact storage.
+ */
+export function stripGarmentImages(item) {
+  if (!item || typeof item !== "object") return {};
+  const out = {};
+  for (const [k, v] of Object.entries(item)) {
+    if (
+      k === "image_data" ||
+      k === "back_image_data" ||
+      k === "original_image_data" ||
+      k === "original_back_image_data" ||
+      k === "studio_image_data" ||
+      k === "cutout_image_data"
+    ) {
+      continue;
+    }
+    if (typeof v === "string" && v.startsWith("data:") && v.length > 256) {
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Converts a full wardrobe array into compact metadata-only objects for stylist, trip, and suggester API calls.
+ * @param {Array<Object>} [wardrobe=[]] - Full wardrobe items stored in browser state.
+ * @returns {Array<Object>} Array of image-free garment metadata objects.
+ */
+export function buildLightWardrobe(wardrobe = []) {
+  return (Array.isArray(wardrobe) ? wardrobe : []).map(stripGarmentImages);
+}

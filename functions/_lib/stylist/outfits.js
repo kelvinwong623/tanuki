@@ -101,6 +101,172 @@ export function formatAboutMePromptBlock(raw) {
 }
 
 /**
+ * Parse a numeric input safely into an integer, falling back to `defaultVal` when invalid.
+ * @param {unknown} val - Value expected to represent a number.
+ * @param {number} defaultVal - Fallback integer returned when parsing fails.
+ * @returns {number} Rounded integer value or `defaultVal`.
+ */
+function safeInt(val, defaultVal) {
+  if (val === null || val === undefined || val === "" || typeof val === "boolean") return defaultVal;
+  const num = Number(val);
+  return Number.isFinite(num) ? Math.round(num) : defaultVal;
+}
+
+/**
+ * Check whether a wardrobe garment is shorts or a skort in the bottoms category.
+ * @param {Record<string, any>} item - Wardrobe item object.
+ * @returns {boolean} `true` when the piece represents shorts/bermudas/boardshorts/jorts/skort.
+ */
+function isShortsBottom(item) {
+  if (item?.category !== "bottoms") return false;
+  const text = `${item.name || ""} ${item.subcategory || ""}`.toLowerCase();
+  return /\b(shorts?|bermuda|boardshorts?|sweatshorts?|jorts|skort)\b/.test(text);
+}
+
+/**
+ * Check whether a wardrobe garment is an open-toe sandal, slide, flip-flop, or espadrille.
+ * @param {Record<string, any>} item - Wardrobe item object.
+ * @returns {boolean} `true` when the piece represents open-toe footwear.
+ */
+function isOpenSandal(item) {
+  if (item?.category !== "shoes") return false;
+  const text = `${item.name || ""} ${item.subcategory || ""}`.toLowerCase();
+  return /\b(sandals?|slides?|flip[\s-]?flops?|espadrilles?)\b/.test(text);
+}
+
+/**
+ * Check whether a wardrobe garment is a sleeveless top such as a tank or camisole.
+ * @param {Record<string, any>} item - Wardrobe item object.
+ * @returns {boolean} `true` when the piece represents a sleeveless top.
+ */
+function isSleevelessTop(item) {
+  if (item?.category !== "tops") return false;
+  const text = `${item.name || ""} ${item.subcategory || ""}`.toLowerCase();
+  return /\b(tank|camisole|sleeveless|halter|tube\s+top)\b/.test(text);
+}
+
+/**
+ * Infer or return the explicit layering role (`"base"`, `"midlayer"`, `"both"`, or `"solo"`) for a top.
+ * Non-`"tops"` items always return `""`.
+ * @param {Record<string, any>|null|undefined} item - Wardrobe garment item.
+ * @returns {string} Layer role string (`"base"`, `"midlayer"`, `"both"`, `"solo"`, or `""` for non-tops).
+ */
+export function inferTopLayerRole(item) {
+  if (!item || item.category !== "tops") return "";
+  const explicit = String(item?.layer_role || "").trim().toLowerCase();
+  if (explicit === "base" || explicit === "midlayer" || explicit === "both" || explicit === "solo") {
+    return explicit;
+  }
+  const text = `${item.subcategory || ""} ${item.name || ""} ${item.fabric || ""}`.toLowerCase();
+  const midlayerKeywords = [
+    "sweater",
+    "cardigan",
+    "hoodie",
+    "sweatshirt",
+    "pullover",
+    "quarter-zip",
+    "half-zip",
+    "fleece",
+    "jumper",
+    "vest",
+    "knit top",
+    "cashmere knit",
+    "merino knit",
+    "cable knit",
+    "shacket",
+    "overshirt",
+  ];
+  if (midlayerKeywords.some((k) => text.includes(k))) return "midlayer";
+
+  const bothKeywords = ["flannel", "button-up", "button down", "oxford", "turtleneck", "mock neck"];
+  if (
+    bothKeywords.some((k) => text.includes(k)) ||
+    (/\bshirt\b/.test(text) &&
+      !text.includes("t-shirt") &&
+      !/\btees?\b/.test(text) &&
+      !text.includes("sweatshirt"))
+  ) {
+    return "both";
+  }
+
+  const baseKeywords = [
+    "t-shirt",
+    "tee",
+    "tank",
+    "camisole",
+    "polo",
+    "henley",
+    "long-sleeve",
+    "thermal",
+    "blouse",
+  ];
+  if (baseKeywords.some((k) => text.includes(k))) return "base";
+
+  return "base";
+}
+
+/**
+ * Check whether two top garments form a valid base + midlayer layering pair.
+ * @param {Record<string, any>|null|undefined} baseTop - Candidate inner base top garment.
+ * @param {Record<string, any>|null|undefined} midTop - Candidate outer midlayer top garment.
+ * @returns {boolean} `true` when the pair has distinct IDs, neither is `"solo"`, and roles layer cleanly.
+ */
+function isValidTopLayerPair(baseTop, midTop) {
+  if (!baseTop || !midTop || baseTop.id === midTop.id) return false;
+  const baseRole = inferTopLayerRole(baseTop);
+  const midRole = inferTopLayerRole(midTop);
+  if (!baseRole || !midRole || baseRole === "solo" || midRole === "solo") return false;
+  return (
+    (baseRole === "base" && (midRole === "midlayer" || midRole === "both")) ||
+    (baseRole === "both" && midRole === "midlayer")
+  );
+}
+
+/**
+ * Estimate feels-like temperature factoring in wind chill and evening/night cooling.
+ * @param {number} tempF - Ambient temperature in degrees Fahrenheit.
+ * @param {string} condition - Weather condition keyword.
+ * @param {string} [timeOfDay="all_day"] - Time-of-day selector.
+ * @returns {number} Adjusted effective temperature in degrees Fahrenheit.
+ */
+function effectiveTempF(tempF, condition, timeOfDay = "all_day") {
+  let eff = safeInt(tempF, 68);
+  const cond = String(condition || "mild").toLowerCase();
+  const tod = String(timeOfDay || "all_day").toLowerCase();
+  if (cond.includes("wind") && eff <= 65) eff -= 5;
+  if ((tod === "night" || tod === "evening") && eff <= 65) eff -= 3;
+  return eff;
+}
+
+/**
+ * Check whether free-text occasion refers to a winter or cold-season holiday gathering.
+ * @param {string} occasion - Free-text occasion description.
+ * @returns {boolean} `true` when winter holiday keywords appear.
+ */
+function isWinterHolidayOccasion(occasion) {
+  const low = String(occasion || "").toLowerCase();
+  return ["christmas", "xmas", "holiday", "thanksgiving", "new year", "hanukkah", "festive"].some((k) =>
+    low.includes(k)
+  );
+}
+
+/**
+ * Build a deterministic signature identifying an outfit's core garment IDs.
+ * @param {Array<Record<string, any>>} items - Garments forming an outfit candidate.
+ * @returns {string} Comma-separated sorted IDs of tops/bottoms/dresses (or all items as fallback).
+ */
+function outfitCoreSignature(items) {
+  let core = items
+    .filter((i) => i.category === "tops" || i.category === "bottoms" || i.category === "dresses")
+    .map((i) => String(i.id || ""))
+    .sort();
+  if (!core.length) {
+    core = items.map((i) => String(i.id || "")).sort();
+  }
+  return core.join(",");
+}
+
+/**
  * Infer target formality score, label, and preferred style tags for a free-text occasion.
  * @param {string} occasion - Occasion name or prompt.
  * @returns {[number, string, string[]]} Tuple of `[targetFormality, displayLabel, styleTags]`.
@@ -111,6 +277,7 @@ function inferOccasionTarget(occasion) {
   const mapping = [
     [["wedding", "gala", "cocktail", "black tie", "formal", "ceremony"], 4.6, "Formal / Special Event", ["formal", "elevated", "tailored"]],
     [["interview", "presentation", "client", "boardroom", "conference", "work", "office", "business"], 3.6, "Work / Smart Tailored", ["tailored", "smart", "classic", "minimal"]],
+    [["christmas", "xmas", "holiday", "thanksgiving", "new year", "hanukkah", "festive", "party", "celebration", "reception", "gathering", "family", "birthday", "banquet"], 3.2, "Holiday / Party Gathering", ["elevated", "classic", "smart", "cozy", "layered", "tailored"]],
     [["date", "dinner", "gallery", "museum", "theater", "bar", "night out", "anniversary"], 3.2, "Date / Evening Out", ["elevated", "chic", "date", "tailored"]],
     [["brunch", "coffee", "lunch", "shopping", "casual", "hangout", "weekend", "walk"], 2.0, "Casual Daytime", ["casual", "everyday", "90s", "relaxed"]],
     [["gym", "workout", "run", "hike", "errand", "flight", "travel", "airport"], 1.3, "Active / Travel Comfort", ["athleisure", "sporty", "comfort", "utility", "travel"]],
@@ -123,35 +290,56 @@ function inferOccasionTarget(occasion) {
 }
 
 /**
- * Score how well an outfit combination matches temperature and weather conditions (0-24 pts).
+ * Score how well an outfit combination matches temperature, wind/rain, and time of day (0-24 pts).
  * @param {Array<Record<string, any>>} items - Garments in the candidate outfit.
  * @param {number} tempF - Ambient temperature in degrees Fahrenheit.
  * @param {string} condition - Weather condition keyword (`mild`, `rainy`, `snowy`, `windy`, `hot`, `humid`).
+ * @param {string} [timeOfDay="all_day"] - Time-of-day selector for evening/night cooling.
  * @returns {[number, string[]]} Tuple of `[weatherScore, stylingTips]`.
  */
-function scoreWeatherFit(items, tempF, condition) {
+function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day") {
   let score = 16;
   const tips = [];
   const cond = String(condition || "mild").toLowerCase();
+  const effTemp = effectiveTempF(tempF, cond, timeOfDay);
   const hasOuter = items.some((i) => i.category === "outerwear");
-  const allWeatherTags = new Set(items.flatMap((i) => i.weather_tags || []));
+  const allWeatherTags = new Set(items.flatMap((i) => (i.weather_tags || []).map((t) => String(t).toLowerCase())));
   const allText = items.map((i) => `${i.name || ""} ${i.subcategory || ""} ${i.fabric || ""}`.toLowerCase()).join(" ");
 
   let inRange = 0;
   for (const it of items) {
-    const tmin = Number(it.temp_min_f ?? 45);
-    const tmax = Number(it.temp_max_f ?? 82);
-    if (tmin - 5 <= tempF && tempF <= tmax + 5) inRange += 1;
-    else if (tempF < tmin - 12 || tempF > tmax + 12) score -= 3.5;
+    const tmin = safeInt(it.temp_min_f ?? 45, 45);
+    const tmax = safeInt(it.temp_max_f ?? 82, 82);
+    if (tmin - 5 <= effTemp && effTemp <= tmax + 5) inRange += 1;
+    else if (effTemp < tmin - 14) score -= 8;
+    else if (effTemp < tmin - 6) score -= 5;
+    else if (effTemp > tmax + 12) score -= 4;
+
+    const seasons = (it.seasons || []).map((s) => String(s).toLowerCase());
+    if (effTemp <= 55 && seasons.length === 1 && seasons[0] === "summer") score -= 5;
   }
   if (items.length) score += (inRange / items.length) * 4;
 
-  if (tempF <= 58) {
+  if (effTemp <= 62) {
+    if (items.some(isShortsBottom)) score -= effTemp <= 55 ? 18 : 14;
+    if (items.some(isOpenSandal)) score -= 10;
+    if (items.some(isSleevelessTop)) score -= hasOuter ? 3 : 8;
+  }
+
+  if (effTemp <= 58) {
     if (hasOuter) {
       score += 3.5;
       tips.push(`Thermal Layering: Outerwear included for ${tempF}°F temperatures.`);
     } else score -= 5;
-  } else if (tempF >= 78) {
+    if (
+      effTemp <= 55 &&
+      ["wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated", "windproof"].some(
+        (k) => allText.includes(k) || allWeatherTags.has(k)
+      )
+    ) {
+      score += 2.5;
+    }
+  } else if (effTemp >= 78) {
     if (hasOuter) score -= 5.5;
     if (allWeatherTags.has("breathable") || ["linen", "cotton", "short"].some((f) => allText.includes(f))) {
       score += 3;
@@ -159,19 +347,29 @@ function scoreWeatherFit(items, tempF, condition) {
     }
   }
 
-  if (cond === "rainy" || cond === "snowy") {
+  const tops = items.filter((i) => i.category === "tops");
+  if (tops.length >= 2 && isValidTopLayerPair(tops[0], tops[1])) {
+    if (effTemp <= 62) {
+      score += 3;
+      tips.push("Smart Top Layering: Base layer paired under midlayer for comfortable warmth.");
+    } else if (effTemp >= 76) {
+      score -= 5;
+    }
+  }
+
+  if (cond.includes("rain") || cond.includes("snow")) {
     if (allWeatherTags.has("waterproof") || allWeatherTags.has("water-resistant")) {
       score += 3.5;
       tips.push(`Weather Protection: Water-resistant piece selected for ${cond} conditions.`);
     } else if (hasOuter) score += 1;
     else score -= 4;
-    if (allText.includes("sandal") || allText.includes("suede")) score -= 5;
-  } else if (cond === "windy") {
+    if (items.some(isOpenSandal) || allText.includes("suede")) score -= 5;
+  } else if (cond.includes("wind")) {
     if (allWeatherTags.has("windproof") || hasOuter) {
       score += 2.5;
       tips.push("Wind-Ready Layer: Outer layer blocks wind chill.");
     }
-  } else if (cond === "hot" || cond === "humid") {
+  } else if (cond.includes("hot") || cond.includes("humid")) {
     if (allText.includes("wool") || allText.includes("fleece")) score -= 6;
     else if (allWeatherTags.has("breathable")) score += 2.5;
   }
@@ -187,16 +385,31 @@ function scoreWeatherFit(items, tempF, condition) {
  */
 function scoreOccasionFit(items, occasion) {
   const [targetForm, occLabel, occTags] = inferOccasionTarget(occasion);
-  const formalities = items.map((i) => Number(i.formality ?? 2));
+  const formalities = items.map((i) => safeInt(i.formality ?? 2, 2));
   const avgForm = formalities.reduce((a, b) => a + b, 0) / formalities.length;
   let score = Math.max(4, 15 - Math.abs(avgForm - targetForm) * 4);
   const spread = Math.max(...formalities) - Math.min(...formalities);
   if (spread >= 3) score -= 3.5;
   else if (spread <= 1) score += 2.5;
 
-  const itemTags = new Set(items.flatMap((i) => (i.style_tags || []).map((t) => t.toLowerCase())));
+  const itemTags = new Set(items.flatMap((i) => (i.style_tags || []).map((t) => String(t).toLowerCase())));
   const overlap = occTags.filter((t) => itemTags.has(t)).length;
   score += Math.min(3, overlap * 1.2);
+
+  const winterHoliday = isWinterHolidayOccasion(occasion);
+  if (targetForm >= 3.0) {
+    if (items.some(isShortsBottom)) score -= winterHoliday ? 10 : 8;
+    if (items.some(isOpenSandal)) score -= winterHoliday ? 10 : 8;
+  }
+  if (
+    winterHoliday &&
+    items.some((i) => {
+      const seasons = (i.seasons || []).map((s) => String(s).toLowerCase());
+      return seasons.length === 1 && seasons[0] === "summer";
+    })
+  ) {
+    score -= 4;
+  }
 
   return [
     Math.round(Math.max(0, Math.min(20, score)) * 10) / 10,
@@ -212,10 +425,10 @@ function scoreOccasionFit(items, occasion) {
 function scoreProportionTexture(items) {
   let score = 6;
   const tips = [];
-  const byCat = Object.fromEntries(items.map((i) => [i.category, i]));
-  const top = byCat.tops;
-  const bottom = byCat.bottoms;
-  const outer = byCat.outerwear;
+  const tops = items.filter((i) => i.category === "tops");
+  const top = tops.length ? tops[tops.length - 1] : null;
+  const bottom = items.find((i) => i.category === "bottoms") || null;
+  const outer = items.find((i) => i.category === "outerwear") || null;
 
   if (top && bottom) {
     const tf = String(top.fit || "Regular").toLowerCase();
@@ -260,20 +473,127 @@ function scoreTrendFit(items, trendKey) {
 }
 
 /**
- * Build per-category alternative swap candidates for an outfit combination.
- * @param {Array<Record<string, any>>} combo - Selected outfit pieces.
- * @param {Record<string, Array<Record<string, any>>>} byCat - Wardrobe grouped by category.
- * @returns {Record<string, Array<Record<string, any>>>} Swap candidate lists keyed by category.
+ * Filter and rank every wardrobe item in a single category by weather, occasion, and trend fit.
+ * @param {object} params - Ranking options.
+ * @param {Array<Record<string, any>>} params.items - Full category item list.
+ * @param {string} params.category - Canonical category name.
+ * @param {number} params.effTemp - Effective feels-like temperature in Fahrenheit.
+ * @param {string} params.condition - Lowercase weather condition string.
+ * @param {number} params.targetForm - Target formality score (1-5).
+ * @param {string[]} params.occTags - Preferred occasion style tags.
+ * @param {string} params.trendKey - Trend profile key.
+ * @param {string|null} [params.anchorId=null] - Optional anchored piece ID pinned first.
+ * @param {Set<string>|null} [params.excludeItemIds=null] - Optional IDs gently deprioritized for rotation.
+ * @param {boolean} [params.isWinterHoliday=false] - Whether winter/holiday keywords were detected.
+ * @returns {Array<Record<string, any>>} Weather/occasion-ranked category pool.
  */
-function buildSwapOptions(combo, byCat) {
+function rankCategoryPool({
+  items,
+  category,
+  effTemp,
+  condition,
+  targetForm,
+  occTags,
+  trendKey,
+  anchorId = null,
+  excludeItemIds = null,
+  isWinterHoliday = false,
+}) {
+  if (!items.length) return [];
+  const excludedIds = excludeItemIds || new Set();
+  const profile = TREND_PROFILES[trendKey] || TREND_PROFILES.balanced;
+  const disqualifyShorts = effTemp <= 60 || targetForm >= 3.0 || isWinterHoliday;
+  const disqualifySandals =
+    effTemp <= 60 || targetForm >= 3.0 || isWinterHoliday || condition.includes("rain") || condition.includes("snow");
+  const disqualifySleeveless = effTemp <= 58;
+
+  const isDisqualified = (it) => {
+    if (anchorId && it.id === anchorId) return false;
+    if (category === "bottoms" && disqualifyShorts && isShortsBottom(it)) return true;
+    if (category === "shoes" && disqualifySandals && isOpenSandal(it)) return true;
+    if (category === "tops" && disqualifySleeveless && isSleevelessTop(it)) return true;
+    return false;
+  };
+
+  const eligible = items.filter((it) => !isDisqualified(it));
+  const pool = eligible.length ? eligible : [...items];
+
+  const itemScore = (it) => {
+    if (anchorId && it.id === anchorId) return 1000;
+    let s = 0;
+    const tmin = safeInt(it.temp_min_f ?? 45, 45);
+    const tmax = safeInt(it.temp_max_f ?? 82, 82);
+    if (tmin - 5 <= effTemp && effTemp <= tmax + 5) s += 8;
+    else if (effTemp < tmin - 14) s -= 12;
+    else if (effTemp < tmin - 6) s -= 7;
+    else if (effTemp > tmax + 12) s -= 6;
+
+    const seasons = (it.seasons || []).map((x) => String(x).toLowerCase());
+    if ((effTemp <= 55 || isWinterHoliday) && seasons.length === 1 && seasons[0] === "summer") s -= 8;
+    else if (effTemp <= 55 && (seasons.includes("winter") || seasons.includes("fall"))) s += 3;
+    else if (effTemp >= 78 && seasons.includes("summer")) s += 3;
+
+    if (effTemp <= 62 || isWinterHoliday) {
+      if (isShortsBottom(it)) s -= 20;
+      if (isOpenSandal(it)) s -= 14;
+      if (isSleevelessTop(it)) s -= 6;
+    }
+
+    const form = safeInt(it.formality ?? 2, 2);
+    s += Math.max(-4, 5 - Math.abs(form - targetForm) * 2.2);
+
+    const tags = new Set((it.style_tags || []).map((t) => String(t).toLowerCase()));
+    const wtags = new Set((it.weather_tags || []).map((t) => String(t).toLowerCase()));
+    const text = `${it.name || ""} ${it.subcategory || ""} ${it.fabric || ""}`.toLowerCase();
+    s += Math.min(3, occTags.filter((t) => tags.has(t)).length * 1.1);
+    if (profile.preferred_tags.some((pt) => tags.has(pt))) s += 1;
+    if (profile.preferred_fits.includes(String(it.fit || "").toLowerCase())) s += 0.6;
+
+    if ((condition.includes("rain") || condition.includes("snow")) && (wtags.has("waterproof") || wtags.has("water-resistant"))) s += 4;
+    if (condition.includes("wind") && wtags.has("windproof")) s += 3;
+    if (
+      effTemp <= 55 &&
+      ["wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated"].some((k) => text.includes(k))
+    ) {
+      s += 2.5;
+    }
+    if (excludedIds.has(it.id)) s -= 1.5;
+    return s;
+  };
+
+  return pool.sort((a, b) => itemScore(b) - itemScore(a));
+}
+
+/**
+ * Build per-category alternative swap candidates ranked by weather and occasion suitability.
+ * @param {Array<Record<string, any>>} combo - Selected outfit pieces.
+ * @param {Record<string, Array<Record<string, any>>>} byCat - Full wardrobe grouped by category.
+ * @param {Record<string, Array<Record<string, any>>>|null} [rankedByCat=null] - Ranked pools placed ahead of remaining items.
+ * @returns {Record<string, Array<Record<string, any>>>} Up to 24 swap candidates keyed by category.
+ */
+function buildSwapOptions(combo, byCat, rankedByCat = null) {
   const selectedIds = new Set(combo.map((i) => i.id));
   const swaps = {};
   for (const it of combo) {
     const cat = it.category;
-    const alts = (byCat[cat] || []).filter((cand) => !selectedIds.has(cand.id));
-    swaps[cat] = alts.slice(0, 8).map((a) => ({
+    const ordered = [];
+    const seen = new Set(selectedIds);
+    for (const cand of rankedByCat?.[cat] || []) {
+      if (!seen.has(cand.id)) {
+        ordered.push(cand);
+        seen.add(cand.id);
+      }
+    }
+    for (const cand of byCat[cat] || []) {
+      if (!seen.has(cand.id)) {
+        ordered.push(cand);
+        seen.add(cand.id);
+      }
+    }
+    swaps[cat] = ordered.slice(0, 24).map((a) => ({
       id: a.id,
       name: a.name,
+      subcategory: a.subcategory || "",
       colors: extractItemColors(a),
       primary_color: a.primary_color || "",
       primary_hex: a.primary_hex || "#3F3F46",
@@ -284,7 +604,7 @@ function buildSwapOptions(combo, byCat) {
 }
 
 /**
- * Enumerate and score outfit combinations from a wardrobe against weather, occasion, and trend rules.
+ * Enumerate and score outfit combinations using full-closet filtering and two-stage scoring.
  * @param {object} [params={}] - Scoring inputs.
  * @param {Array<Record<string, any>>} [params.wardrobe=[]] - User wardrobe items.
  * @param {string} [params.occasion=""] - Target occasion string.
@@ -292,7 +612,9 @@ function buildSwapOptions(combo, byCat) {
  * @param {string} [params.condition="mild"] - Weather condition keyword.
  * @param {string} [params.trend="balanced"] - Trend profile key.
  * @param {string|null} [params.anchorItemId=null] - Optional piece ID that must appear in every outfit.
- * @returns {{scored: Array<Record<string, any>>, byCat: Record<string, Array<Record<string, any>>>}} Ranked candidates and category index.
+ * @param {string} [params.timeOfDay="all_day"] - Time-of-day selector.
+ * @param {Set<string>|null} [params.excludeItemIds=null] - Optional item IDs to deprioritize during repeat rotation.
+ * @returns {{scored: Array<Record<string, any>>, byCat: Record<string, Array<Record<string, any>>>, rankedByCat: Record<string, Array<Record<string, any>>>}} Ranked candidates, full category pools, and ranked pools.
  */
 export function buildScoredOutfitCandidates({
   wardrobe = [],
@@ -301,47 +623,194 @@ export function buildScoredOutfitCandidates({
   condition = "mild",
   trend = "balanced",
   anchorItemId = null,
+  timeOfDay = "all_day",
+  excludeItemIds = null,
 }) {
   const byCat = Object.fromEntries(CATEGORIES.map((c) => [c, []]));
   for (const item of wardrobe) {
+    if (!item || typeof item !== "object") continue;
     const cat = item.category || "tops";
     if (byCat[cat]) byCat[cat].push(item);
   }
 
-  const anchorItem = wardrobe.find((i) => i.id === anchorItemId) || null;
-  const needOuter = tempF <= 62 || ["rainy", "snowy", "windy"].includes(String(condition).toLowerCase());
-  let outerChoices =
-    needOuter && byCat.outerwear.length ? byCat.outerwear : [null, ...byCat.outerwear.slice(0, 4)];
-  if (tempF >= 78 && !["rainy", "windy"].includes(String(condition).toLowerCase())) {
-    outerChoices = [null];
-  }
-  const shoeChoices = byCat.shoes.length ? byCat.shoes : [null];
-  const accChoices = [null, ...byCat.accessories.slice(0, 3)];
+  const anchorItem = wardrobe.find((i) => i && i.id === anchorItemId) || null;
+  const anchorId = anchorItem ? anchorItem.id : null;
+  const condLow = String(condition || "mild").toLowerCase();
+  const safeTemp = safeInt(tempF, 68);
+  const effTemp = effectiveTempF(safeTemp, condLow, timeOfDay);
+  const [targetForm, _occLabel, occTags] = inferOccasionTarget(occasion);
+  const winterHoliday = isWinterHolidayOccasion(occasion);
 
-  let candidates = [];
-  if (byCat.tops.length && byCat.bottoms.length) {
-    for (const top of byCat.tops.slice(0, 10)) {
-      for (const bottom of byCat.bottoms.slice(0, 10)) {
-        for (const outer of outerChoices.slice(0, 5)) {
-          for (const shoe of shoeChoices.slice(0, 5)) {
-            for (const acc of accChoices.slice(0, 3)) {
-              const combo = [top, bottom];
-              if (outer) combo.push(outer);
-              if (shoe) combo.push(shoe);
-              if (acc) combo.push(acc);
-              candidates.push(combo);
-            }
-          }
+  const rankedByCat = Object.fromEntries(
+    CATEGORIES.map((c) => [
+      c,
+      rankCategoryPool({
+        items: byCat[c],
+        category: c,
+        effTemp,
+        condition: condLow,
+        targetForm,
+        occTags,
+        trendKey: trend,
+        anchorId,
+        excludeItemIds,
+        isWinterHoliday: winterHoliday,
+      }),
+    ])
+  );
+
+  const needOuter = effTemp <= 62 || ["rain", "snow", "wind"].some((k) => condLow.includes(k));
+  let outerChoices;
+  if (anchorItem && anchorItem.category === "outerwear") {
+    outerChoices = [anchorItem];
+  } else if (effTemp >= 78 && !condLow.includes("rain") && !condLow.includes("wind")) {
+    outerChoices = [null];
+  } else if (needOuter && rankedByCat.outerwear.length) {
+    outerChoices = rankedByCat.outerwear.slice(0, 5);
+  } else {
+    outerChoices = [null, ...rankedByCat.outerwear.slice(0, 4)];
+  }
+  const shoeChoices =
+    anchorItem && anchorItem.category === "shoes"
+      ? [anchorItem]
+      : rankedByCat.shoes.length
+      ? rankedByCat.shoes.slice(0, 5)
+      : [null];
+  const accChoices =
+    anchorItem && anchorItem.category === "accessories"
+      ? [anchorItem]
+      : [null, ...rankedByCat.accessories.slice(0, 3)];
+
+  let coreScored = [];
+  if (rankedByCat.tops.length && rankedByCat.bottoms.length) {
+    const tops =
+      anchorItem && anchorItem.category === "tops" ? [anchorItem] : rankedByCat.tops.slice(0, 14);
+    const bottoms =
+      anchorItem && anchorItem.category === "bottoms" ? [anchorItem] : rankedByCat.bottoms.slice(0, 12);
+    for (const top of tops) {
+      for (const bottom of bottoms) {
+        const core = [top, bottom];
+        const cScore = evaluatePaletteHarmony(core).score;
+        const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay);
+        const [occS] = scoreOccasionFit(core, occasion);
+        const [propS] = scoreProportionTexture(core);
+        coreScored.push([cScore + wxS + occS + propS, core]);
+      }
+    }
+  }
+  const allowTwoTops =
+    effTemp < 74 &&
+    (effTemp <= 66 || ["preppy-layered", "90s-relaxed", "utility-earth"].includes(trend) || winterHoliday);
+  if (allowTwoTops && rankedByCat.tops.length >= 2 && rankedByCat.bottoms.length) {
+    const topPool = rankedByCat.tops.slice(0, 12);
+    if (anchorItem && anchorItem.category === "tops" && !topPool.some((t) => t.id === anchorItem.id)) {
+      topPool.unshift(anchorItem);
+    }
+    const baseTops = [];
+    const midTops = [];
+    for (const t of topPool) {
+      const role = inferTopLayerRole(t);
+      if ((role === "base" || role === "both") && baseTops.length < 6) baseTops.push(t);
+      if ((role === "midlayer" || role === "both") && midTops.length < 6) midTops.push(t);
+    }
+    const layerBottoms =
+      anchorItem && anchorItem.category === "bottoms" ? [anchorItem] : rankedByCat.bottoms.slice(0, 10);
+    for (const baseTop of baseTops) {
+      for (const midTop of midTops) {
+        if (!isValidTopLayerPair(baseTop, midTop)) continue;
+        if (
+          anchorItem &&
+          anchorItem.category === "tops" &&
+          baseTop.id !== anchorItem.id &&
+          midTop.id !== anchorItem.id
+        ) {
+          continue;
+        }
+        for (const bottom of layerBottoms) {
+          const core = [baseTop, midTop, bottom];
+          const cScore = evaluatePaletteHarmony(core).score;
+          const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay);
+          const [occS] = scoreOccasionFit(core, occasion);
+          const [propS] = scoreProportionTexture(core);
+          coreScored.push([cScore + wxS + occS + propS, core]);
         }
       }
     }
   }
-  if (byCat.dresses.length) {
-    for (const dress of byCat.dresses.slice(0, 8)) {
-      for (const outer of outerChoices.slice(0, 5)) {
-        for (const shoe of shoeChoices.slice(0, 5)) {
-          for (const acc of accChoices.slice(0, 3)) {
-            const combo = [dress];
+  if (rankedByCat.dresses.length) {
+    const dresses =
+      anchorItem && anchorItem.category === "dresses" ? [anchorItem] : rankedByCat.dresses.slice(0, 10);
+    for (const dress of dresses) {
+      const core = [dress];
+      const cScore = evaluatePaletteHarmony(core).score;
+      const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay);
+      const [occS] = scoreOccasionFit(core, occasion);
+      coreScored.push([cScore + wxS + occS + 5, core]);
+    }
+  }
+  if (anchorItem && ["tops", "bottoms", "dresses"].includes(anchorItem.category)) {
+    const anchoredCores = coreScored.filter(([, core]) => core.some((it) => it.id === anchorItem.id));
+    if (anchoredCores.length) coreScored = anchoredCores;
+  }
+
+  coreScored.sort((a, b) => b[0] - a[0]);
+  const selectedCores = [];
+  if (coreScored.length) {
+    const isLayeredCore = (core) => core.filter((i) => i.category === "tops").length >= 2;
+    const coreTopKey = (core) =>
+      core
+        .filter((i) => i.category === "tops")
+        .map((i) => i.id)
+        .sort()
+        .join("+");
+    const topCounts = new Map();
+    const bottomCounts = new Map();
+    const usedCoreSigs = new Set();
+
+    const addDiverse = (pool, maxTotal) => {
+      for (const [, core] of pool) {
+        if (selectedCores.length >= maxTotal) break;
+        const sig = outfitCoreSignature(core);
+        if (usedCoreSigs.has(sig)) continue;
+        const topKey = coreTopKey(core);
+        const bId = core.find((i) => i.category === "bottoms")?.id || "";
+        if (
+          (topKey && (topCounts.get(topKey) || 0) >= 4 && anchorId !== topKey) ||
+          (bId && (bottomCounts.get(bId) || 0) >= 4 && anchorId !== bId)
+        ) {
+          continue;
+        }
+        selectedCores.push(core);
+        usedCoreSigs.add(sig);
+        if (topKey) topCounts.set(topKey, (topCounts.get(topKey) || 0) + 1);
+        if (bId) bottomCounts.set(bId, (bottomCounts.get(bId) || 0) + 1);
+      }
+    };
+
+    const layeredCores = coreScored.filter(([, core]) => isLayeredCore(core));
+    const singleCores = coreScored.filter(([, core]) => !isLayeredCore(core));
+    addDiverse(layeredCores, 18);
+    const singleCap = Math.min(45, selectedCores.length + 27);
+    addDiverse(singleCores, singleCap);
+    if (selectedCores.length < 45) addDiverse(coreScored, 45);
+    if (selectedCores.length < 45) {
+      for (const [, core] of coreScored) {
+        const sig = outfitCoreSignature(core);
+        if (usedCoreSigs.has(sig)) continue;
+        selectedCores.push(core);
+        usedCoreSigs.add(sig);
+        if (selectedCores.length >= 45) break;
+      }
+    }
+  }
+
+  let candidates = [];
+  if (selectedCores.length) {
+    for (const core of selectedCores) {
+      for (const outer of outerChoices.slice(0, 4)) {
+        for (const shoe of shoeChoices.slice(0, 3)) {
+          for (const acc of accChoices.slice(0, 2)) {
+            const combo = [...core];
             if (outer) combo.push(outer);
             if (shoe) combo.push(shoe);
             if (acc) combo.push(acc);
@@ -350,11 +819,10 @@ export function buildScoredOutfitCandidates({
         }
       }
     }
-  }
-  if (!candidates.length) {
-    const avail = CATEGORIES.filter((c) => byCat[c].length);
+  } else {
+    const avail = CATEGORIES.filter((c) => rankedByCat[c].length);
     if (avail.length) {
-      candidates = [avail.map((c) => byCat[c][0])];
+      candidates = [avail.map((c) => rankedByCat[c][0])];
     }
   }
 
@@ -363,17 +831,23 @@ export function buildScoredOutfitCandidates({
     if (anchored.length) candidates = anchored;
   }
 
-  const scored = candidates.slice(0, 1200).map((combo) => {
+  const scored = candidates.map((combo) => {
     const colorRes = evaluatePaletteHarmony(combo);
-    const [wxScore, wxTips] = scoreWeatherFit(combo, tempF, condition);
+    const [wxScore, wxTips] = scoreWeatherFit(combo, safeTemp, condition, timeOfDay);
     const [occScore, occTips] = scoreOccasionFit(combo, occasion);
     const [propScore, propTips] = scoreProportionTexture(combo);
     const [trendScore, trendTips] = scoreTrendFit(combo, trend);
     const total = Math.round((colorRes.score + wxScore + occScore + propScore + trendScore) * 10) / 10;
     const allTips = Array.from(new Set([...colorRes.tips, ...wxTips, ...propTips, ...occTips, ...trendTips]));
+    const topsInCombo = combo.filter((i) => i.category === "tops");
+    const layerRoles =
+      topsInCombo.length === 2
+        ? { [topsInCombo[0].id]: "base", [topsInCombo[1].id]: "midlayer" }
+        : {};
 
     return {
       items: combo,
+      layer_roles: layerRoles,
       score: Math.min(100, total),
       breakdown: {
         color: colorRes.score,
@@ -386,11 +860,12 @@ export function buildScoredOutfitCandidates({
       color_palette: colorRes.colors,
       tips_applied: allTips.slice(0, 6),
       item_ids: combo.map((i) => i.id),
+      core_signature: outfitCoreSignature(combo),
     };
   });
 
   scored.sort((a, b) => b.score - a.score);
-  return { scored, byCat };
+  return { scored, byCat, rankedByCat };
 }
 
 /**
@@ -410,8 +885,9 @@ export function buildScoredOutfitCandidates({
  * @param {string} [params.timeOfDay="all_day"] - Time-of-day context (`all_day`, `day`, `night`, etc.).
  * @param {Record<string, any>|null} [params.aboutMe=null] - Optional About Me styling profile.
  * @param {string} [params.userPhotoData=""] - Optional user reference photo data URL for vision context.
+ * @param {string[]} [params.excludeSignatures=[]] - Optional previously shown core signatures to rotate past.
  * @param {Record<string, any>} [params.env={}] - Cloudflare Worker environment bindings.
- * @returns {Promise<Record<string, any>>} Ranked outfits, missing categories, trend info, and AI metadata.
+ * @returns {Promise<Record<string, any>>} Ranked outfits, missing categories, trend info, rotation flag, and AI metadata.
  */
 export async function recommendOutfits({
   wardrobe = [],
@@ -428,6 +904,7 @@ export async function recommendOutfits({
   timeOfDay = "all_day",
   aboutMe = null,
   userPhotoData = "",
+  excludeSignatures = [],
   env = {},
 }) {
   if (!wardrobe.length) {
@@ -437,6 +914,7 @@ export async function recommendOutfits({
       trend_info: TREND_PROFILES[trend] || TREND_PROFILES.balanced,
       about_me_applied: false,
       used_profile_photo_vision: false,
+      cycled_all: false,
     };
   }
 
@@ -455,42 +933,141 @@ export async function recommendOutfits({
       ? "Evening / Night Out"
       : occasion;
 
-  const { scored, byCat } = buildScoredOutfitCandidates({
+  const safeTemp = safeInt(tempF, 68);
+  const safeLimit = Math.max(1, Math.min(10, safeInt(limit, 3)));
+  const excludedSigs = new Set(
+    (Array.isArray(excludeSignatures) ? excludeSignatures : [])
+      .map((s) => String(s || "").trim())
+      .filter(Boolean)
+  );
+  const excludedItemIds = new Set(
+    [...excludedSigs].flatMap((sig) =>
+      sig
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean)
+    )
+  );
+  const effTemp = effectiveTempF(safeTemp, condition, todKey);
+
+  const { scored, byCat, rankedByCat } = buildScoredOutfitCandidates({
     wardrobe,
     occasion: effectiveOccasion,
-    tempF,
+    tempF: safeTemp,
     condition,
     trend,
     anchorItemId,
+    timeOfDay: todKey,
+    excludeItemIds: excludedItemIds,
   });
 
   const picked = [];
   const seenCores = new Set();
+  const usedBottoms = new Set();
+  const usedTopKeys = new Set();
+  const pickedSigs = new Set();
+
+  // Pass 1: skip excluded core signatures and prefer distinct bottoms and top keys.
   for (const entry of scored) {
-    const coreKey = entry.items
-      .filter((i) => ["tops", "bottoms", "dresses"].includes(i.category))
+    const coreSig = entry.core_signature || outfitCoreSignature(entry.items);
+    const fullSig = entry.item_ids.join(",");
+    if (excludedSigs.has(coreSig) || seenCores.has(coreSig)) continue;
+    const bottomId = entry.items.find((i) => i.category === "bottoms")?.id || "";
+    const topKey = entry.items
+      .filter((i) => i.category === "tops")
       .map((i) => i.id)
       .sort()
-      .join(",");
-    if (seenCores.has(coreKey) && scored.length > limit * 2) continue;
-    seenCores.add(coreKey);
-    entry.swap_options = buildSwapOptions(entry.items, byCat);
+      .join("+");
+    if (bottomId && usedBottoms.has(bottomId)) continue;
+    if (topKey && usedTopKeys.has(topKey)) continue;
+    seenCores.add(coreSig);
+    pickedSigs.add(fullSig);
+    if (bottomId) usedBottoms.add(bottomId);
+    if (topKey) usedTopKeys.add(topKey);
+    entry.swap_options = buildSwapOptions(entry.items, byCat, rankedByCat);
     picked.push(entry);
-    if (picked.length >= limit) break;
+    if (picked.length >= safeLimit) break;
   }
 
-  if (picked.length < limit) {
-    const sigs = new Set(picked.map((p) => p.item_ids.join(",")));
-    for (const entry of scored) {
-      const sig = entry.item_ids.join(",");
-      if (!sigs.has(sig)) {
-        entry.swap_options = buildSwapOptions(entry.items, byCat);
-        picked.push(entry);
-        sigs.add(sig);
-      }
-      if (picked.length >= limit) break;
+  // Ensure cool-weather recommendations surface a strong layered look when available.
+  const isLayeredEntry = (entry) => entry.items.filter((i) => i.category === "tops").length >= 2;
+  if (effTemp <= 62 && picked.length > 0 && !picked.some(isLayeredEntry)) {
+    const topScore = picked[0].score;
+    const layeredPool = scored.filter((entry) => {
+      if (!isLayeredEntry(entry)) return false;
+      const coreSig = entry.core_signature || outfitCoreSignature(entry.items);
+      if (excludedSigs.has(coreSig) || seenCores.has(coreSig)) return false;
+      return topScore - entry.score <= 5;
+    });
+    if (layeredPool.length) {
+      const priorBottoms = new Set(
+        picked
+          .slice(0, -1)
+          .map((p) => p.items.find((i) => i.category === "bottoms")?.id || "")
+          .filter(Boolean)
+      );
+      const chosenLayered =
+        layeredPool.find((entry) => {
+          const bId = entry.items.find((i) => i.category === "bottoms")?.id || "";
+          return bId && !priorBottoms.has(bId);
+        }) || layeredPool[0];
+      const chosenSig = chosenLayered.core_signature || outfitCoreSignature(chosenLayered.items);
+      const chosenFullSig = chosenLayered.item_ids.join(",");
+      const replaced = picked[picked.length - 1];
+      const replacedSig = replaced.core_signature || outfitCoreSignature(replaced.items);
+      const replacedFullSig = replaced.item_ids.join(",");
+      seenCores.delete(replacedSig);
+      pickedSigs.delete(replacedFullSig);
+      seenCores.add(chosenSig);
+      pickedSigs.add(chosenFullSig);
+      chosenLayered.swap_options = buildSwapOptions(chosenLayered.items, byCat, rankedByCat);
+      picked[picked.length - 1] = chosenLayered;
     }
   }
+
+  // Pass 2: skip excluded signatures, allowing bottom/top reuse when needed.
+  if (picked.length < safeLimit) {
+    for (const entry of scored) {
+      const coreSig = entry.core_signature || outfitCoreSignature(entry.items);
+      const fullSig = entry.item_ids.join(",");
+      if (excludedSigs.has(coreSig) || seenCores.has(coreSig) || pickedSigs.has(fullSig)) continue;
+      seenCores.add(coreSig);
+      pickedSigs.add(fullSig);
+      entry.swap_options = buildSwapOptions(entry.items, byCat, rankedByCat);
+      picked.push(entry);
+      if (picked.length >= safeLimit) break;
+    }
+  }
+
+  // Pass 3: wrap around to top matches when every unseen combination has been cycled.
+  const cycledAll = picked.length < safeLimit && excludedSigs.size > 0;
+  if (picked.length < safeLimit) {
+    for (const entry of scored) {
+      const coreSig = entry.core_signature || outfitCoreSignature(entry.items);
+      if (seenCores.has(coreSig) && scored.length > safeLimit * 2) continue;
+      const fullSig = entry.item_ids.join(",");
+      if (pickedSigs.has(fullSig)) continue;
+      seenCores.add(coreSig);
+      pickedSigs.add(fullSig);
+      entry.swap_options = buildSwapOptions(entry.items, byCat, rankedByCat);
+      picked.push(entry);
+      if (picked.length >= safeLimit) break;
+    }
+  }
+  if (picked.length < safeLimit) {
+    for (const entry of scored) {
+      const fullSig = entry.item_ids.join(",");
+      if (!pickedSigs.has(fullSig)) {
+        entry.swap_options = buildSwapOptions(entry.items, byCat, rankedByCat);
+        picked.push(entry);
+        pickedSigs.add(fullSig);
+      }
+      if (picked.length >= safeLimit) break;
+    }
+  }
+
+  const tempPromptStr =
+    effTemp < safeTemp ? `${safeTemp}F (feels ~${effTemp}F with wind/nighttime chill)` : `${safeTemp}F`;
 
   const normalizedAbout = normalizeAboutMe(aboutMe);
   const aboutMeText = formatAboutMePromptBlock(normalizedAbout);
@@ -513,12 +1090,16 @@ export async function recommendOutfits({
   if (apiKey && picked.length) {
     const summaryPayload = picked.map((o, idx) => ({
       index: idx,
-      pieces: o.items.map((i) => `${i.name} (${[i.primary_color, i.fabric, i.fit].filter(Boolean).join(", ")})`),
+      pieces: o.items.map((i) => {
+        const role = o.layer_roles?.[i.id];
+        const roleLabel = role === "base" ? "base layer" : role === "midlayer" ? "midlayer" : "";
+        return `${i.name} (${[i.primary_color, i.fabric, i.fit, roleLabel].filter(Boolean).join(", ")})`;
+      }),
       harmony: o.harmony_type,
     }));
     const prompt =
       "You are a modern personal fashion stylist. Write one crisp, practical 2-sentence styling insight " +
-      `for each outfit below tailored to: Occasion='${effectiveOccasion || "Everyday"}', TimeOfDay='${todLabel}', Temp=${tempF}F, ` +
+      `for each outfit below tailored to: Occasion='${effectiveOccasion || "Everyday"}', TimeOfDay='${todLabel}', Temp=${tempPromptStr}, ` +
       `Weather=${condition}, Trend='${(TREND_PROFILES[trend] || TREND_PROFILES.balanced).label}'.\n` +
       (aboutMeText ? `${aboutMeText}\n` : "") +
       (hasPhotoVision
@@ -551,7 +1132,7 @@ export async function recommendOutfits({
   picked.forEach((o, idx) => {
     if (!o.stylist_note) {
       const piecesStr = o.items.slice(0, 3).map((i) => i.name).join(" + ");
-      o.stylist_note = `${o.harmony_type}: ${piecesStr} balances color, ${todLabel.toLowerCase()} ${tempF}°F comfort, and ${(TREND_PROFILES[trend] || TREND_PROFILES.balanced).label} proportions.`;
+      o.stylist_note = `${o.harmony_type}: ${piecesStr} balances color, ${todLabel.toLowerCase()} ${safeTemp}°F comfort, and ${(TREND_PROFILES[trend] || TREND_PROFILES.balanced).label} proportions.`;
     }
     o.rank = idx + 1;
   });
@@ -563,6 +1144,7 @@ export async function recommendOutfits({
     trend_info: TREND_PROFILES[trend] || TREND_PROFILES["balanced"],
     about_me_applied: Boolean(aboutMeText || hasPhotoVision),
     used_profile_photo_vision: Boolean(hasPhotoVision && aiSourceUsed),
+    cycled_all: cycledAll,
     ...(aiSourceUsed ? { ai_source: aiSourceUsed } : {}),
     ...(aiWarning ? { ai_warning: aiWarning } : {}),
   };

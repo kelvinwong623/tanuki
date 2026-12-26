@@ -1591,6 +1591,10 @@ button.stats-brand-legend-item:focus-visible {
   padding: 14px;
   overflow: hidden;
 }
+.outfit-collage-plate.has-many-pieces {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
 .outfit-collage-tile {
   position: relative;
   display: grid;
@@ -1720,6 +1724,22 @@ button.stats-brand-legend-item:focus-visible {
   opacity: 1;
   border-color: var(--border-strong);
   color: var(--ink);
+}
+.outfit-tile-layer-tag {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  z-index: 2;
+  padding: 2px 5px;
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  border-radius: 0;
+  box-shadow: none;
+  pointer-events: none;
 }
 .outfit-card-body {
   display: flex;

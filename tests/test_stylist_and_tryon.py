@@ -621,6 +621,344 @@ console.log("ABOUT_ME_TRYON_PARITY_OK");
         self.assertEqual(proc.returncode, 0, msg=f"about_me/tryon JS parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("ABOUT_ME_TRYON_PARITY_OK", proc.stdout)
 
+    def test_cold_night_holiday_party_excludes_shorts_and_rotates_outfits(self) -> None:
+        from app.stylist.outfits import _is_shorts_bottom, recommend_outfits
+
+        wardrobe = []
+        # First 12 bottoms are ALL shorts to reproduce upload-order truncation.
+        for idx in range(1, 13):
+            wardrobe.append(
+                {
+                    "id": f"short-{idx}",
+                    "name": f"Chino Shorts #{idx}",
+                    "category": "bottoms",
+                    "subcategory": "Shorts",
+                    "primary_color": "Khaki" if idx % 2 == 0 else "Classic Navy",
+                    "primary_hex": "#C3B091" if idx % 2 == 0 else "#1E3A5F",
+                    "fabric": "Cotton",
+                    "fit": "Regular",
+                    "formality": 2,
+                    "seasons": ["summer"],
+                    "temp_min_f": 68,
+                    "temp_max_f": 95,
+                    "style_tags": ["casual", "everyday"],
+                    "weather_tags": ["breathable"],
+                }
+            )
+        # Actual pants sit AFTER index 12!
+        pants = [
+            ("pant-1", "Charcoal Wool Trousers", "Tailored Trousers", "Charcoal", "#3F3F46", "Wool", 4, ["fall", "winter"], 30, 68),
+            ("pant-2", "Dark Indigo Straight Jeans", "Straight Jeans", "Classic Navy", "#1E3A5F", "Denim", 3, ["spring", "fall", "winter"], 35, 76),
+            ("pant-3", "Espresso Corduroy Chinos", "Chinos", "Espresso", "#3D2B1F", "Corduroy", 3, ["fall", "winter"], 32, 70),
+            ("pant-4", "Black Slim Trousers", "Tailored Trousers", "Obsidian Black", "#18181B", "Wool", 4, ["fall", "winter", "spring"], 32, 72),
+        ]
+        for pid, name, sub, cname, hx, fab, form, seasons, tmin, tmax in pants:
+            wardrobe.append(
+                {
+                    "id": pid,
+                    "name": name,
+                    "category": "bottoms",
+                    "subcategory": sub,
+                    "primary_color": cname,
+                    "primary_hex": hx,
+                    "fabric": fab,
+                    "fit": "Straight",
+                    "formality": form,
+                    "seasons": seasons,
+                    "temp_min_f": tmin,
+                    "temp_max_f": tmax,
+                    "style_tags": ["classic", "smart", "elevated"],
+                    "weather_tags": ["layerable"],
+                }
+            )
+        # First 4 tops are sleeveless tanks, followed by warm sweaters/shirts.
+        for idx in range(1, 5):
+            wardrobe.append(
+                {
+                    "id": f"tank-{idx}",
+                    "name": f"Ribbed Tank #{idx}",
+                    "category": "tops",
+                    "subcategory": "Tank / Camisole",
+                    "primary_color": "Crisp White",
+                    "primary_hex": "#FAFAFA",
+                    "fabric": "Cotton",
+                    "fit": "Slim",
+                    "formality": 1,
+                    "seasons": ["summer"],
+                    "temp_min_f": 70,
+                    "temp_max_f": 98,
+                    "style_tags": ["casual"],
+                    "weather_tags": ["breathable"],
+                }
+            )
+        for tid, name, sub, cname, hx, fab, form in (
+            ("top-1", "Ivory Merino Sweater", "Crewneck Sweater", "Ivory", "#F5F0E6", "Wool", 3),
+            ("top-2", "Forest Cashmere Knit", "Knit Top", "Forest Green", "#1B4332", "Cashmere", 4),
+            ("top-3", "Burgundy Oxford Button-Up", "Button-Up Shirt", "Burgundy", "#6B1D2F", "Cotton", 4),
+            ("top-4", "Navy Flannel Overshirt", "Button-Up Shirt", "Midnight Navy", "#1E293B", "Flannel", 3),
+        ):
+            wardrobe.append(
+                {
+                    "id": tid,
+                    "name": name,
+                    "category": "tops",
+                    "subcategory": sub,
+                    "primary_color": cname,
+                    "primary_hex": hx,
+                    "fabric": fab,
+                    "fit": "Relaxed",
+                    "formality": form,
+                    "seasons": ["fall", "winter"],
+                    "temp_min_f": 35,
+                    "temp_max_f": 68,
+                    "style_tags": ["classic", "smart", "cozy", "elevated"],
+                    "weather_tags": ["warm"],
+                }
+            )
+        # Outerwear, open sandals first, then boots/loafers.
+        wardrobe.extend(
+            [
+                {"id": "out-1", "name": "Camel Wool Overcoat", "category": "outerwear", "subcategory": "Overcoat", "primary_color": "Camel", "primary_hex": "#C19A6B", "fabric": "Wool", "fit": "Tailored", "formality": 4, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 60, "style_tags": ["elevated", "classic", "layered"], "weather_tags": ["windproof", "warm"]},
+                {"id": "out-2", "name": "Charcoal Puffer Jacket", "category": "outerwear", "subcategory": "Puffer / Parka", "primary_color": "Charcoal", "primary_hex": "#3F3F46", "fabric": "Nylon", "fit": "Relaxed", "formality": 3, "seasons": ["winter"], "temp_min_f": 18, "temp_max_f": 55, "style_tags": ["utility", "layered"], "weather_tags": ["windproof", "water-resistant"]},
+                {"id": "sand-1", "name": "Leather Slides", "category": "shoes", "subcategory": "Sandals / Slides", "primary_color": "Black", "primary_hex": "#18181B", "fabric": "Leather", "fit": "Regular", "formality": 1, "seasons": ["summer"], "temp_min_f": 68, "temp_max_f": 98, "style_tags": ["casual"], "weather_tags": ["breathable"]},
+                {"id": "sand-2", "name": "Tan Flip-Flops", "category": "shoes", "subcategory": "Sandals / Slides", "primary_color": "Sand", "primary_hex": "#D6C5B3", "fabric": "Rubber", "fit": "Regular", "formality": 1, "seasons": ["summer"], "temp_min_f": 72, "temp_max_f": 100, "style_tags": ["casual"], "weather_tags": ["breathable"]},
+                {"id": "shoe-1", "name": "Dark Brown Chelsea Boots", "category": "shoes", "subcategory": "Chelsea Boots", "primary_color": "Chocolate", "primary_hex": "#5C3A21", "fabric": "Leather", "fit": "Regular", "formality": 4, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 72, "style_tags": ["classic", "elevated"], "weather_tags": ["water-resistant"]},
+                {"id": "shoe-2", "name": "Espresso Leather Loafers", "category": "shoes", "subcategory": "Loafers", "primary_color": "Espresso", "primary_hex": "#3D2B1F", "fabric": "Leather", "fit": "Regular", "formality": 4, "seasons": ["spring", "fall", "winter"], "temp_min_f": 38, "temp_max_f": 78, "style_tags": ["classic", "smart"], "weather_tags": []},
+            ]
+        )
+
+        # 1) Cold windy nighttime family Christmas party -> 0 shorts/sandals/tanks, outerwear in all 3, ranked swap options
+        cold_res = recommend_outfits(
+            wardrobe=wardrobe,
+            occasion="Christmas party with the family",
+            temp_f=50,
+            condition="windy",
+            time_of_day="night",
+            limit=3,
+        )
+        self.assertEqual(len(cold_res["outfits"]), 3)
+        self.assertFalse(cold_res["cycled_all"])
+        distinct_bottoms = set()
+        for outfit in cold_res["outfits"]:
+            items = outfit["items"]
+            self.assertFalse(any(_is_shorts_bottom(i) for i in items), f"Unexpected shorts in cold holiday outfit: {items}")
+            self.assertFalse(any(i["id"].startswith("sand-") for i in items), f"Unexpected sandals in cold holiday outfit: {items}")
+            self.assertFalse(any(i["id"].startswith("tank-") for i in items), f"Unexpected tank in cold holiday outfit: {items}")
+            self.assertTrue(any(i["category"] == "outerwear" for i in items), f"Expected outerwear at 50F windy night: {items}")
+            bottom = next(i for i in items if i["category"] == "bottoms")
+            distinct_bottoms.add(bottom["id"])
+            bottom_swaps = outfit["swap_options"]["bottoms"]
+            self.assertTrue(len(bottom_swaps) >= 12)
+            self.assertTrue(bottom_swaps[0]["id"].startswith("pant-"), f"Expected pants ranked first in swap_options, got {bottom_swaps[:3]}")
+            self.assertIn("subcategory", bottom_swaps[0])
+        self.assertGreaterEqual(len(distinct_bottoms), 2)
+
+        # 2) Mild 68F sunny Christmas party STILL excludes shorts when pants exist
+        mild_xmas = recommend_outfits(
+            wardrobe=wardrobe,
+            occasion="Christmas party",
+            temp_f=68,
+            condition="sunny",
+            limit=3,
+        )
+        for outfit in mild_xmas["outfits"]:
+            self.assertFalse(any(_is_shorts_bottom(i) for i in outfit["items"]))
+
+        # 3) Repeat click rotation using exclude_signatures yields fresh outfits
+        first_sigs = [o["core_signature"] for o in cold_res["outfits"]]
+        second_res = recommend_outfits(
+            wardrobe=wardrobe,
+            occasion="Christmas party with the family",
+            temp_f=50,
+            condition="windy",
+            time_of_day="night",
+            limit=3,
+            exclude_signatures=first_sigs,
+        )
+        second_sigs = [o["core_signature"] for o in second_res["outfits"]]
+        self.assertTrue(set(first_sigs).isdisjoint(second_sigs), f"Expected rotated combos; first={first_sigs}, second={second_sigs}")
+        self.assertFalse(second_res["cycled_all"])
+
+        # Exhausting all unseen single-top AND layered signatures wraps around with cycled_all=True
+        seen_cycle = set(first_sigs)
+        cycled_flag = False
+        for _ in range(25):
+            step_res = recommend_outfits(
+                wardrobe=wardrobe,
+                occasion="Christmas party with the family",
+                temp_f=50,
+                condition="windy",
+                time_of_day="night",
+                limit=3,
+                exclude_signatures=sorted(seen_cycle),
+            )
+            self.assertEqual(len(step_res["outfits"]), 3)
+            if step_res["cycled_all"]:
+                cycled_flag = True
+                break
+            seen_cycle.update(o["core_signature"] for o in step_res["outfits"])
+        self.assertTrue(cycled_flag, f"Expected cycled_all=True after exhausting {len(seen_cycle)} unseen signatures")
+
+        # 4) Hot 86F sunny casual allows shorts and skips outerwear
+        hot_res = recommend_outfits(
+            wardrobe=wardrobe,
+            occasion="casual weekend hangout",
+            temp_f=86,
+            condition="sunny",
+            limit=3,
+        )
+        self.assertTrue(any(_is_shorts_bottom(i) for o in hot_res["outfits"] for i in o["items"]))
+        self.assertFalse(any(i["category"] == "outerwear" for o in hot_res["outfits"] for i in o["items"]))
+
+        # 5) HTTP POST /api/recommend handles string float temp_f/limit & exclude_signatures safely
+        st, body = api_req(
+            self.base_url,
+            "POST",
+            "/api/recommend",
+            {
+                "wardrobe": wardrobe,
+                "occasion": "Christmas party with the family",
+                "temp_f": "50.4",
+                "condition": "windy",
+                "time_of_day": "night",
+                "limit": "3",
+                "exclude_signatures": first_sigs,
+            },
+            extra_headers={"X-Tanuki-User-Email": "guest@local.browser"},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(len(body["outfits"]), 3)
+        self.assertTrue(set(first_sigs).isdisjoint(o["core_signature"] for o in body["outfits"]))
+        for o in body["outfits"]:
+            self.assertFalse(any(_is_shorts_bottom(i) for i in o["items"]))
+
+        # 6) Verify buildLightWardrobe strips bulky base64 image fields
+        node_bin = shutil.which("node")
+        if node_bin:
+            state_url = (ROOT / "static" / "js" / "state.js").as_uri()
+            shim = f"""
+globalThis.localStorage = {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }};
+globalThis.window = {{ matchMedia: () => ({{ matches: false, addEventListener() {{}} }}) }};
+const assert = (await import("node:assert/strict")).default;
+const {{ buildLightWardrobe }} = await import({json.dumps(state_url)});
+const huge = "data:image/jpeg;base64," + "A".repeat(400);
+const out = buildLightWardrobe([{{
+  id: "x1",
+  name: "Trousers",
+  category: "bottoms",
+  image_data: huge,
+  back_image_data: huge,
+  original_image_data: huge,
+  original_back_image_data: huge,
+  studio_image_data: huge,
+  cutout_image_data: huge,
+  extra_blob: huge,
+}}]);
+assert.equal(out.length, 1);
+assert.equal(out[0].id, "x1");
+for (const k of ["image_data","back_image_data","original_image_data","original_back_image_data","studio_image_data","cutout_image_data","extra_blob"]) {{
+  assert.equal(k in out[0], false, `${{k}} should be stripped`);
+}}
+console.log("LIGHT_WARDROBE_OK");
+"""
+            proc = subprocess.run([node_bin, "--input-type=module"], input=shim, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, msg=f"buildLightWardrobe failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+            self.assertIn("LIGHT_WARDROBE_OK", proc.stdout)
+
+    def test_two_top_base_midlayer_layering_and_ui_hooks(self) -> None:
+        from app.stylist.outfits import _infer_top_layer_role, _is_valid_top_layer_pair, recommend_outfits
+
+        # 1) Role inference + explicit overrides
+        self.assertEqual(_infer_top_layer_role({"category": "bottoms", "name": "Sweater Pants"}), "")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "White Tee", "subcategory": "T-Shirt"}), "base")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Cashmere Crew", "subcategory": "Crewneck Sweater"}), "midlayer")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Blue Oxford", "subcategory": "Button-Up Shirt"}), "both")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Heavy Cardigan", "layer_role": "solo"}), "solo")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Graphic Tee", "layer_role": "midlayer"}), "midlayer")
+        self.assertEqual(_infer_top_layer_role({"category": "tops", "name": "Navy Henley", "layer_role": "auto"}), "base")
+
+        tee = {"id": "tee-1", "category": "tops", "name": "Crisp White Crewneck T-Shirt", "subcategory": "T-Shirt", "primary_color": "Crisp White", "primary_hex": "#FAFAFA", "fabric": "Cotton", "fit": "Regular", "formality": 2, "seasons": ["spring", "summer", "fall", "winter"], "temp_min_f": 45, "temp_max_f": 92, "style_tags": ["classic", "everyday"], "weather_tags": ["breathable"]}
+        tee2 = {**tee, "id": "tee-2", "name": "Heather Grey T-Shirt", "primary_color": "Heather Grey", "primary_hex": "#9CA3AF"}
+        sweater = {"id": "sw-1", "category": "tops", "name": "Forest Cashmere Sweater", "subcategory": "Crewneck Sweater", "primary_color": "Forest Green", "primary_hex": "#1B4332", "fabric": "Cashmere", "fit": "Relaxed", "formality": 4, "seasons": ["fall", "winter"], "temp_min_f": 32, "temp_max_f": 66, "style_tags": ["classic", "cozy", "elevated"], "weather_tags": ["warm"]}
+        cardigan = {"id": "sw-2", "category": "tops", "name": "Charcoal Merino Cardigan", "subcategory": "Cardigan", "primary_color": "Charcoal", "primary_hex": "#3F3F46", "fabric": "Wool", "fit": "Relaxed", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 35, "temp_max_f": 68, "style_tags": ["classic", "layered", "cozy"], "weather_tags": ["warm"]}
+        oxford = {"id": "ox-1", "category": "tops", "name": "Ivory Oxford Button-Up", "subcategory": "Button-Up Shirt", "primary_color": "Ivory", "primary_hex": "#F5F0E6", "fabric": "Cotton", "fit": "Regular", "formality": 4, "seasons": ["spring", "fall", "winter"], "temp_min_f": 40, "temp_max_f": 78, "style_tags": ["classic", "smart"], "weather_tags": []}
+        oxford2 = {**oxford, "id": "ox-2", "name": "Blue Oxford Button-Up", "primary_color": "Powder Blue", "primary_hex": "#93C5FD"}
+        solo_top = {**sweater, "id": "solo-1", "name": "Burgundy Solo Sweater", "layer_role": "solo"}
+
+        # 2) Pair validation
+        self.assertTrue(_is_valid_top_layer_pair(tee, sweater))
+        self.assertTrue(_is_valid_top_layer_pair(tee, oxford))
+        self.assertTrue(_is_valid_top_layer_pair(oxford, sweater))
+        self.assertFalse(_is_valid_top_layer_pair(tee, tee2))
+        self.assertFalse(_is_valid_top_layer_pair(sweater, cardigan))
+        self.assertFalse(_is_valid_top_layer_pair(oxford, oxford2))
+        self.assertFalse(_is_valid_top_layer_pair(tee, solo_top))
+
+        wardrobe = [
+            tee,
+            tee2,
+            sweater,
+            cardigan,
+            oxford,
+            solo_top,
+            {"id": "short-1", "category": "bottoms", "name": "Khaki Shorts", "subcategory": "Shorts", "primary_color": "Khaki", "primary_hex": "#C3B091", "fabric": "Cotton", "fit": "Regular", "formality": 2, "seasons": ["summer"], "temp_min_f": 68, "temp_max_f": 95, "style_tags": ["casual"], "weather_tags": ["breathable"]},
+            {"id": "pant-1", "category": "bottoms", "name": "Charcoal Wool Trousers", "subcategory": "Tailored Trousers", "primary_color": "Charcoal", "primary_hex": "#3F3F46", "fabric": "Wool", "fit": "Straight", "formality": 4, "seasons": ["fall", "winter"], "temp_min_f": 30, "temp_max_f": 68, "style_tags": ["classic", "smart", "elevated"], "weather_tags": []},
+            {"id": "pant-2", "category": "bottoms", "name": "Espresso Corduroy Chinos", "subcategory": "Chinos", "primary_color": "Espresso", "primary_hex": "#3D2B1F", "fabric": "Corduroy", "fit": "Straight", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 32, "temp_max_f": 70, "style_tags": ["classic", "cozy"], "weather_tags": ["warm"]},
+            {"id": "pant-3", "category": "bottoms", "name": "Dark Indigo Jeans", "subcategory": "Straight Jeans", "primary_color": "Classic Navy", "primary_hex": "#1E3A5F", "fabric": "Denim", "fit": "Straight", "formality": 3, "seasons": ["fall", "winter", "spring"], "temp_min_f": 35, "temp_max_f": 75, "style_tags": ["classic", "smart"], "weather_tags": []},
+            {"id": "out-1", "category": "outerwear", "name": "Camel Wool Overcoat", "subcategory": "Overcoat", "primary_color": "Camel", "primary_hex": "#C19A6B", "fabric": "Wool", "fit": "Tailored", "formality": 4, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 60, "style_tags": ["elevated", "classic", "layered"], "weather_tags": ["windproof", "warm"]},
+            {"id": "sand-1", "category": "shoes", "name": "Leather Slides", "subcategory": "Sandals / Slides", "primary_color": "Black", "primary_hex": "#18181B", "fabric": "Leather", "fit": "Regular", "formality": 1, "seasons": ["summer"], "temp_min_f": 68, "temp_max_f": 98, "style_tags": ["casual"], "weather_tags": []},
+            {"id": "shoe-1", "category": "shoes", "name": "Dark Brown Chelsea Boots", "subcategory": "Chelsea Boots", "primary_color": "Chocolate", "primary_hex": "#5C3A21", "fabric": "Leather", "fit": "Regular", "formality": 4, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 72, "style_tags": ["classic", "elevated"], "weather_tags": ["water-resistant"]},
+        ]
+
+        # 3) Cold 50F windy nighttime Christmas party yields at least one valid 2-top layered outfit, zero shorts/sandals/solo-doubled
+        cold = recommend_outfits(
+            wardrobe=wardrobe,
+            occasion="Christmas party with the family",
+            temp_f=50,
+            condition="windy",
+            time_of_day="night",
+            limit=3,
+        )
+        layered_outfits = [o for o in cold["outfits"] if len(o.get("layer_roles") or {}) == 2]
+        self.assertGreaterEqual(len(layered_outfits), 1, f"Expected >= 1 layered outfit, got {[o['item_ids'] for o in cold['outfits']]}")
+        for o in cold["outfits"]:
+            self.assertFalse(any(i["id"] == "short-1" for i in o["items"]))
+            self.assertFalse(any(i["id"] == "sand-1" for i in o["items"]))
+            tops_in = [i for i in o["items"] if i["category"] == "tops"]
+            if len(tops_in) == 2:
+                self.assertTrue(_is_valid_top_layer_pair(tops_in[0], tops_in[1]))
+                self.assertEqual(o["layer_roles"][tops_in[0]["id"]], "base")
+                self.assertEqual(o["layer_roles"][tops_in[1]["id"]], "midlayer")
+                self.assertNotIn("solo-1", [t["id"] for t in tops_in])
+
+        # 4) Hot 86F summer NEVER layers two tops
+        hot = recommend_outfits(
+            wardrobe=wardrobe,
+            occasion="casual weekend hangout",
+            temp_f=86,
+            condition="sunny",
+            limit=3,
+        )
+        for o in hot["outfits"]:
+            self.assertLessEqual(len([i for i in o["items"] if i["category"] == "tops"]), 1)
+            self.assertEqual(o.get("layer_roles") or {}, {})
+
+        # 5) Verify HTML/JS/CSS hooks
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        stylist_js = (ROOT / "static" / "js" / "stylist_and_explore.js").read_text(encoding="utf-8")
+        events_js = (ROOT / "static" / "js" / "events_stylist_and_features.js").read_text(encoding="utf-8")
+        modal_js = (ROOT / "static" / "js" / "item_modal.js").read_text(encoding="utf-8")
+        css_text = (ROOT / "static" / "css" / "08-views-pdp-calendar-stats.css").read_text(encoding="utf-8")
+        self.assertIn('id="edit-layer-role"', html)
+        self.assertIn('id="edit-layer-role-field"', html)
+        self.assertIn("has-many-pieces", stylist_js)
+        self.assertIn("data-swap-item-id", stylist_js)
+        self.assertIn("tanuki_stylist_rotation_v1", stylist_js)
+        self.assertIn("dataset.swapItemId", events_js)
+        self.assertIn("LAYER_ROLE_LABELS", modal_js)
+        self.assertIn(".outfit-collage-plate.has-many-pieces", css_text)
+        self.assertIn(".outfit-tile-layer-tag", css_text)
+
 
 if __name__ == "__main__":
     unittest.main()

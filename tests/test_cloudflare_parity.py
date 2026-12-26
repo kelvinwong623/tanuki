@@ -1179,6 +1179,198 @@ console.log("KV_429_RESILIENCE_OK");
         self.assertEqual(proc.returncode, 0, msg=f"KV 429 test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("KV_429_RESILIENCE_OK", proc.stdout)
 
+    def test_cold_night_holiday_party_excludes_shorts_and_rotates_outfits(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        js_url = (ROOT / "functions" / "_lib" / "ai_stylist.js").as_uri()
+        router_url = (ROOT / "functions" / "api" / "[[path]].js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ recommendOutfits }} from {json.dumps(js_url)};
+import {{ onRequest }} from {json.dumps(router_url)};
+
+const wardrobe = [];
+for (let i = 1; i <= 12; i++) {{
+  wardrobe.push({{
+    id: `short-${{i}}`,
+    name: `Chino Shorts #${{i}}`,
+    category: "bottoms",
+    subcategory: "Shorts",
+    primary_color: i % 2 === 0 ? "Khaki" : "Classic Navy",
+    primary_hex: i % 2 === 0 ? "#C3B091" : "#1E3A5F",
+    fabric: "Cotton",
+    fit: "Regular",
+    formality: 2,
+    seasons: ["summer"],
+    temp_min_f: 68,
+    temp_max_f: 95,
+    style_tags: ["casual", "everyday"],
+    weather_tags: ["breathable"],
+  }});
+}}
+wardrobe.push(
+  {{ id: "pant-1", name: "Charcoal Wool Trousers", category: "bottoms", subcategory: "Tailored Trousers", primary_color: "Charcoal", primary_hex: "#3F3F46", fabric: "Wool", fit: "Straight", formality: 4, seasons: ["fall", "winter"], temp_min_f: 30, temp_max_f: 68, style_tags: ["classic", "smart", "elevated"], weather_tags: ["layerable"] }},
+  {{ id: "pant-2", name: "Dark Indigo Straight Jeans", category: "bottoms", subcategory: "Straight Jeans", primary_color: "Classic Navy", primary_hex: "#1E3A5F", fabric: "Denim", fit: "Straight", formality: 3, seasons: ["spring", "fall", "winter"], temp_min_f: 35, temp_max_f: 76, style_tags: ["classic", "smart"], weather_tags: ["layerable"] }},
+  {{ id: "pant-3", name: "Espresso Corduroy Chinos", category: "bottoms", subcategory: "Chinos", primary_color: "Espresso", primary_hex: "#3D2B1F", fabric: "Corduroy", fit: "Straight", formality: 3, seasons: ["fall", "winter"], temp_min_f: 32, temp_max_f: 70, style_tags: ["classic", "cozy"], weather_tags: ["warm"] }},
+  {{ id: "pant-4", name: "Black Slim Trousers", category: "bottoms", subcategory: "Tailored Trousers", primary_color: "Obsidian Black", primary_hex: "#18181B", fabric: "Wool", fit: "Straight", formality: 4, seasons: ["fall", "winter", "spring"], temp_min_f: 32, temp_max_f: 72, style_tags: ["classic", "smart", "elevated"], weather_tags: [] }},
+  {{ id: "tank-1", name: "Ribbed Tank #1", category: "tops", subcategory: "Tank / Camisole", primary_color: "Crisp White", primary_hex: "#FAFAFA", fabric: "Cotton", fit: "Slim", formality: 1, seasons: ["summer"], temp_min_f: 70, temp_max_f: 98, style_tags: ["casual"], weather_tags: ["breathable"] }},
+  {{ id: "top-1", name: "Ivory Merino Sweater", category: "tops", subcategory: "Crewneck Sweater", primary_color: "Ivory", primary_hex: "#F5F0E6", fabric: "Wool", fit: "Relaxed", formality: 3, seasons: ["fall", "winter"], temp_min_f: 35, temp_max_f: 68, style_tags: ["classic", "smart", "cozy"], weather_tags: ["warm"] }},
+  {{ id: "top-2", name: "Forest Cashmere Knit", category: "tops", subcategory: "Knit Top", primary_color: "Forest Green", primary_hex: "#1B4332", fabric: "Cashmere", fit: "Relaxed", formality: 4, seasons: ["fall", "winter"], temp_min_f: 35, temp_max_f: 68, style_tags: ["classic", "elevated"], weather_tags: ["warm"] }},
+  {{ id: "top-3", name: "Burgundy Oxford Button-Up", category: "tops", subcategory: "Button-Up Shirt", primary_color: "Burgundy", primary_hex: "#6B1D2F", fabric: "Cotton", fit: "Relaxed", formality: 4, seasons: ["fall", "winter"], temp_min_f: 35, temp_max_f: 68, style_tags: ["classic", "smart"], weather_tags: [] }},
+  {{ id: "top-4", name: "Navy Flannel Overshirt", category: "tops", subcategory: "Button-Up Shirt", primary_color: "Midnight Navy", primary_hex: "#1E293B", fabric: "Flannel", fit: "Relaxed", formality: 3, seasons: ["fall", "winter"], temp_min_f: 35, temp_max_f: 68, style_tags: ["classic", "cozy"], weather_tags: ["warm"] }},
+  {{ id: "out-1", name: "Camel Wool Overcoat", category: "outerwear", subcategory: "Overcoat", primary_color: "Camel", primary_hex: "#C19A6B", fabric: "Wool", fit: "Tailored", formality: 4, seasons: ["fall", "winter"], temp_min_f: 25, temp_max_f: 60, style_tags: ["elevated", "classic", "layered"], weather_tags: ["windproof", "warm"] }},
+  {{ id: "sand-1", name: "Leather Slides", category: "shoes", subcategory: "Sandals / Slides", primary_color: "Black", primary_hex: "#18181B", fabric: "Leather", fit: "Regular", formality: 1, seasons: ["summer"], temp_min_f: 68, temp_max_f: 98, style_tags: ["casual"], weather_tags: ["breathable"] }},
+  {{ id: "shoe-1", name: "Dark Brown Chelsea Boots", category: "shoes", subcategory: "Chelsea Boots", primary_color: "Chocolate", primary_hex: "#5C3A21", fabric: "Leather", fit: "Regular", formality: 4, seasons: ["fall", "winter"], temp_min_f: 25, temp_max_f: 72, style_tags: ["classic", "elevated"], weather_tags: ["water-resistant"] }},
+);
+
+const isShort = (i) => i.id.startsWith("short-");
+const cold = await recommendOutfits({{
+  wardrobe,
+  occasion: "Christmas party with the family",
+  tempF: 50,
+  condition: "windy",
+  timeOfDay: "night",
+  limit: 3,
+}});
+assert.equal(cold.outfits.length, 3);
+assert.equal(cold.cycled_all, false);
+for (const o of cold.outfits) {{
+  assert.ok(!o.items.some(isShort), "No shorts allowed at 50F windy night Christmas party");
+  assert.ok(!o.items.some((i) => i.id === "sand-1"), "No sandals allowed");
+  assert.ok(!o.items.some((i) => i.id === "tank-1"), "No tanks allowed");
+  assert.ok(o.items.some((i) => i.category === "outerwear"), "Expected outerwear");
+  assert.ok(o.swap_options.bottoms.length >= 12, "Expected >= 12 bottom swap options");
+  assert.ok(o.swap_options.bottoms[0].id.startsWith("pant-"), "Pants must be ranked first in swap_options");
+}}
+
+const firstSigs = cold.outfits.map((o) => o.core_signature);
+const mildXmas = await recommendOutfits({{ wardrobe, occasion: "Christmas party", tempF: 68, condition: "sunny", limit: 3 }});
+for (const o of mildXmas.outfits) {{
+  assert.ok(!o.items.some(isShort), "Christmas party excludes shorts even at mild 68F");
+}}
+
+// Cloudflare router forward + graceful fallback on Gemini HTTP 503
+const origFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async () => new Response(JSON.stringify({{ error: {{ message: "model overloaded" }} }}), {{ status: 503 }});
+  const resp = await onRequest({{
+    request: new Request("https://example.test/api/recommend", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Tanuki-User-Email": "guest@local.browser" }},
+      body: JSON.stringify({{
+        wardrobe,
+        occasion: "Christmas party with the family",
+        temp_f: "50.4",
+        condition: "windy",
+        time_of_day: "night",
+        limit: 3,
+        exclude_signatures: firstSigs,
+        gemini_api_key: "TEST-503-FALLBACK",
+      }}),
+    }}),
+    env: {{}},
+  }});
+  assert.equal(resp.status, 200);
+  const body = await resp.json();
+  assert.equal(body.outfits.length, 3);
+  assert.ok(body.outfits.every((o) => !firstSigs.includes(o.core_signature)));
+  assert.ok(body.outfits.every((o) => !o.items.some(isShort)));
+}} finally {{
+  globalThis.fetch = origFetch;
+}}
+
+const hot = await recommendOutfits({{ wardrobe, occasion: "casual weekend hangout", tempF: 86, condition: "sunny", limit: 3 }});
+assert.ok(hot.outfits.some((o) => o.items.some(isShort)), "Shorts should still be allowed in hot 86F casual");
+assert.ok(!hot.outfits.some((o) => o.items.some((i) => i.category === "outerwear")), "No outerwear at 86F sunny");
+console.log("CF_COLD_HOLIDAY_STYLIST_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"CF cold holiday stylist failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("CF_COLD_HOLIDAY_STYLIST_OK", proc.stdout)
+
+    def test_two_top_base_midlayer_layering_parity(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        js_url = (ROOT / "functions" / "_lib" / "ai_stylist.js").as_uri()
+        outfits_url = (ROOT / "functions" / "_lib" / "stylist" / "outfits.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ recommendOutfits }} from {json.dumps(js_url)};
+import {{ inferTopLayerRole }} from {json.dumps(outfits_url)};
+
+assert.equal(inferTopLayerRole({{ category: "bottoms", name: "Sweater Pants" }}), "");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "White Tee", subcategory: "T-Shirt" }}), "base");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Cashmere Crew", subcategory: "Crewneck Sweater" }}), "midlayer");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Blue Oxford", subcategory: "Button-Up Shirt" }}), "both");
+assert.equal(inferTopLayerRole({{ category: "tops", name: "Heavy Cardigan", layer_role: "solo" }}), "solo");
+
+const tee = {{ id: "tee-1", category: "tops", name: "Crisp White Crewneck T-Shirt", subcategory: "T-Shirt", primary_color: "Crisp White", primary_hex: "#FAFAFA", fabric: "Cotton", fit: "Regular", formality: 2, seasons: ["spring", "summer", "fall", "winter"], temp_min_f: 45, temp_max_f: 92, style_tags: ["classic", "everyday"], weather_tags: ["breathable"] }};
+const sweater = {{ id: "sw-1", category: "tops", name: "Forest Cashmere Sweater", subcategory: "Crewneck Sweater", primary_color: "Forest Green", primary_hex: "#1B4332", fabric: "Cashmere", fit: "Relaxed", formality: 4, seasons: ["fall", "winter"], temp_min_f: 32, temp_max_f: 66, style_tags: ["classic", "cozy", "elevated"], weather_tags: ["warm"] }};
+const cardigan = {{ id: "sw-2", category: "tops", name: "Charcoal Merino Cardigan", subcategory: "Cardigan", primary_color: "Charcoal", primary_hex: "#3F3F46", fabric: "Wool", fit: "Relaxed", formality: 3, seasons: ["fall", "winter"], temp_min_f: 35, temp_max_f: 68, style_tags: ["classic", "layered", "cozy"], weather_tags: ["warm"] }};
+const soloTop = {{ ...sweater, id: "solo-1", name: "Burgundy Solo Sweater", layer_role: "solo" }};
+const wardrobe = [
+  tee,
+  sweater,
+  cardigan,
+  soloTop,
+  {{ id: "short-1", category: "bottoms", name: "Khaki Shorts", subcategory: "Shorts", primary_color: "Khaki", primary_hex: "#C3B091", fabric: "Cotton", fit: "Regular", formality: 2, seasons: ["summer"], temp_min_f: 68, temp_max_f: 95, style_tags: ["casual"], weather_tags: ["breathable"] }},
+  {{ id: "pant-1", category: "bottoms", name: "Charcoal Wool Trousers", subcategory: "Tailored Trousers", primary_color: "Charcoal", primary_hex: "#3F3F46", fabric: "Wool", fit: "Straight", formality: 4, seasons: ["fall", "winter"], temp_min_f: 30, temp_max_f: 68, style_tags: ["classic", "smart", "elevated"], weather_tags: [] }},
+  {{ id: "pant-2", category: "bottoms", name: "Espresso Corduroy Chinos", subcategory: "Chinos", primary_color: "Espresso", primary_hex: "#3D2B1F", fabric: "Corduroy", fit: "Straight", formality: 3, seasons: ["fall", "winter"], temp_min_f: 32, temp_max_f: 70, style_tags: ["classic", "cozy"], weather_tags: ["warm"] }},
+  {{ id: "out-1", category: "outerwear", name: "Camel Wool Overcoat", subcategory: "Overcoat", primary_color: "Camel", primary_hex: "#C19A6B", fabric: "Wool", fit: "Tailored", formality: 4, seasons: ["fall", "winter"], temp_min_f: 25, temp_max_f: 60, style_tags: ["elevated", "classic", "layered"], weather_tags: ["windproof", "warm"] }},
+  {{ id: "shoe-1", category: "shoes", name: "Dark Brown Chelsea Boots", subcategory: "Chelsea Boots", primary_color: "Chocolate", primary_hex: "#5C3A21", fabric: "Leather", fit: "Regular", formality: 4, seasons: ["fall", "winter"], temp_min_f: 25, temp_max_f: 72, style_tags: ["classic", "elevated"], weather_tags: ["water-resistant"] }},
+];
+
+const cold = await recommendOutfits({{
+  wardrobe,
+  occasion: "Christmas party with the family",
+  tempF: 50,
+  condition: "windy",
+  timeOfDay: "night",
+  limit: 3,
+}});
+const layered = cold.outfits.filter((o) => Object.keys(o.layer_roles || {{}}).length === 2);
+assert.ok(layered.length >= 1, "Expected >= 1 layered two-top outfit in CF cold holiday styling");
+for (const o of cold.outfits) {{
+  assert.ok(!o.items.some((i) => i.id === "short-1"), "No shorts allowed");
+  const topsIn = o.items.filter((i) => i.category === "tops");
+  if (topsIn.length === 2) {{
+    assert.equal(o.layer_roles[topsIn[0].id], "base");
+    assert.equal(o.layer_roles[topsIn[1].id], "midlayer");
+    assert.ok(!topsIn.some((i) => i.id === "solo-1"), "Solo top must never double-layer");
+  }}
+}}
+
+const hot = await recommendOutfits({{
+  wardrobe,
+  occasion: "casual weekend hangout",
+  tempF: 86,
+  condition: "sunny",
+  limit: 3,
+}});
+for (const o of hot.outfits) {{
+  assert.ok(o.items.filter((i) => i.category === "tops").length <= 1, "Hot 86F must not layer two tops");
+  assert.deepEqual(o.layer_roles || {{}}, {{}});
+}}
+console.log("CF_TWO_TOP_LAYERING_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"CF two-top layering parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("CF_TWO_TOP_LAYERING_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 import {
   $,
   WARDROBE_PLACEHOLDER_IMG,
+  buildLightWardrobe,
   esc,
   inputTempToF,
   state,
@@ -101,7 +102,135 @@ export function getEffectiveStylistWeather() {
 }
 
 /**
+ * Computes a deterministic core garment signature for an outfit recommendation to track repeat rotations.
+ * @param {Object} outfit - Outfit recommendation object containing `core_signature` or `items`.
+ * @returns {string} Comma-separated sorted core garment IDs.
+ */
+function getOutfitCoreSig(outfit) {
+  if (outfit?.core_signature) return String(outfit.core_signature);
+  const items = Array.isArray(outfit?.items) ? outfit.items : [];
+  let core = items
+    .filter((i) => i.category === "tops" || i.category === "bottoms" || i.category === "dresses")
+    .map((i) => String(i.id || ""))
+    .sort();
+  if (!core.length) core = items.map((i) => String(i.id || "")).sort();
+  return core.join(",");
+}
+
+const STYLIST_ROTATION_KEY = "tanuki_stylist_rotation_v1";
+
+/**
+ * Classifies a top garment into a layering role (`"base"`, `"midlayer"`, `"both"`, or `"solo"`)
+ * for Stylist slot matching and swap modal prioritization.
+ * @param {Object|null|undefined} item - Wardrobe garment object.
+ * @returns {string} Layer role string for `"tops"` items, or `""` for non-top categories.
+ */
+export function inferTopLayerRole(item) {
+  if (!item || item.category !== "tops") return "";
+  const explicit = String(item?.layer_role || "").trim().toLowerCase();
+  if (["base", "midlayer", "both", "solo"].includes(explicit)) {
+    return explicit;
+  }
+  const text = `${item.subcategory || ""} ${item.name || ""} ${item.fabric || ""}`.toLowerCase();
+  const midlayerKeywords = [
+    "sweater",
+    "cardigan",
+    "hoodie",
+    "sweatshirt",
+    "pullover",
+    "quarter-zip",
+    "half-zip",
+    "fleece",
+    "jumper",
+    "vest",
+    "knit top",
+    "cashmere knit",
+    "merino knit",
+    "cable knit",
+    "shacket",
+    "overshirt",
+  ];
+  if (midlayerKeywords.some((kw) => text.includes(kw))) return "midlayer";
+
+  const bothKeywords = ["flannel", "button-up", "button down", "oxford", "turtleneck", "mock neck"];
+  const isShirtExcluded = ["t-shirt", "tee", "sweatshirt"].some((kw) => text.includes(kw));
+  if (bothKeywords.some((kw) => text.includes(kw)) || (/\bshirt\b/.test(text) && !isShirtExcluded)) {
+    return "both";
+  }
+
+  const baseKeywords = [
+    "t-shirt",
+    "tee",
+    "tank",
+    "camisole",
+    "polo",
+    "henley",
+    "long-sleeve",
+    "thermal",
+    "blouse",
+  ];
+  if (baseKeywords.some((kw) => text.includes(kw))) return "base";
+
+  return "base";
+}
+
+/**
+ * Reads persisted Stylist outfit rotation state (`queryKey` and `seen` signatures) from `sessionStorage`.
+ * @returns {{queryKey: string, seen: string[]}} Stored rotation state, or empty defaults when unavailable.
+ */
+function loadStylistRotation() {
+  try {
+    const raw = sessionStorage.getItem(STYLIST_ROTATION_KEY);
+    if (!raw) return { queryKey: "", seen: [] };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return { queryKey: "", seen: [] };
+    return {
+      queryKey: typeof parsed.queryKey === "string" ? parsed.queryKey : "",
+      seen: Array.isArray(parsed.seen) ? parsed.seen.filter((s) => typeof s === "string").slice(-30) : [],
+    };
+  } catch {
+    return { queryKey: "", seen: [] };
+  }
+}
+
+/**
+ * Persists the current Stylist query key and seen outfit signatures to `sessionStorage`.
+ * @returns {void}
+ */
+function saveStylistRotation() {
+  try {
+    sessionStorage.setItem(
+      STYLIST_ROTATION_KEY,
+      JSON.stringify({
+        queryKey: state.lastStylistQueryKey || "",
+        seen: Array.isArray(state.seenStylistSignatures) ? state.seenStylistSignatures.slice(-30) : [],
+      })
+    );
+  } catch {
+    // sessionStorage may be unavailable in private or restricted browsing contexts
+  }
+}
+
+/**
+ * Renders a flat editorial loading placeholder inside `#stylist-results` while fetching fresh outfits.
+ * @param {string} [label="Styling outfits for your weather & occasion…"] - Progress message displayed to the user.
+ * @returns {void}
+ */
+function renderStylistLoading(label = "Styling outfits for your weather & occasion…") {
+  const root = $("#stylist-results");
+  if (!root) return;
+  root.innerHTML = `
+    <div class="empty-state" role="status" aria-live="polite" style="display:flex;flex-direction:column;align-items:center;gap:12px;">
+      <div class="tanuki-save-spinner" aria-hidden="true"></div>
+      <h3>${esc(label)}</h3>
+      <p>Checking your entire wardrobe for weather fit, formality, and color harmony.</p>
+    </div>
+  `;
+}
+
+/**
  * Requests AI or algorithmic outfit recommendations from `/api/recommend` using the current Stylist controls and wardrobe.
+ * Clears existing cards immediately while loading and rotates past previously shown outfits on repeat clicks.
  * @returns {Promise<void>}
  */
 export async function generateOutfits() {
@@ -111,20 +240,41 @@ export async function generateOutfits() {
   const btn = $("#generate-outfits-btn");
   btn.disabled = true;
   btn.textContent = "Styling...";
+  renderStylistLoading();
   try {
     const { tempF, condition, timeOfDay } = getEffectiveStylistWeather();
-    const lightWardrobe = state.wardrobe.map(({ image_data, ...meta }) => meta);
+    const occasion = $("#occ-input").value.trim();
+    const trend = $("#trend-select").value || "balanced";
+    const anchorItemId = $("#anchor-select").value || null;
+    if (
+      !state.lastStylistQueryKey &&
+      (!Array.isArray(state.seenStylistSignatures) || !state.seenStylistSignatures.length)
+    ) {
+      const savedRotation = loadStylistRotation();
+      if (savedRotation.queryKey) {
+        state.lastStylistQueryKey = savedRotation.queryKey;
+        state.seenStylistSignatures = savedRotation.seen;
+      }
+    }
+    const queryKey = JSON.stringify([occasion.toLowerCase(), tempF, condition, timeOfDay, trend, anchorItemId || ""]);
+    if (queryKey !== state.lastStylistQueryKey) {
+      state.lastStylistQueryKey = queryKey;
+      state.seenStylistSignatures = [];
+      saveStylistRotation();
+    }
+    const lightWardrobe = buildLightWardrobe(state.wardrobe);
     const data = await api("/api/recommend", {
       method: "POST",
       body: JSON.stringify({
         wardrobe: lightWardrobe,
-        occasion: $("#occ-input").value.trim(),
+        occasion,
         temp_f: tempF,
         condition,
         time_of_day: timeOfDay,
-        trend: $("#trend-select").value || "balanced",
-        anchor_item_id: $("#anchor-select").value || null,
+        trend,
+        anchor_item_id: anchorItemId,
         limit: 3,
+        exclude_signatures: state.seenStylistSignatures,
         ...getAiPayload(),
         ...getAboutMeAiFields({ includePhoto: true }),
       }),
@@ -141,11 +291,24 @@ export async function generateOutfits() {
         ])
       ),
     }));
+    const newSigs = state.recommendations.map(getOutfitCoreSig).filter(Boolean);
+    if (data.cycled_all) {
+      state.seenStylistSignatures = newSigs.slice(-30);
+      toast("Showing fresh cycle of top matches.");
+    } else {
+      const merged = [...state.seenStylistSignatures];
+      for (const sig of newSigs) {
+        if (!merged.includes(sig)) merged.push(sig);
+      }
+      state.seenStylistSignatures = merged.slice(-30);
+    }
+    saveStylistRotation();
     renderStylistResults();
     if (data.ai_warning) {
       toast(`AI Stylist fallback: ${data.ai_warning} Used built-in styling notes.`, true);
     }
   } catch (err) {
+    renderStylistResults();
     toast(err.message, true);
   } finally {
     btn.disabled = false;
@@ -166,6 +329,7 @@ export async function generateSurpriseOutfit() {
   state.activeInspiration = null;
   btn.disabled = true;
   btn.textContent = "Surprising...";
+  renderStylistLoading("Picking a surprise outfit…");
   try {
     const trendPool = state.trends.length
       ? state.trends
@@ -193,7 +357,7 @@ export async function generateSurpriseOutfit() {
     const conds = ["sunny", "cloudy", "windy"];
     const randCond = conds[Math.floor(Math.random() * conds.length)];
 
-    const shuffledWardrobe = state.wardrobe.map(({ image_data, ...meta }) => meta);
+    const shuffledWardrobe = buildLightWardrobe(state.wardrobe);
     for (let i = shuffledWardrobe.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [shuffledWardrobe[i], shuffledWardrobe[j]] = [shuffledWardrobe[j], shuffledWardrobe[i]];
@@ -281,23 +445,64 @@ export function renderStylistResults() {
   root.innerHTML = outfits
     .map((outfit, oIdx) => {
       const itemsList = Array.isArray(outfit.items) ? outfit.items : [];
-      const firstSwapPiece = itemsList.find((p) => ((outfit.swap_options && outfit.swap_options[p.category]) || []).length > 0);
+      const selectedIds = new Set(itemsList.map((p) => p.id));
+      const countSwapOptions = (cat) => {
+        const seen = new Set(selectedIds);
+        let total = 0;
+        for (const a of (outfit.swap_options && outfit.swap_options[cat]) || []) {
+          if (!seen.has(a.id)) {
+            seen.add(a.id);
+            total += 1;
+          }
+        }
+        for (const w of state.wardrobe) {
+          if (w.category === cat && !seen.has(w.id)) {
+            seen.add(w.id);
+            total += 1;
+          }
+        }
+        return total;
+      };
+      const firstSwapPiece = itemsList.find((p) => countSwapOptions(p.category) > 0);
       const firstSwapCat = firstSwapPiece ? firstSwapPiece.category : "";
+      const firstSwapItemId = firstSwapPiece ? firstSwapPiece.id : "";
+      const firstSwapRole = firstSwapPiece ? (outfit.layer_roles?.[firstSwapPiece.id] || "") : "";
       const pieceNames = itemsList.map((p) => String(p.name || "").trim()).filter(Boolean);
-      const cardTitle = pieceNames.length ? pieceNames.slice(0, 2).join(" & ") : `Look #${oIdx + 1}`;
+      const layerRoles = outfit.layer_roles || {};
+      const layeredTops = itemsList
+        .filter((p) => (layerRoles[p.id] === "base" || layerRoles[p.id] === "midlayer") && String(p.name || "").trim())
+        .sort((a, b) => (layerRoles[a.id] === "base" ? 0 : 1) - (layerRoles[b.id] === "base" ? 0 : 1));
+      let cardTitle = `Look #${oIdx + 1}`;
+      if (layeredTops.length >= 2) {
+        const topPairItems = layeredTops.slice(0, 2);
+        const topIds = new Set(topPairItems.map((p) => p.id));
+        const topPair = topPairItems.map((p) => String(p.name || "").trim()).join(" + ");
+        const nextPiece =
+          itemsList.find((p) => p.category === "bottoms" && !topIds.has(p.id) && String(p.name || "").trim()) ||
+          itemsList.find((p) => !topIds.has(p.id) && String(p.name || "").trim());
+        cardTitle = nextPiece ? `${topPair} & ${String(nextPiece.name).trim()}` : topPair;
+      } else if (pieceNames.length) {
+        cardTitle = pieceNames.slice(0, 2).join(" & ");
+      }
       const paletteDots = (outfit.color_palette || [])
         .map((c) => `<span class="palette-dot" title="${esc(c.name)}" style="background:${esc(c.hex)}"></span>`)
         .join("");
       const tilesHtml = itemsList
-        .slice(0, 4)
+        .slice(0, 6)
         .map((piece) => {
-          const alts = (outfit.swap_options && outfit.swap_options[piece.category]) || [];
+          const altCount = countSwapOptions(piece.category);
+          const layerRole = outfit.layer_roles?.[piece.id] || "";
+          const layerTagHtml =
+            layerRole === "base" || layerRole === "midlayer"
+              ? `<span class="outfit-tile-layer-tag">${layerRole === "base" ? "Base" : "Layer"}</span>`
+              : "";
           return `
             <div class="outfit-collage-tile">
               <img src="${esc(piece.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(piece.name)}" />
+              ${layerTagHtml}
               ${
-                alts.length
-                  ? `<button type="button" class="outfit-tile-swap-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(piece.category)}" title="Swap ${esc(piece.name)}" aria-label="Swap ${esc(piece.subcategory || piece.category)} (${alts.length} options)">↻</button>`
+                altCount > 0
+                  ? `<button type="button" class="outfit-tile-swap-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(piece.category)}" data-swap-item-id="${esc(piece.id)}" data-swap-role="${esc(layerRole)}" title="Swap ${esc(piece.name)}" aria-label="Swap ${esc(piece.subcategory || piece.category)} (${altCount} options)">↻</button>`
                   : ""
               }
             </div>
@@ -305,6 +510,7 @@ export function renderStylistResults() {
         })
         .join("");
       const showingTryOn = Boolean(outfit.tryOnImageUrl && outfit.showTryOn);
+      const hasManyPieces = !showingTryOn && itemsList.length > 4;
       const viewToggleHtml = outfit.tryOnImageUrl
         ? `<div class="outfit-view-toggle" role="group" aria-label="Outfit preview mode">
             <button type="button" class="outfit-view-toggle-btn${!showingTryOn ? " active" : ""}" data-outfit-view="flat" data-outfit-idx="${oIdx}" aria-pressed="${!showingTryOn}">Flat Lay</button>
@@ -313,7 +519,7 @@ export function renderStylistResults() {
         : "";
       return `
       <article class="outfit-card" data-outfit-idx="${oIdx}">
-        <div class="outfit-collage-plate">
+        <div class="outfit-collage-plate${hasManyPieces ? " has-many-pieces" : ""}">
           ${oIdx === 0 ? `<span class="outfit-best-badge">BEST MATCH</span>` : ""}
           ${
             showingTryOn
@@ -340,7 +546,7 @@ export function renderStylistResults() {
           <div class="outfit-inline-actions">
             ${
               firstSwapCat
-                ? `<button type="button" class="outfit-inline-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(firstSwapCat)}">Swap Piece</button>`
+                ? `<button type="button" class="outfit-inline-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(firstSwapCat)}" data-swap-item-id="${esc(firstSwapItemId)}" data-swap-role="${esc(firstSwapRole)}">Swap Piece</button>`
                 : ""
             }
             <button type="button" class="outfit-inline-btn is-primary" data-open-save-outfit="${oIdx}">Save Look</button>
@@ -359,18 +565,57 @@ export function renderStylistResults() {
 }
 
 /**
- * Opens the Piece Swap modal listing alternative wardrobe items in the requested category for a recommended outfit.
+ * Opens the Piece Swap modal listing weather-ranked alternatives first, followed by every remaining
+ * wardrobe item in the requested category so nothing is hidden behind backend truncation.
+ * When swapping a layered top slot, matching layer-role tops are stably prioritized first.
  * @param {number} outfitIdx - Index of the recommendation in `state.recommendations`.
  * @param {string} category - Garment category slot to swap.
+ * @param {string|null} [targetItemId=null] - Specific garment item ID to replace within the slot.
+ * @param {string} [targetLayerRole=""] - Layer role (`"base"` or `"midlayer"`) for layered top swaps.
  * @returns {void}
  */
-export function openSwapModal(outfitIdx, category) {
+export function openSwapModal(outfitIdx, category, targetItemId = null, targetLayerRole = "") {
   const outfit = state.recommendations[outfitIdx];
   if (!outfit) return;
-  const alts = (outfit.swap_options && outfit.swap_options[category]) || [];
-  state.pendingSwap = { outfitIdx, category };
-  $("#swap-modal-title").textContent = `Swap ${capFirst(category)}`;
-  $("#swap-options-list").innerHTML = alts
+  const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
+  const selectedIds = new Set((outfit.items || []).map((i) => i.id));
+  const seen = new Set(selectedIds);
+  const alts = [];
+  for (const a of (outfit.swap_options && outfit.swap_options[category]) || []) {
+    if (!seen.has(a.id)) {
+      seen.add(a.id);
+      alts.push(byId.get(a.id) || a);
+    }
+  }
+  for (const item of state.wardrobe) {
+    if (item.category === category && !seen.has(item.id)) {
+      seen.add(item.id);
+      alts.push(item);
+    }
+  }
+  let orderedAlts = alts;
+  if (category === "tops" && (targetLayerRole === "base" || targetLayerRole === "midlayer")) {
+    const matching = [];
+    const others = [];
+    for (const a of alts) {
+      const r = inferTopLayerRole(a);
+      if (r === targetLayerRole || r === "both") {
+        matching.push(a);
+      } else {
+        others.push(a);
+      }
+    }
+    orderedAlts = [...matching, ...others];
+  }
+  state.pendingSwap = { outfitIdx, category, targetItemId, targetLayerRole };
+  const modalTitle =
+    targetLayerRole === "base"
+      ? "Swap Base Layer"
+      : targetLayerRole === "midlayer"
+      ? "Swap Midlayer"
+      : `Swap ${capFirst(category)}`;
+  $("#swap-modal-title").textContent = modalTitle;
+  $("#swap-options-list").innerHTML = orderedAlts
     .map((a) => {
       const cNames = normalizeItemColors(a).map((c) => c.name).join(" + ");
       return `
@@ -388,32 +633,54 @@ export function openSwapModal(outfitIdx, category) {
 }
 
 /**
- * Replaces a garment slot in the pending recommended outfit with the chosen wardrobe item ID and re-renders results.
+ * Replaces a single garment slot in the pending recommended outfit with the chosen wardrobe item ID,
+ * preserving any sibling layered top and migrating `layer_roles` metadata before re-rendering.
  * @param {string} newItemId - Replacement wardrobe item ID.
  * @returns {void}
  */
 export function applySwap(newItemId) {
-  const { outfitIdx, category } = state.pendingSwap || {};
+  const { outfitIdx, category, targetItemId, targetLayerRole } = state.pendingSwap || {};
   const outfit = state.recommendations[outfitIdx];
   const fullNewItem = state.wardrobe.find((i) => i.id === newItemId);
   if (!outfit || !fullNewItem) return;
 
-  const oldItem = outfit.items.find((i) => i.category === category);
-  outfit.items = outfit.items.map((i) => (i.category === category ? fullNewItem : i));
+  let oldIdx = targetItemId ? outfit.items.findIndex((i) => i.id === targetItemId) : -1;
+  if (oldIdx === -1) {
+    oldIdx = outfit.items.findIndex((i) => i.category === category);
+  }
+  if (oldIdx === -1) return;
+  const oldItem = outfit.items[oldIdx];
+  outfit.items = outfit.items.map((item, idx) => (idx === oldIdx ? fullNewItem : item));
   outfit.item_ids = outfit.items.map((i) => i.id);
   outfit.tryOnImageUrl = "";
   outfit.showTryOn = false;
 
+  if (outfit.layer_roles && oldItem && outfit.layer_roles[oldItem.id]) {
+    const nextRoles = { ...outfit.layer_roles };
+    const role = nextRoles[oldItem.id];
+    if (fullNewItem.id !== oldItem.id) {
+      delete nextRoles[oldItem.id];
+    }
+    nextRoles[fullNewItem.id] = role;
+    outfit.layer_roles = nextRoles;
+  }
+
   if (oldItem && outfit.swap_options && outfit.swap_options[category]) {
     outfit.swap_options[category] = [
       oldItem,
-      ...outfit.swap_options[category].filter((x) => x.id !== newItemId),
+      ...outfit.swap_options[category].filter((x) => x.id !== newItemId && x.id !== oldItem.id),
     ];
   }
 
   closeModal("swap-modal");
   renderStylistResults();
-  toast(`Swapped in ${fullNewItem.name}.`);
+  const swapLabel =
+    targetLayerRole === "base"
+      ? "base layer"
+      : targetLayerRole === "midlayer"
+      ? "midlayer"
+      : "";
+  toast(swapLabel ? `Swapped ${swapLabel} to ${fullNewItem.name}.` : `Swapped in ${fullNewItem.name}.`);
 }
 
 export const EXPLORE_CURATED_EXAMPLES = [

@@ -702,14 +702,24 @@ export async function handlePostRequest({ path, request, env }) {
       return jsonResponse(400, { error: "Wardrobe must be a list of items." });
     }
     const effKeys = await resolveEffectiveAiKeys(body, access, request, env, "vision");
+    const rawTemp = Number(body.temp_f ?? 68);
+    const safeTempF = Number.isFinite(rawTemp) && body.temp_f !== "" && body.temp_f !== null ? Math.round(rawTemp) : 68;
+    const rawLimit = Number(body.limit ?? 3);
+    const safeLimit =
+      Number.isFinite(rawLimit) && body.limit !== "" && body.limit !== null
+        ? Math.max(1, Math.min(10, Math.round(rawLimit)))
+        : 3;
+    const excludeSignatures = Array.isArray(body.exclude_signatures)
+      ? body.exclude_signatures.map((s) => String(s || ""))
+      : [];
     let result = await recommendOutfits({
       wardrobe,
       occasion: String(body.occasion || ""),
-      tempF: Number(body.temp_f ?? 68),
+      tempF: safeTempF,
       condition: String(body.condition || "mild"),
       trend: String(body.trend || "balanced"),
       anchorItemId: body.anchor_item_id || null,
-      limit: Number(body.limit ?? 3),
+      limit: safeLimit,
       geminiApiKey: effKeys.gemini_api_key,
       aiProvider: String(body.ai_provider || ""),
       openaiApiKey: effKeys.openai_api_key,
@@ -720,6 +730,7 @@ export async function handlePostRequest({ path, request, env }) {
           ? body.about_me
           : null,
       userPhotoData: String(body.user_photo_data || ""),
+      excludeSignatures,
       env,
     });
     if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);

@@ -139,6 +139,17 @@ export const PDP_FORMALITY_NAMES = {
 };
 
 /**
+ * Human-readable PDP summary labels for explicit top layer roles.
+ * @type {Record<string, string>}
+ */
+export const LAYER_ROLE_LABELS = {
+  base: "Base Layer",
+  midlayer: "Midlayer",
+  both: "Both (Base or Midlayer)",
+  solo: "Solo Only",
+};
+
+/**
  * Capitalizes the first character of a string.
  * @param {string} str - Input text.
  * @returns {string} String with its first letter uppercased.
@@ -231,6 +242,10 @@ export function renderPdpSummary(item) {
     rows.push([getMaterialLabel(item.category), String(item.fabric || "").trim() || "—"]);
     if (categoryUsesFit(item.category)) {
       rows.push(["Fit / Cut", String(item.fit || "").trim() || "—"]);
+    }
+    const rawLayerRole = String(item.layer_role || "").trim();
+    if (item.category === "tops" && Object.prototype.hasOwnProperty.call(LAYER_ROLE_LABELS, rawLayerRole)) {
+      rows.push(["Layer Role", LAYER_ROLE_LABELS[rawLayerRole]]);
     }
     const formLvl = Math.min(5, Math.max(1, Number(item.formality) || 2));
     rows.push(["Formality", `${formLvl} / 5 — ${PDP_FORMALITY_NAMES[formLvl] || "Casual"}`]);
@@ -403,6 +418,7 @@ export function getDraftEditItemFromForm(baseItem) {
     pattern: $("#edit-pattern")?.value.trim() || "",
     fabric: $("#edit-fabric")?.value.trim() || "",
     fit: categoryUsesFit(cat) ? ($("#edit-fit")?.value || "") : "",
+    layer_role: cat === "tops" ? ($("#edit-layer-role")?.value || "") : "",
     formality: Number($("#edit-formality")?.value || baseItem?.formality || 2),
     temp_min_f:
       $("#edit-tmin")?.value !== "" && $("#edit-tmin")?.value !== undefined
@@ -521,7 +537,7 @@ export function syncEditModalPhotoUI(item) {
 }
 
 /**
- * Shows/hides fit fields and updates material labels in the Edit Item form when the category changes.
+ * Shows/hides fit and top layer role fields and updates material labels in the Edit Item form when the category changes.
  * @param {string} category - Selected garment category identifier.
  * @returns {void}
  */
@@ -531,6 +547,7 @@ export function syncEditCategoryMetadataFields(category) {
   const metaRow = $("#edit-meta-three-col");
   const fabricLabel = $("#edit-fabric-label");
   if (fitField) fitField.classList.toggle("hidden", !usesFit);
+  $("#edit-layer-role-field")?.classList.toggle("hidden", category !== "tops");
   if (metaRow) {
     metaRow.classList.remove("three-col");
     metaRow.classList.add("two-col");
@@ -621,6 +638,9 @@ export function openItemModal(itemId) {
   $("#edit-pattern").value = item.pattern || "Solid";
   $("#edit-fabric").value = item.fabric || getDefaultMaterial(item.category);
   $("#edit-fit").value = item.fit || "Regular";
+  if ($("#edit-layer-role")) {
+    $("#edit-layer-role").value = item.category === "tops" ? (item.layer_role || "") : "";
+  }
   syncEditCategoryMetadataFields(item.category);
   $("#edit-formality").value = String(item.formality || 2);
   $("#edit-tmin").value = fToInputTemp(item.temp_min_f);

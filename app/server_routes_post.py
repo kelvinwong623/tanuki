@@ -727,14 +727,26 @@ def handle_post_request(handler: Any) -> None:
                 return
             eff_keys = _resolve_effective_ai_keys(body, access, handler.headers, purpose="vision")
             rec_fn = _resolve_server_attr("recommend_outfits", recommend_outfits)
+            raw_temp = body.get("temp_f", 68)
+            try:
+                safe_temp_f = int(round(float(raw_temp))) if raw_temp not in (None, "") else 68
+            except (TypeError, ValueError):
+                safe_temp_f = 68
+            raw_limit = body.get("limit", 3)
+            try:
+                safe_limit = max(1, min(10, int(round(float(raw_limit))))) if raw_limit not in (None, "") else 3
+            except (TypeError, ValueError):
+                safe_limit = 3
+            raw_excl = body.get("exclude_signatures")
+            exclude_signatures = [str(s) for s in raw_excl] if isinstance(raw_excl, list) else []
             result = rec_fn(
                 wardrobe=wardrobe,
                 occasion=str(body.get("occasion", "")),
-                temp_f=int(body.get("temp_f", 68)),
+                temp_f=safe_temp_f,
                 condition=str(body.get("condition", "mild")),
                 trend=str(body.get("trend", "balanced")),
                 anchor_item_id=body.get("anchor_item_id") or None,
-                limit=int(body.get("limit", 3)),
+                limit=safe_limit,
                 gemini_api_key=eff_keys["gemini_api_key"],
                 time_of_day=str(body.get("time_of_day", "all_day")),
                 ai_provider=str(body.get("ai_provider", "")),
@@ -742,6 +754,7 @@ def handle_post_request(handler: Any) -> None:
                 claude_api_key=eff_keys["claude_api_key"],
                 about_me=body.get("about_me") if isinstance(body.get("about_me"), dict) else None,
                 user_photo_data=str(body.get("user_photo_data") or ""),
+                exclude_signatures=exclude_signatures,
             )
             if eff_keys["using_owner_key"]:
                 result = _redact_secrets(result, server_secret_list)
