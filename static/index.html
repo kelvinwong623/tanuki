@@ -2447,10 +2447,10 @@
         <div class="edit-fields-col pdp-info-col">
           <input type="hidden" id="edit-id" />
           <div id="pdp-save-bar" class="pdp-save-bar hidden" aria-live="polite">
-            <span id="pdp-save-bar-text" class="pdp-save-bar-copy">Unsaved changes</span>
+            <span id="pdp-save-bar-text" class="pdp-save-bar-copy">Re-scan preview ready — review highlighted fields</span>
             <div class="pdp-save-bar-actions">
               <button type="button" id="pdp-discard-btn" class="btn btn-secondary btn-sm">Discard</button>
-              <button type="submit" id="pdp-save-btn" class="btn btn-primary btn-sm">Save Changes</button>
+              <button type="submit" id="pdp-save-btn" class="btn btn-primary btn-sm">Apply Re-scan</button>
             </div>
           </div>
 
@@ -2460,7 +2460,7 @@
               <button type="button" class="meta-info-btn" data-meta-info="brand" aria-label="Info about Brand" aria-expanded="false">i</button>
             </div>
             <div class="pdp-inline-field-row" data-detail-field="name">
-              <input type="text" id="edit-name" class="pdp-inline-name-input" placeholder="Piece name..." aria-label="Piece Name" required />
+              <textarea id="edit-name" class="pdp-inline-name-input" rows="1" placeholder="Piece name..." aria-label="Piece Name" required></textarea>
               <button type="button" class="meta-info-btn" data-meta-info="name" aria-label="Info about Piece Name" aria-expanded="false">i</button>
             </div>
             <div id="pdp-sub" class="pdp-sub"></div>
@@ -2491,6 +2491,8 @@
 
           <div id="pdp-photo-quality-box" class="pdp-photo-quality-box hidden" aria-live="polite"></div>
           <div id="pdp-stale-meta-box" class="pdp-stale-meta-box hidden" aria-live="polite"></div>
+
+          <p id="pdp-autosave-note" class="pdp-autosave-note">Edits save automatically · Syncs to Google Drive 5s after your last change.</p>
 
           <div id="pdp-details-list" class="pdp-details-list" aria-label="Editable piece details">
             <div class="pdp-detail-row" data-detail-field="category">
@@ -2691,7 +2693,7 @@
             <div class="pdp-accordion-body pdp-rescan-box">
               <input type="text" id="rescan-item-hint" class="pdp-inline-input" placeholder="Optional note for AI (e.g. wool overshirt, wear as layer, brand, back graphic)..." aria-label="Additional details for re-scan" />
               <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Basic Scan)</button>
-              <p class="pdp-rescan-note">Updates the details above so you can review them — click Save Changes at the top to keep the updates.</p>
+              <p class="pdp-rescan-note">Previews updated fields above for you to review — click Apply Re-scan at the top to keep them, or Discard to revert.</p>
             </div>
           </details>
 

@@ -16,6 +16,7 @@ import {
   $,
   $$,
   WARDROBE_PLACEHOLDER_IMG,
+  actions,
   esc,
   fToInputTemp,
   getLegacyPref,
@@ -72,6 +73,7 @@ import {
   stepItemModal,
   syncEditCategoryMetadataFields,
   syncEditModalPhotoUI,
+  syncEditNameTextareaHeight,
 } from "./item_modal.js";
 import { renderStats } from "./stats_view.js";
 import {
@@ -1434,8 +1436,139 @@ export function bindCoreAndWardrobeEvents() {
     toggleMetadataInfoCard(infoBtn);
   });
 
+  let inlineAutosaveTimer = null;
+
   /**
-   * Marks the Item Detail modal dirty when editable fields change and keeps header metadata synced.
+   * Builds an updated wardrobe item object from the inline Item Detail form controls.
+   * Falls back to `existing.name` / `existing.subcategory` during transient editing states.
+   * @param {Object} existing - Current saved wardrobe item object.
+   * @returns {Object} Updated garment object ready for persistence.
+   */
+  function buildUpdatedItemFromEditForm(existing) {
+    const cat = $("#edit-category").value || existing.category;
+    const rawSubcat = $("#edit-subcategory").value;
+    const subcat = rawSubcat && rawSubcat !== "__new__" ? rawSubcat : existing.subcategory;
+    const colors = normalizeItemColors({ colors: state.editColors });
+    const rawLayerRole = cat === "tops" ? String($("#edit-layer-role")?.value || "").trim().toLowerCase() : "";
+    const typedName = $("#edit-name").value.trim();
+    const updated = {
+      ...existing,
+      name: typedName || existing.name,
+      brand: $("#edit-brand").value.trim(),
+      category: cat,
+      subcategory: subcat,
+      colors,
+      primary_hex: colors[0].hex,
+      primary_color: colors[0].name,
+      pattern: $("#edit-pattern").value.trim(),
+      fabric: $("#edit-fabric").value.trim() || getDefaultMaterial(cat),
+      fit: categoryUsesFit(cat) ? $("#edit-fit").value : "",
+      layer_role: rawLayerRole,
+      formality: Number($("#edit-formality").value),
+      temp_min_f: inputTempToF($("#edit-tmin").value),
+      temp_max_f: inputTempToF($("#edit-tmax").value),
+      seasons: $$("#edit-seasons input:checked").map((c) => c.value),
+      weather_tags: $$("#edit-weather-tags input:checked").map((c) => c.value),
+      style_tags: $("#edit-style-tags").value.split(",").map((s) => s.trim()).filter(Boolean),
+      notes: $("#edit-notes").value.trim(),
+      front_photo_quality: existing.front_photo_quality
+        ? syncPhotoQualityFlags(existing.front_photo_quality, {
+            category: cat,
+            hasBack: Boolean(existing.back_image_data),
+          })
+        : null,
+      manually_edited: true,
+      schema_version: CURRENT_SCHEMA_VERSION,
+      metadata_version: CURRENT_METADATA_VERSION,
+      updated_at: new Date().toISOString(),
+    };
+    if (rawLayerRole || cat !== "tops") {
+      delete updated.is_base_layer;
+    }
+    return updated;
+  }
+
+  /**
+   * Commits current inline Item Detail form edits into memory/local storage and schedules background Drive sync.
+   * @param {Object} [options={}] - Save options (`forceApplyRescan`, `silentToast`).
+   * @returns {Promise<void>}
+   */
+  async function commitInlineItemEdits({ forceApplyRescan = false, silentToast = true } = {}) {
+    if (state.blockingSaveActive) return;
+    const id = $("#edit-id")?.value;
+    if (!id) return;
+    const existing = state.wardrobe.find((i) => i.id === id);
+    if (!existing) return;
+
+    const saveRev = state.itemModalEditRev;
+    const updated = buildUpdatedItemFromEditForm(existing);
+    try {
+      await persistItem(updated, { background: true });
+      if (forceApplyRescan && state.editingItemId === id && state.itemModalEditRev === saveRev) {
+        $$("#pdp-details-list .pdp-detail-row, #pdp-summary-header .pdp-inline-field-row").forEach((row) =>
+          row.classList.remove("is-rescan-changed")
+        );
+        setItemModalDirty(false);
+      }
+      if (state.editingItemId === id) {
+        renderPdpSummary(updated);
+      }
+      renderWardrobe();
+      renderStats();
+      updateStorageIndicators();
+      if (!silentToast) {
+        toast(
+          forceApplyRescan
+            ? state.storageMode === "gdrive"
+              ? "Re-scan applied — syncing to Google Drive in 5s."
+              : "Re-scan applied."
+            : state.storageMode === "gdrive"
+            ? "Saved — syncing to Google Drive in 5s."
+            : "Piece details saved."
+        );
+      }
+    } catch (err) {
+      toast(err?.message || "Could not save piece details.", true);
+    }
+  }
+
+  /**
+   * Auto-saves inline Item Detail edits immediately (or after a short typing debounce), resetting the 5s Drive sync timer.
+   * Keeps unapplied AI Re-scan previews staged until the user clicks Apply Re-scan or Discard.
+   * @param {Object} [options={}] - Scheduling options (`immediate`).
+   * @returns {void}
+   */
+  function scheduleInlineItemAutosave({ immediate = false } = {}) {
+    if (state.itemModalDirtyReason === "rescan") {
+      setItemModalDirty(true, "rescan");
+      return;
+    }
+    if (inlineAutosaveTimer) {
+      clearTimeout(inlineAutosaveTimer);
+      inlineAutosaveTimer = null;
+    }
+    if (immediate) {
+      commitInlineItemEdits({ silentToast: true });
+      return;
+    }
+    inlineAutosaveTimer = setTimeout(() => {
+      inlineAutosaveTimer = null;
+      if (state.itemModalDirtyReason === "rescan") return;
+      commitInlineItemEdits({ silentToast: true });
+    }, 250);
+  }
+
+  actions.flushInlineItemAutosave = () => {
+    if (!inlineAutosaveTimer) return;
+    clearTimeout(inlineAutosaveTimer);
+    inlineAutosaveTimer = null;
+    if (state.itemModalDirtyReason !== "rescan") {
+      commitInlineItemEdits({ silentToast: true });
+    }
+  };
+
+  /**
+   * Auto-saves inline Item Detail edits when fields change and keeps header metadata synced.
    * @param {Event} e - Input or change event from `#edit-item-form`.
    * @returns {void}
    */
@@ -1446,22 +1579,40 @@ export function bindCoreAndWardrobeEvents() {
       return;
     }
     if (target.tagName === "INPUT" && target.type === "file") return;
+    if (target.id === "edit-subcategory" && target.value === "__new__") return;
     if (!state.editingItemId) return;
-    setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
+    if (target.id === "edit-name") {
+      syncEditNameTextareaHeight();
+    }
     if (target.matches("#edit-category, #edit-subcategory, #edit-name")) {
       const existing = state.wardrobe.find((i) => i.id === state.editingItemId);
       if (existing) {
         renderPdpSummary(getDraftEditItemFromForm(existing));
       }
     }
+    if (state.itemModalDirtyReason === "rescan") {
+      setItemModalDirty(true, "rescan");
+      return;
+    }
+    scheduleInlineItemAutosave({ immediate: e.type === "change" });
   };
   $("#edit-item-form")?.addEventListener("input", handleInlineEditFormChange);
   $("#edit-item-form")?.addEventListener("change", handleInlineEditFormChange);
+  $("#edit-name")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.currentTarget.blur();
+    }
+  });
 
   $("#pdp-discard-btn")?.addEventListener("click", () => {
     if (state.blockingSaveActive || !state.editingItemId) return;
+    if (inlineAutosaveTimer) {
+      clearTimeout(inlineAutosaveTimer);
+      inlineAutosaveTimer = null;
+    }
     openItemModal(state.editingItemId, { preserveNav: true });
-    toast("Changes discarded.");
+    toast("Re-scan preview discarded.");
   });
 
   // Edit modal: Category -> Subcategory sync & Custom Subcategory creation
@@ -1497,6 +1648,7 @@ export function bindCoreAndWardrobeEvents() {
       populateSubcategorySelect($("#edit-subcategory"), cat, created);
       $("#edit-new-subcat-input").value = "";
       $("#edit-new-subcat-wrap").classList.add("hidden");
+      scheduleInlineItemAutosave({ immediate: true });
       toast(`Added subcategory "${created}".`);
     }
   }
@@ -1509,13 +1661,13 @@ export function bindCoreAndWardrobeEvents() {
     }
   });
 
-  // Edit modal: Multi-color picker live updates, add, and remove (saved atomically with Save Changes)
+  // Edit modal: Multi-color picker live updates, add, and remove (auto-saved immediately + 5s Drive sync)
   $("#edit-add-color-btn").addEventListener("click", (e) => {
     pickNewColor(e.currentTarget, (picked) => {
       if (!state.editColors.some((c) => c.hex === picked.hex)) {
         state.editColors.push(picked);
         renderEditColorsList();
-        setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
+        scheduleInlineItemAutosave({ immediate: true });
       }
     });
   });
@@ -1530,12 +1682,12 @@ export function bindCoreAndWardrobeEvents() {
     state.editColors[idx] = { hex: hx, name };
     const labelEl = chip.querySelector(".chip-color-label");
     if (labelEl) labelEl.textContent = name;
-    setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
+    scheduleInlineItemAutosave({ immediate: false });
   });
 
   $("#edit-colors-list").addEventListener("change", (e) => {
     if (e.target.type !== "color") return;
-    setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
+    scheduleInlineItemAutosave({ immediate: true });
   });
 
   $("#edit-colors-list").addEventListener("click", (e) => {
@@ -1545,7 +1697,7 @@ export function bindCoreAndWardrobeEvents() {
     if (idx >= 0 && state.editColors.length > 1) {
       state.editColors.splice(idx, 1);
       renderEditColorsList();
-      setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
+      scheduleInlineItemAutosave({ immediate: true });
     }
   });
 
@@ -1872,87 +2024,26 @@ export function bindCoreAndWardrobeEvents() {
     e.returnValue = "";
   });
 
-  // Edit garment save
+  // Edit garment submit (used for Apply Re-scan or pressing Enter)
   $("#edit-item-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (state.blockingSaveActive) return;
-    const id = $("#edit-id").value;
-    const existing = state.wardrobe.find((i) => i.id === id);
-    if (!existing) return;
-
     const saveBtn = $("#pdp-save-btn");
-    const saveRev = state.itemModalEditRev;
+    const isRescanApply = state.itemModalDirtyReason === "rescan";
     if (saveBtn) {
       saveBtn.disabled = true;
-      saveBtn.textContent = "Saving…";
+      saveBtn.textContent = "Applying…";
     }
-
     try {
-      const cat = $("#edit-category").value;
-      let subcat = $("#edit-subcategory").value;
-      if (subcat === "__new__") {
-        const customVal = $("#edit-new-subcat-input").value.trim();
-        subcat = (await registerCustomSubcategory(cat, customVal)) || getSubcategoriesForCategory(cat)[0];
+      if (inlineAutosaveTimer) {
+        clearTimeout(inlineAutosaveTimer);
+        inlineAutosaveTimer = null;
       }
-
-      const colors = normalizeItemColors({ colors: state.editColors });
-      const rawLayerRole = cat === "tops" ? String($("#edit-layer-role")?.value || "").trim().toLowerCase() : "";
-      const updated = {
-        ...existing,
-        name: $("#edit-name").value.trim(),
-        brand: $("#edit-brand").value.trim(),
-        category: cat,
-        subcategory: subcat,
-        colors,
-        primary_hex: colors[0].hex,
-        primary_color: colors[0].name,
-        pattern: $("#edit-pattern").value.trim(),
-        fabric: $("#edit-fabric").value.trim() || getDefaultMaterial(cat),
-        fit: categoryUsesFit(cat) ? $("#edit-fit").value : "",
-        layer_role: rawLayerRole,
-        formality: Number($("#edit-formality").value),
-        temp_min_f: inputTempToF($("#edit-tmin").value),
-        temp_max_f: inputTempToF($("#edit-tmax").value),
-        seasons: $$("#edit-seasons input:checked").map((c) => c.value),
-        weather_tags: $$("#edit-weather-tags input:checked").map((c) => c.value),
-        style_tags: $("#edit-style-tags").value.split(",").map((s) => s.trim()).filter(Boolean),
-        notes: $("#edit-notes").value.trim(),
-        front_photo_quality: existing.front_photo_quality
-          ? syncPhotoQualityFlags(existing.front_photo_quality, {
-              category: cat,
-              hasBack: Boolean(existing.back_image_data),
-            })
-          : null,
-        manually_edited: true,
-        schema_version: CURRENT_SCHEMA_VERSION,
-        metadata_version: CURRENT_METADATA_VERSION,
-        updated_at: new Date().toISOString(),
-      };
-      if (rawLayerRole || cat !== "tops") {
-        delete updated.is_base_layer;
-      }
-      await persistItem(updated, { background: true });
-      if (state.editingItemId === id && state.itemModalEditRev === saveRev) {
-        $$("#pdp-details-list .pdp-detail-row, #pdp-summary-header .pdp-inline-field-row").forEach((row) =>
-          row.classList.remove("is-rescan-changed")
-        );
-        setItemModalDirty(false);
-        renderPdpSummary(updated);
-      }
-      renderWardrobe();
-      renderStats();
-      updateStorageIndicators();
-      toast(
-        state.storageMode === "gdrive"
-          ? "Saved — syncing to Google Drive in 5s."
-          : "Piece details saved."
-      );
-    } catch (err) {
-      toast(err?.message || "Could not save piece details.", true);
+      await commitInlineItemEdits({ forceApplyRescan: isRescanApply, silentToast: false });
     } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
-        saveBtn.textContent = "Save Changes";
+        saveBtn.textContent = "Apply Re-scan";
       }
     }
   });
@@ -2040,7 +2131,10 @@ export function bindCoreAndWardrobeEvents() {
         return;
       }
       const prevVals = snapshotInlineEditValues();
-      if (a.name) $("#edit-name").value = a.name;
+      if (a.name) {
+        $("#edit-name").value = a.name;
+        syncEditNameTextareaHeight();
+      }
       $("#edit-brand").value = a.brand || $("#edit-brand").value;
       const nextCat = a.category || $("#edit-category").value;
       $("#edit-category").value = nextCat;
@@ -2129,9 +2223,9 @@ export function bindCoreAndWardrobeEvents() {
         if (form) form.scrollTop = 0;
       }
       if (a.ai_warning) {
-        toast(`${a.ai_warning} Used Basic Scan instead. Review and click Save Changes.`, true);
+        toast(`${a.ai_warning} Used Basic Scan instead. Review and click Apply Re-scan.`, true);
       } else {
-        toast(["gemini", "openai", "claude"].includes(a.ai_source) ? "AI re-scanned piece. Review and click Save Changes." : "Basic Scan re-scanned piece. Review and click Save Changes.");
+        toast(["gemini", "openai", "claude"].includes(a.ai_source) ? "AI re-scanned piece. Review and click Apply Re-scan." : "Basic Scan re-scanned piece. Review and click Apply Re-scan.");
       }
     } catch (err) {
       toast(err.message, true);

@@ -919,8 +919,14 @@ console.log("STORAGE_AND_TOP_UTILS_OK");
         stylist_events_js = (ROOT / "static" / "js" / "events_stylist_and_features.js").read_text(encoding="utf-8")
         css_text = (ROOT / "static" / "css" / "08-views-pdp-calendar-stats.css").read_text(encoding="utf-8")
 
-        for pill_id in ('id="bg-sync-pill"', 'id="mobile-bg-sync-pill"', 'id="pdp-sync-pill"'):
+        for pill_id in ('id="bg-sync-pill"', 'id="mobile-bg-sync-pill"', 'id="pdp-sync-pill"', 'id="pdp-autosave-note"'):
             self.assertIn(pill_id, html)
+        self.assertIn("Syncs to Google Drive 5s after your last change.", html)
+        self.assertIn("Apply Re-scan", html)
+        self.assertIn('<textarea id="edit-name"', html)
+        self.assertIn("export function syncEditNameTextareaHeight()", item_modal_js)
+        self.assertIn("white-space: normal;", css_text)
+        self.assertIn("overflow-wrap: anywhere;", css_text)
         for css_sel in (".bg-sync-pill", ".bg-sync-pill.is-pending", ".bg-sync-pill.is-syncing", ".bg-sync-pill.is-synced", ".bg-sync-pill.is-error"):
             self.assertIn(css_sel, css_text)
 
@@ -939,22 +945,25 @@ console.log("STORAGE_AND_TOP_UTILS_OK");
             snippet = item_modal_js[start : start + 180]
             self.assertIn("if (state.blockingSaveActive) return;", snippet, msg=f"Missing save lock in {fn_name}")
         self.assertIn("state.itemModalEditRev", item_modal_js)
+        self.assertIn("actions.flushInlineItemAutosave?.()", item_modal_js)
+        self.assertIn('state.itemModalDirtyReason === "rescan"', item_modal_js)
 
         sw_start = wardrobe_js.index("export function switchView(")
         self.assertIn("if (state.blockingSaveActive) return;", wardrobe_js[sw_start : sw_start + 160])
 
-        submit_start = events_js.index('$("#edit-item-form").addEventListener("submit"')
-        submit_end = events_js.index("function snapshotInlineEditValues()", submit_start)
-        submit_body = events_js[submit_start:submit_end]
+        commit_start = events_js.index("async function commitInlineItemEdits(")
+        commit_end = events_js.index("function scheduleInlineItemAutosave(", commit_start)
+        commit_body = events_js[commit_start:commit_end]
         for token in (
             "if (state.blockingSaveActive) return;",
             "const saveRev = state.itemModalEditRev;",
             "await persistItem(updated, { background: true });",
-            "if (state.editingItemId === id && state.itemModalEditRev === saveRev)",
+            "if (forceApplyRescan && state.editingItemId === id && state.itemModalEditRev === saveRev)",
             "setItemModalDirty(false)",
         ):
-            self.assertIn(token, submit_body)
-        self.assertNotIn("showBlockingSaveOverlay(", submit_body)
+            self.assertIn(token, commit_body)
+        self.assertNotIn("showBlockingSaveOverlay(", commit_body)
+        self.assertIn("scheduleInlineItemAutosave({ immediate: e.type === \"change\" })", events_js)
         self.assertIn("hasPendingBackgroundDriveSync()", events_js)
         self.assertIn('window.addEventListener("beforeunload"', events_js)
         self.assertIn("await flushBackgroundDriveSync()", stylist_events_js)

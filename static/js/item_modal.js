@@ -7,6 +7,7 @@ import {
   $$,
   AI_PROVIDER_META,
   WARDROBE_PLACEHOLDER_IMG,
+  actions,
   esc,
   fToInputTemp,
   inputTempToF,
@@ -51,6 +52,7 @@ export function closeModal(id) {
   if (state.blockingSaveActive) return;
   if (id === "gemini-key-modal" && state.verifyingGeminiKey) return;
   if (id === "item-modal") {
+    actions.flushInlineItemAutosave?.();
     state.editingItemId = null;
     state.itemModalNavIds = [];
     state.itemModalDirty = false;
@@ -60,30 +62,42 @@ export function closeModal(id) {
 }
 
 /**
- * Updates the Item Detail modal's dirty state and toggles the sticky Save / Discard bar.
- * @param {boolean} isDirty - Whether there are unsaved inline edits or re-scan previews.
- * @param {string} [reason="edit"] - Dirty reason (`"edit"` or `"rescan"`).
+ * Auto-sizes the inline Item Detail name textarea so long garment titles wrap and remain fully visible.
  * @returns {void}
  */
-export function setItemModalDirty(isDirty, reason = "edit") {
+export function syncEditNameTextareaHeight() {
+  const el = $("#edit-name");
+  if (!el || el.tagName !== "TEXTAREA") return;
+  el.style.height = "auto";
+  if (el.scrollHeight > 0) {
+    el.style.height = `${el.scrollHeight}px`;
+  }
+}
+
+/**
+ * Updates the Item Detail modal's Re-scan preview state and toggles the sticky Apply / Discard bar.
+ * Normal manual edits auto-save immediately and do not display a confirmation bar.
+ * @param {boolean} isDirty - Whether an unapplied re-scan preview is awaiting review.
+ * @param {string} [reason="rescan"] - Dirty reason (`"rescan"` shows the Apply / Discard bar).
+ * @returns {void}
+ */
+export function setItemModalDirty(isDirty, reason = "rescan") {
   const dirty = Boolean(isDirty);
   const resolvedReason = dirty ? reason : "";
   if (dirty) {
     state.itemModalEditRev = (state.itemModalEditRev || 0) + 1;
   }
-  state.itemModalDirty = dirty;
-  state.itemModalDirtyReason = resolvedReason;
+  const showBar = dirty && resolvedReason === "rescan";
+  state.itemModalDirty = showBar;
+  state.itemModalDirtyReason = showBar ? "rescan" : "";
   const bar = $("#pdp-save-bar");
   const textEl = $("#pdp-save-bar-text");
   if (bar) {
-    bar.classList.toggle("hidden", !dirty);
-    bar.classList.toggle("is-rescan", dirty && resolvedReason === "rescan");
+    bar.classList.toggle("hidden", !showBar);
+    bar.classList.toggle("is-rescan", showBar);
   }
   if (textEl) {
-    textEl.textContent =
-      dirty && resolvedReason === "rescan"
-        ? "Re-scan preview ready — review details above & click Save"
-        : "Unsaved changes";
+    textEl.textContent = "Re-scan preview ready — review highlighted fields & click Apply";
   }
 }
 
@@ -115,9 +129,11 @@ export function stepItemModal(delta) {
   if (state.blockingSaveActive) return;
   const ids = Array.isArray(state.itemModalNavIds) ? state.itemModalNavIds : [];
   if (ids.length <= 1) return;
+  actions.flushInlineItemAutosave?.();
   if (
     state.itemModalDirty &&
-    !confirm("You have unsaved changes on this piece. Discard them and switch items?")
+    state.itemModalDirtyReason === "rescan" &&
+    !confirm("You have an unapplied re-scan preview on this piece. Discard it and switch items?")
   ) {
     return;
   }
@@ -286,6 +302,16 @@ export function renderPdpSummary(item) {
   }
   if (subEl) {
     subEl.textContent = [catLabel, subLabel].filter(Boolean).join(" / ");
+  }
+  syncEditNameTextareaHeight();
+  const autoSaveNote = $("#pdp-autosave-note");
+  if (autoSaveNote) {
+    autoSaveNote.textContent =
+      state.storageMode === "gdrive"
+        ? "Edits save automatically · Syncs to Google Drive 5s after your last change."
+        : state.access?.is_guest
+        ? "Edits save automatically in this browser (Guest mode)."
+        : "Edits save automatically in this browser.";
   }
   const hasBack = Boolean(item.back_image_data);
   if (fbBadge) {
@@ -741,6 +767,7 @@ export function openItemModal(itemId, options = {}) {
   $("#edit-wear-count").textContent = item.wear_count || 0;
   if ($("#wear-dec-btn")) $("#wear-dec-btn").disabled = (item.wear_count || 0) <= 0;
   $("#edit-name").value = item.name;
+  syncEditNameTextareaHeight();
   $("#edit-brand").value = item.brand || "";
   $("#edit-category").value = item.category;
 
@@ -785,4 +812,5 @@ export function openItemModal(itemId, options = {}) {
   setItemModalDirty(false);
   syncItemModalNavUI();
   $("#item-modal").classList.remove("hidden");
+  syncEditNameTextareaHeight();
 }
