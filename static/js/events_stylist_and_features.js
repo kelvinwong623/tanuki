@@ -128,6 +128,7 @@ import {
   renderSavedOutfits,
   renderSavedPieceIdeas,
   renderStylistResults,
+  resetStylistSession,
   showExploreAiNotice,
   updateTrendDesc,
 } from "./stylist_and_explore.js";
@@ -1505,12 +1506,20 @@ function renderStylistWeatherWidget() {
   $("#wardrobe-sync-btn")?.addEventListener("click", syncOutdatedWardrobeItems);
   $("#generate-outfits-btn").addEventListener("click", () => generateOutfits());
   $("#surprise-me-btn")?.addEventListener("click", generateSurpriseOutfit);
+  $("#stylist-clear-session-btn")?.addEventListener("click", resetStylistSession);
 
   syncStylistFormalitySliderUI();
   $("#stylist-formality-slider")?.addEventListener("input", syncStylistFormalitySliderUI);
   $("#stylist-formality-slider")?.addEventListener("change", syncStylistFormalitySliderUI);
 
   $("#stylist-restyle-btn")?.addEventListener("click", () => generateOutfits({ isRestyle: true }));
+  $("#stylist-refine-input")?.addEventListener("input", (e) => {
+    const clearBtn = $("#stylist-refine-clear-btn");
+    if (!clearBtn) return;
+    const hasText = Boolean(String(e.target?.value || "").trim());
+    const hasActive = Boolean(String(state.activeRefinementFeedback || "").trim());
+    clearBtn.classList.toggle("hidden", !hasText && !hasActive);
+  });
   $("#stylist-refine-input")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -1521,7 +1530,12 @@ function renderStylistWeatherWidget() {
     const input = $("#stylist-refine-input");
     if (input) input.value = "";
     state.activeRefinementFeedback = "";
-    generateOutfits();
+    const activePill = $("#stylist-refine-active-pill");
+    if (activePill) {
+      activePill.textContent = "";
+      activePill.classList.add("hidden");
+    }
+    $("#stylist-refine-clear-btn")?.classList.add("hidden");
   });
   $("#stylist-refine-chips")?.addEventListener("click", (e) => {
     const chip = e.target.closest("[data-refine-nudge]");
@@ -1530,6 +1544,15 @@ function renderStylistWeatherWidget() {
     const input = $("#stylist-refine-input");
     if (input) input.value = nudge;
     generateOutfits({ isRestyle: true });
+  });
+  $("#stylist-about-me-toggle-btn")?.addEventListener("click", () => {
+    const panel = $("#stylist-about-me-bar");
+    const btn = $("#stylist-about-me-toggle-btn");
+    if (!panel || !btn) return;
+    const isHidden = panel.classList.toggle("hidden");
+    const expanded = !isHidden;
+    btn.setAttribute("aria-expanded", String(expanded));
+    btn.textContent = expanded ? "About Me ▴" : "About Me ▾";
   });
   $("#stylist-advanced-btn")?.addEventListener("click", () => {
     const panel = $("#stylist-advanced-panel");

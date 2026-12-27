@@ -1901,6 +1901,143 @@ console.log("ROUND2_MERGE_OK");
         self.assertEqual(proc.returncode, 0, msg=f"round2 merge failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("ROUND2_MERGE_OK", proc.stdout)
 
+    def test_stylist_clear_local_only_surprise_weather_cta_and_collapsible_about_me(self) -> None:
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        events_js = (ROOT / "static" / "js" / "events_stylist_and_features.js").read_text(encoding="utf-8")
+        stylist_js = (ROOT / "static" / "js" / "stylist_and_explore.js").read_text(encoding="utf-8")
+        css_08 = (ROOT / "static" / "css" / "08-views-pdp-calendar-stats.css").read_text(encoding="utf-8")
+        css_10 = (ROOT / "static" / "css" / "10-mobile-responsive.css").read_text(encoding="utf-8")
+
+        # 1) Nudge Clear button clears locally only without calling generateOutfits
+        clear_idx = events_js.index('$("#stylist-refine-clear-btn")?.addEventListener("click"')
+        clear_block = events_js[clear_idx : clear_idx + 450]
+        self.assertIn("activeRefinementFeedback", clear_block)
+        self.assertIn("stylist-refine-active-pill", clear_block)
+        self.assertNotIn("generateOutfits(", clear_block)
+
+        # 2) Surprise Me respects live effective weather instead of hardcoded random temps/conditions
+        surp_idx = stylist_js.index("export async function generateSurpriseOutfit")
+        surp_block = stylist_js[surp_idx : surp_idx + 4500]
+        self.assertIn("getEffectiveStylistWeather()", surp_block)
+        self.assertIn("temp_f: tempF", surp_block)
+        self.assertIn("time_of_day: timeOfDay", surp_block)
+        self.assertNotIn("const temps = [54, 62, 68, 75]", surp_block)
+        self.assertNotIn("inputs above ignored", surp_block)
+
+        # 3) HTML layout, CTA bar, Clear Session button, and single collapsible About Me drawer
+        self.assertIn('id="stylist-cta-bar"', html)
+        self.assertIn('id="stylist-clear-session-btn"', html)
+        self.assertIn('id="stylist-about-me-toggle-btn"', html)
+        self.assertEqual(html.count('id="stylist-about-me-bar"'), 1)
+        self.assertIn('id="stylist-about-me-bar" class="stylist-about-bar hidden"', html)
+        self.assertEqual(html.count('id="generate-outfits-btn"'), 1)
+        self.assertEqual(html.count('id="surprise-me-btn"'), 1)
+        self.assertIn(".stylist-cta-bar", css_08)
+        self.assertIn(".stylist-cta-primary", css_08)
+        self.assertIn(".stylist-cta-secondary", css_08)
+        self.assertIn("flex: 0 0 auto;", css_10)
+
+        # 4) Node ESM behavioral check for collapsed About Me toggle and resetStylistSession
+        node_bin = shutil.which("node")
+        self.assertTrue(node_bin)
+        color_url = (ROOT / "static" / "js" / "color_and_items.js").as_uri()
+        stylist_url = (ROOT / "static" / "js" / "stylist_and_explore.js").as_uri()
+        state_url = (ROOT / "static" / "js" / "state.js").as_uri()
+        shim = f"""
+function makeEl(id, hidden = false) {{
+  const cls = new Set(hidden ? ["hidden"] : []);
+  const attrs = new Map();
+  return {{
+    id,
+    value: "",
+    textContent: "",
+    innerHTML: "",
+    title: "",
+    options: [],
+    dataset: {{}},
+    classList: {{
+      add: (c) => cls.add(c),
+      remove: (c) => cls.delete(c),
+      contains: (c) => cls.has(c),
+      toggle: (c, force) => {{
+        const next = force === undefined ? !cls.has(c) : Boolean(force);
+        if (next) cls.add(c); else cls.delete(c);
+        return next;
+      }},
+    }},
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    getAttribute: (k) => attrs.get(k) ?? null,
+    dispatchEvent() {{}},
+  }};
+}}
+const els = {{
+  "#stylist-about-me-toggle-btn": makeEl("stylist-about-me-toggle-btn", true),
+  "#stylist-about-me-bar": makeEl("stylist-about-me-bar", true),
+  "#stylist-about-tags": makeEl("stylist-about-tags", false),
+  "#stylist-edit-about-me-btn": makeEl("stylist-edit-about-me-btn", false),
+  "#occ-input": makeEl("occ-input", false),
+  "#stylist-formality-slider": makeEl("stylist-formality-slider", false),
+  "#stylist-specific-time": makeEl("stylist-specific-time", false),
+  "#trend-select": makeEl("trend-select", false),
+  "#anchor-select": makeEl("anchor-select", false),
+  "#stylist-refine-input": makeEl("stylist-refine-input", false),
+  "#stylist-refine-active-pill": makeEl("stylist-refine-active-pill", false),
+  "#stylist-refine-clear-btn": makeEl("stylist-refine-clear-btn", false),
+  "#stylist-inspiration-banner": makeEl("stylist-inspiration-banner", false),
+  "#stylist-results": makeEl("stylist-results", false),
+  "#stylist-refine-bar": makeEl("stylist-refine-bar", false),
+}};
+const removedKeys = [];
+globalThis.localStorage = {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }};
+globalThis.sessionStorage = {{ getItem: () => null, setItem() {{}}, removeItem: (k) => removedKeys.push(k) }};
+globalThis.window = {{ matchMedia: () => ({{ matches: false, addEventListener() {{}} }}) }};
+globalThis.document = {{
+  documentElement: {{ setAttribute() {{}}, style: {{ setProperty() {{}} }} }},
+  querySelector: (sel) => els[sel] || null,
+  querySelectorAll: () => [],
+  getElementById: (id) => els[`#${{id}}`] || null,
+}};
+const assert = (await import("node:assert/strict")).default;
+const {{ state }} = await import({json.dumps(state_url)});
+const {{ renderStylistAboutMeBar }} = await import({json.dumps(color_url)});
+const {{ resetStylistSession }} = await import({json.dumps(stylist_url)});
+
+state.access = {{ is_guest: false }};
+state.settings.about_me = {{ skin_depth: "medium", skin_undertone: "warm", height: "5'10" }};
+renderStylistAboutMeBar();
+assert.equal(els["#stylist-about-me-toggle-btn"].classList.contains("hidden"), false);
+assert.equal(els["#stylist-about-me-bar"].classList.contains("hidden"), true);
+assert.ok(els["#stylist-about-tags"].innerHTML.includes("Medium"));
+
+state.recommendations = [{{ id: "o1", items: [] }}];
+state.seenStylistSignatures = ["a,b"];
+state.lastStylistQueryKey = "k1";
+state.activeRefinementFeedback = "No collars";
+state.effectiveStylistFormality = 2;
+state.activeInspiration = {{ title: "test" }};
+els["#occ-input"].value = "Date Night";
+els["#stylist-refine-input"].value = "No collars";
+els["#stylist-formality-slider"].value = "3";
+resetStylistSession();
+assert.equal(state.recommendations.length, 0);
+assert.equal(state.seenStylistSignatures.length, 0);
+assert.equal(state.lastStylistQueryKey, "");
+assert.equal(state.activeRefinementFeedback, "");
+assert.equal(state.effectiveStylistFormality, null);
+assert.equal(state.activeInspiration, null);
+assert.equal(els["#occ-input"].value, "");
+assert.equal(els["#stylist-refine-input"].value, "");
+assert.equal(els["#stylist-formality-slider"].value, "0");
+assert.equal(els["#stylist-refine-active-pill"].classList.contains("hidden"), true);
+assert.equal(els["#stylist-refine-clear-btn"].classList.contains("hidden"), true);
+assert.equal(els["#stylist-inspiration-banner"].classList.contains("hidden"), true);
+assert.ok(removedKeys.includes("tanuki_stylist_rotation_v1"));
+console.log("STYLIST_UX_AND_SESSION_RESET_OK");
+"""
+        proc = subprocess.run([node_bin, "--input-type=module"], input=shim, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=f"stylist UX/session test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("STYLIST_UX_AND_SESSION_RESET_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

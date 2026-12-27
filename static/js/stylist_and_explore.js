@@ -1069,7 +1069,65 @@ export async function generateOutfits({ isRestyle = false } = {}) {
 }
 
 /**
- * Picks a randomized occasion, trend, and optional anchor piece to generate a "Surprise Me" outfit recommendation.
+ * Clears the active Outfit Stylist session completely: resets displayed outfits, rotation history
+ * (in-memory and `sessionStorage`), nudge/restyle state, inspiration banner, occasion/time/formality/
+ * trend/anchor overrides, and re-renders the clean empty Stylist state. Does not modify weather.
+ * @returns {void}
+ */
+export function resetStylistSession() {
+  state.recommendations = [];
+  state.seenStylistSignatures = [];
+  state.lastStylistQueryKey = "";
+  state.activeRefinementFeedback = "";
+  state.effectiveStylistFormality = null;
+  state.activeInspiration = null;
+  state.timeOfDay = "all_day";
+  try {
+    sessionStorage.removeItem(STYLIST_ROTATION_KEY);
+  } catch {
+    // sessionStorage may be unavailable in private or restricted browsing contexts
+  }
+
+  const occInput = $("#occ-input");
+  if (occInput) occInput.value = "";
+  document.querySelectorAll("#occasion-pills .pill").forEach((p) => p.classList.remove("active"));
+  document.querySelectorAll("#time-of-day-pills .pill").forEach((p) => {
+    p.classList.toggle("active", p.dataset.tod === "all_day");
+  });
+
+  const formalitySlider = $("#stylist-formality-slider");
+  if (formalitySlider) {
+    formalitySlider.value = "0";
+    if (typeof Event === "function" && typeof formalitySlider.dispatchEvent === "function") {
+      formalitySlider.dispatchEvent(new Event("input"));
+    }
+  }
+  const specTime = $("#stylist-specific-time");
+  if (specTime) specTime.value = "";
+  const trendSel = $("#trend-select");
+  if (trendSel && [...(trendSel.options || [])].some((o) => o.value === "balanced")) {
+    trendSel.value = "balanced";
+    updateTrendDesc();
+  }
+  const anchorSel = $("#anchor-select");
+  if (anchorSel) anchorSel.value = "";
+  const refineInput = $("#stylist-refine-input");
+  if (refineInput) refineInput.value = "";
+  const activePill = $("#stylist-refine-active-pill");
+  if (activePill) {
+    activePill.textContent = "";
+    activePill.classList.add("hidden");
+  }
+  $("#stylist-refine-clear-btn")?.classList.add("hidden");
+  $("#stylist-inspiration-banner")?.classList.add("hidden");
+
+  renderStylistResults();
+  toast("Stylist session cleared — ready for a fresh start.");
+}
+
+/**
+ * Picks a randomized occasion, trend, and optional anchor piece to generate a "Surprise Me" outfit
+ * recommendation while respecting the active Stylist weather (temperature, condition, and time of day).
  * @returns {Promise<void>}
  */
 export async function generateSurpriseOutfit() {
@@ -1114,10 +1172,7 @@ export async function generateSurpriseOutfit() {
       "Weekend Brunch",
     ];
     const randOcc = occasions[Math.floor(Math.random() * occasions.length)];
-    const temps = [54, 62, 68, 75];
-    const randTempF = temps[Math.floor(Math.random() * temps.length)];
-    const conds = ["sunny", "cloudy", "windy"];
-    const randCond = conds[Math.floor(Math.random() * conds.length)];
+    const { tempF, condition, timeOfDay } = getEffectiveStylistWeather();
 
     const shuffledWardrobe = buildLightWardrobe(state.wardrobe);
     for (let i = shuffledWardrobe.length - 1; i > 0; i--) {
@@ -1136,8 +1191,9 @@ export async function generateSurpriseOutfit() {
       payloadBase: {
         wardrobe: shuffledWardrobe,
         occasion: randOcc,
-        temp_f: randTempF,
-        condition: randCond,
+        temp_f: tempF,
+        condition,
+        time_of_day: timeOfDay,
         trend: randTrend.key,
         anchor_item_id: randAnchor,
         limit: 3,
@@ -1181,7 +1237,9 @@ export async function generateSurpriseOutfit() {
     const banner = $("#stylist-inspiration-banner");
     const bannerText = $("#stylist-inspiration-text");
     if (banner && bannerText) {
-      bannerText.innerHTML = `<strong>Surprise Me:</strong> Randomly styled in <em>${esc(randTrend.label)}</em> for <em>${esc(randOcc)}</em> (inputs above ignored).`;
+      const weatherTempLabel = toDisplayTemp(tempF);
+      const weatherCondLabel = capFirst(condition || "mild");
+      bannerText.innerHTML = `<strong>Surprise Me:</strong> Randomly styled in <em>${esc(randTrend.label)}</em> for <em>${esc(randOcc)}</em> — matched to <strong>${esc(weatherTempLabel)} · ${esc(weatherCondLabel)}</strong>.`;
       banner.classList.remove("hidden");
     }
 

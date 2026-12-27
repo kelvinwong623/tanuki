@@ -822,16 +822,13 @@
                 <button type="button" class="pill" data-tod="day">Daytime Only</button>
                 <button type="button" class="pill" data-tod="night">Nighttime Only</button>
               </div>
-              <button type="button" id="stylist-advanced-btn" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="stylist-advanced-panel">
-                Advanced ▾
-              </button>
             </div>
             <div class="stylist-toolbar-right">
-              <button type="button" id="surprise-me-btn" class="btn btn-secondary">
-                Surprise Me
+              <button type="button" id="stylist-about-me-toggle-btn" class="btn btn-secondary btn-sm hidden" aria-expanded="false" aria-controls="stylist-about-me-bar">
+                About Me ▾
               </button>
-              <button type="button" id="generate-outfits-btn" class="btn btn-primary">
-                Generate Outfits
+              <button type="button" id="stylist-advanced-btn" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="stylist-advanced-panel">
+                Advanced ▾
               </button>
             </div>
           </div>
@@ -840,6 +837,11 @@
             <label class="stylist-formality-label" for="stylist-formality-slider">Formality</label>
             <input type="range" id="stylist-formality-slider" class="stylist-formality-slider" min="0" max="5" step="1" value="0" aria-label="Target formality level" />
             <span id="stylist-formality-value" class="stylist-formality-value">Auto (Match Occasion)</span>
+          </div>
+
+          <div id="stylist-about-me-bar" class="stylist-about-bar hidden" role="region" aria-label="About Me styling profile" aria-live="polite">
+            <div class="stylist-about-tags" id="stylist-about-tags"></div>
+            <button type="button" id="stylist-edit-about-me-btn" class="btn btn-sm btn-ghost">Edit About Me →</button>
           </div>
 
           <div id="stylist-advanced-panel" class="stylist-advanced-panel hidden">
@@ -913,6 +915,24 @@
             </label>
             <p id="trend-desc" class="trend-desc"></p>
           </div>
+
+          <div id="stylist-cta-bar" class="stylist-cta-bar">
+            <div class="stylist-cta-copy">
+              <span class="stylist-cta-eyebrow">Ready to Style</span>
+              <span class="stylist-cta-hint">Uses your wardrobe and current weather above</span>
+            </div>
+            <div class="stylist-cta-actions">
+              <button type="button" id="generate-outfits-btn" class="btn btn-primary stylist-cta-primary">
+                Style My Outfits
+              </button>
+              <button type="button" id="surprise-me-btn" class="btn btn-secondary stylist-cta-secondary" title="Random style and occasion — respects your current weather">
+                Surprise Me
+              </button>
+              <button type="button" id="stylist-clear-session-btn" class="btn btn-ghost btn-sm stylist-cta-reset" title="Reset occasion, formality, nudge, outfit history, and displayed looks for a fresh session">
+                Clear Session
+              </button>
+            </div>
+          </div>
         </div>
 
         <div id="stylist-inspiration-banner" class="info-banner stylist-inspiration-banner hidden">
@@ -923,11 +943,6 @@
         <div id="stylist-api-reminder" class="info-banner api-reminder-banner hidden">
           <span><strong>Want custom AI styling notes?</strong> Outfits still match by color and weather. Add a Gemini, ChatGPT (OpenAI), or Claude key in Settings for personalized notes.</span>
           <button type="button" class="btn btn-sm btn-secondary" data-jump-gemini-settings="true">Add API Key in Settings →</button>
-        </div>
-
-        <div id="stylist-about-me-bar" class="stylist-about-bar hidden" aria-live="polite">
-          <div class="stylist-about-tags" id="stylist-about-tags"></div>
-          <button type="button" id="stylist-edit-about-me-btn" class="btn btn-sm btn-ghost">Edit About Me →</button>
         </div>
 
         <div id="stylist-refine-bar" class="stylist-refine-bar hidden" role="region" aria-label="Restyle outfits with feedback">

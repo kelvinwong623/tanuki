@@ -252,9 +252,34 @@
     align-items: stretch;
   }
 
+  .stylist-refine-row input[type="text"],
+  .stylist-refine-row input[type="search"] {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
   .stylist-refine-row .btn {
     min-height: 42px;
     width: 100%;
+    justify-content: center;
+  }
+
+  .stylist-cta-bar {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .stylist-cta-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .stylist-cta-primary,
+  .stylist-cta-secondary,
+  .stylist-cta-reset {
+    width: 100%;
+    min-width: 0;
     justify-content: center;
   }
 

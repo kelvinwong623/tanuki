@@ -289,10 +289,12 @@ export function updateSkinDepthSwatch(val) {
 }
 
 /**
- * Renders the compact "Personalizing for:" summary bar above the Outfit Stylist controls.
+ * Populates the collapsible "About Me" profile drawer inside the Outfit Stylist toolbar
+ * and keeps it collapsed by default until the user clicks `#stylist-about-me-toggle-btn`.
  * @returns {void}
  */
 export function renderStylistAboutMeBar() {
+  const toggleBtn = $("#stylist-about-me-toggle-btn");
   const bar = $("#stylist-about-me-bar");
   const tagsEl = $("#stylist-about-tags");
   const editBtn = $("#stylist-edit-about-me-btn");
@@ -306,11 +308,22 @@ export function renderStylistAboutMeBar() {
 
   if (!hasDetails && !photoVisionActive) {
     if (isGuest) {
+      if (toggleBtn) {
+        toggleBtn.classList.add("hidden");
+        toggleBtn.setAttribute("aria-expanded", "false");
+        toggleBtn.textContent = "About Me ▾";
+      }
       bar.classList.add("hidden");
       tagsEl.innerHTML = "";
       return;
     }
-    bar.classList.remove("hidden");
+    if (toggleBtn) {
+      toggleBtn.classList.remove("hidden");
+      toggleBtn.title = "Optional About Me profile (not set yet)";
+      const expanded = !bar.classList.contains("hidden");
+      toggleBtn.setAttribute("aria-expanded", String(expanded));
+      toggleBtn.textContent = expanded ? "About Me ▴" : "About Me ▾";
+    }
     tagsEl.innerHTML = `<span class="muted">Add optional About Me profile for personalized AI styling</span>`;
     if (editBtn) editBtn.textContent = "Set Up →";
     return;
@@ -347,7 +360,13 @@ export function renderStylistAboutMeBar() {
 
   tagsEl.innerHTML = tags.join("");
   if (editBtn) editBtn.textContent = "Edit About Me →";
-  bar.classList.remove("hidden");
+  if (toggleBtn) {
+    toggleBtn.classList.remove("hidden");
+    toggleBtn.title = `Personalizing with ${tags.length} About Me detail${tags.length === 1 ? "" : "s"}`;
+    const expanded = !bar.classList.contains("hidden");
+    toggleBtn.setAttribute("aria-expanded", String(expanded));
+    toggleBtn.textContent = expanded ? "About Me ▴" : "About Me ▾";
+  }
 }
 
 /**
