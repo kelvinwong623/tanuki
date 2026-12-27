@@ -49,8 +49,81 @@ export function openModal(id) {
  */
 export function closeModal(id) {
   if (id === "gemini-key-modal" && state.verifyingGeminiKey) return;
-  if (id === "item-modal") state.editingItemId = null;
+  if (id === "item-modal") {
+    state.editingItemId = null;
+    state.itemModalNavIds = [];
+    state.itemModalDirty = false;
+    state.itemModalDirtyReason = "";
+  }
   $(`#${id}`).classList.add("hidden");
+}
+
+/**
+ * Updates the Item Detail modal's dirty state and toggles the sticky Save / Discard bar.
+ * @param {boolean} isDirty - Whether there are unsaved inline edits or re-scan previews.
+ * @param {string} [reason="edit"] - Dirty reason (`"edit"` or `"rescan"`).
+ * @returns {void}
+ */
+export function setItemModalDirty(isDirty, reason = "edit") {
+  const dirty = Boolean(isDirty);
+  const resolvedReason = dirty ? reason : "";
+  state.itemModalDirty = dirty;
+  state.itemModalDirtyReason = resolvedReason;
+  const bar = $("#pdp-save-bar");
+  const textEl = $("#pdp-save-bar-text");
+  if (bar) {
+    bar.classList.toggle("hidden", !dirty);
+    bar.classList.toggle("is-rescan", dirty && resolvedReason === "rescan");
+  }
+  if (textEl) {
+    textEl.textContent =
+      dirty && resolvedReason === "rescan"
+        ? "Re-scan preview ready — review details above & click Save"
+        : "Unsaved changes";
+  }
+}
+
+/**
+ * Synchronizes the Prev/Next navigation counter and breadcrumb back label inside the Item Detail modal.
+ * @returns {void}
+ */
+export function syncItemModalNavUI() {
+  const ids = Array.isArray(state.itemModalNavIds) ? state.itemModalNavIds : [];
+  const controls = $("#pdp-nav-controls");
+  const counter = $("#pdp-nav-counter");
+  const backBtn = $("#pdp-breadcrumb-back");
+  if (controls) controls.classList.toggle("hidden", ids.length <= 1);
+  if (counter) {
+    const idx = ids.indexOf(state.editingItemId);
+    counter.textContent = `${idx >= 0 ? idx + 1 : 1} / ${ids.length}`;
+  }
+  if (backBtn) {
+    backBtn.textContent = `← ${state.itemModalNavLabel || "Wardrobe"}`;
+  }
+}
+
+/**
+ * Navigates to the previous or next item in the active modal navigation list, confirming if unsaved changes exist.
+ * @param {number} delta - Navigation offset (`-1` for previous, `1` for next).
+ * @returns {void}
+ */
+export function stepItemModal(delta) {
+  const ids = Array.isArray(state.itemModalNavIds) ? state.itemModalNavIds : [];
+  if (ids.length <= 1) return;
+  if (
+    state.itemModalDirty &&
+    !confirm("You have unsaved changes on this piece. Discard them and switch items?")
+  ) {
+    return;
+  }
+  const idx = ids.indexOf(state.editingItemId);
+  const currentIdx = idx >= 0 ? idx : 0;
+  const nextIdx = (currentIdx + delta + ids.length) % ids.length;
+  openItemModal(ids[nextIdx], { preserveNav: true });
+  const sheet = document.querySelector(".pdp-modal-sheet");
+  if (sheet) sheet.scrollTop = 0;
+  const form = $("#edit-item-form");
+  if (form) form.scrollTop = 0;
 }
 
 /**
@@ -605,11 +678,31 @@ export function hidePdpPhotoRescanBanner() {
 /**
  * Opens the Item Detail (PDP) & Edit modal for a specific wardrobe item ID and hydrates all form/photo controls.
  * @param {string} itemId - ID of the wardrobe item to display.
+ * @param {Object} [options={}] - Optional navigation context (`navIds`, `navLabel`, `preserveNav`).
  * @returns {void}
  */
-export function openItemModal(itemId) {
+export function openItemModal(itemId, options = {}) {
   const item = state.wardrobe.find((i) => i.id === itemId);
   if (!item) return;
+
+  const validWardrobeIds = new Set(state.wardrobe.map((i) => i.id));
+  if (Array.isArray(options.navIds) && options.navIds.length) {
+    const deduped = [];
+    const seen = new Set();
+    for (const rawId of options.navIds) {
+      if (!rawId || seen.has(rawId) || !validWardrobeIds.has(rawId)) continue;
+      seen.add(rawId);
+      deduped.push(rawId);
+    }
+    if (!seen.has(item.id)) deduped.unshift(item.id);
+    state.itemModalNavIds = deduped;
+  } else if (options.preserveNav && Array.isArray(state.itemModalNavIds) && state.itemModalNavIds.length) {
+    state.itemModalNavIds = state.itemModalNavIds.filter((navId) => validWardrobeIds.has(navId));
+    if (!state.itemModalNavIds.includes(item.id)) state.itemModalNavIds.unshift(item.id);
+  } else {
+    state.itemModalNavIds = state.wardrobe.map((i) => i.id);
+  }
+  state.itemModalNavLabel = options.navLabel || (options.preserveNav ? state.itemModalNavLabel : "Wardrobe");
 
   state.editingItemId = item.id;
   $("#edit-id").value = item.id;
@@ -617,11 +710,22 @@ export function openItemModal(itemId) {
   $("#delete-item-btn")?.classList.remove("hidden");
   $("#edit-rebuild-photo-box")?.classList.add("hidden");
   if ($("#edit-rebuild-context")) $("#edit-rebuild-context").value = "";
+  if ($("#rescan-item-hint")) $("#rescan-item-hint").value = "";
   hidePdpPhotoRescanBanner();
-  ["pdp-acc-studio", "pdp-acc-edit", "pdp-acc-danger"].forEach((accId) => {
+  $$(".meta-info-card").forEach((el) => el.remove());
+  $$(".meta-info-btn[aria-expanded='true']").forEach((b) => b.setAttribute("aria-expanded", "false"));
+  $$("#pdp-details-list .pdp-detail-row, #pdp-summary-header .pdp-inline-field-row").forEach((row) =>
+    row.classList.remove("is-rescan-changed")
+  );
+  ["pdp-acc-studio", "pdp-acc-rescan", "pdp-acc-danger"].forEach((accId) => {
     const el = $(`#${accId}`);
     if (el) el.open = false;
   });
+  const rescanBtn = $("#rescan-item-btn");
+  if (rescanBtn) {
+    rescanBtn.disabled = false;
+    rescanBtn.textContent = isGeminiAiActive() ? "↻ Re-scan with AI" : "↻ Re-scan (Basic Scan)";
+  }
 
   state.editPhotoSide = "front";
   state.editPhotoPreviewOriginal = false;
@@ -671,5 +775,7 @@ export function openItemModal(itemId) {
     cb.checked = (item.weather_tags || []).includes(cb.value);
   });
 
+  setItemModalDirty(false);
+  syncItemModalNavUI();
   $("#item-modal").classList.remove("hidden");
 }

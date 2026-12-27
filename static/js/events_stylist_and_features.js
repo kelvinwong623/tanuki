@@ -1923,6 +1923,23 @@ function renderStylistWeatherWidget() {
       );
       return;
     }
+    const inspectBtn = e.target.closest("[data-stylist-inspect-item]");
+    if (inspectBtn) {
+      const pieceId = inspectBtn.dataset.stylistInspectItem;
+      const outfitIdx = Number(inspectBtn.dataset.stylistInspectOutfit);
+      const outfit = Number.isInteger(outfitIdx) ? state.recommendations[outfitIdx] : null;
+      const validWardrobeIds = new Set(state.wardrobe.map((i) => i.id));
+      const navIds = Array.isArray(outfit?.items)
+        ? outfit.items.map((p) => p.id).filter((id) => validWardrobeIds.has(id))
+        : [];
+      if (pieceId && validWardrobeIds.has(pieceId)) {
+        openItemModal(pieceId, {
+          navIds: navIds.length ? navIds : [pieceId],
+          navLabel: "Stylist",
+        });
+      }
+      return;
+    }
     const logBtn = e.target.closest("[data-log-stylist-outfit]");
     if (logBtn) {
       const idx = Number(logBtn.dataset.logStylistOutfit);

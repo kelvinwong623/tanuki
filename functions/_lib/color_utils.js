@@ -160,6 +160,11 @@ export function extractItemColors(item) {
   );
 }
 
+/**
+ * Evaluate the color harmony, value contrast, undertones, and palette tips for an outfit.
+ * @param {Array<Record<string, any>>} items - Garments included in the outfit.
+ * @returns {{score: number, harmony_type: string, tips: string[], colors: Array<{name: string, hex: string, neutral: boolean}>}} Palette harmony score and metadata.
+ */
 export function evaluatePaletteHarmony(items) {
   if (!items || !items.length) {
     return { score: 0, harmony_type: "None", colors: [], tips: [] };
@@ -211,13 +216,54 @@ export function evaluatePaletteHarmony(items) {
   let harmonyType = "Balanced Neutrals";
 
   if (accents.length === 0) {
-    if (contrastSpan >= 22) {
+    const earthWords = ["olive", "khaki", "sand", "camel", "cognac", "espresso", "chocolate", "brown", "taupe", "oatmeal", "tan", "butter"];
+    const strongEarthWords = ["olive", "khaki", "camel", "espresso", "brown", "chocolate", "cognac"];
+    const blueWords = ["navy", "denim", "slate"];
+    const achromaticWords = ["black", "white", "grey", "gray", "charcoal", "silver"];
+    const warmNeutralWords = [...earthWords, "ivory", "cream"];
+
+    let earthCount = 0;
+    let hasStrongEarth = false;
+    let blueCount = 0;
+    let warmNeutralCount = 0;
+    let achromaticCount = 0;
+    for (const x of infos) {
+      const cname = String(x.color_name || "").toLowerCase();
+      if (earthWords.some((w) => cname.includes(w))) earthCount += 1;
+      if (strongEarthWords.some((w) => cname.includes(w))) hasStrongEarth = true;
+      if (blueWords.some((w) => cname.includes(w))) blueCount += 1;
+      if (warmNeutralWords.some((w) => cname.includes(w))) warmNeutralCount += 1;
+      if (achromaticWords.some((w) => cname.includes(w))) achromaticCount += 1;
+    }
+
+    score = contrastSpan >= 22 ? 32 : 29;
+    if (earthCount >= 2 || (earthCount >= 1 && blueCount === 0 && hasStrongEarth)) {
+      if (contrastSpan >= 22) {
+        harmonyType = "Warm Earth-Tone Palette";
+        tips.push("Earth-Tone Balance: Layered earth neutrals with crisp value contrast feel grounded and natural.");
+      } else {
+        harmonyType = "Soft Earth-Tone Neutrals";
+        tips.push("Soft Earth Tones: Close-value earth neutrals create an effortless, outdoorsy palette.");
+      }
+    } else if (blueCount >= 1 && warmNeutralCount >= 1) {
+      harmonyType = "Classic Navy & Warm Neutrals";
+      tips.push("Warm-Cool Balance: Deep navy or denim paired with warm neutrals feels crisp and timeless.");
+    } else if (achromaticCount === infos.length) {
+      if (contrastSpan >= 35) {
+        harmonyType = "Crisp Monochrome Contrast";
+        tips.push("Monochrome Contrast: Sharp black, white, and charcoal values create clean graphic definition.");
+      } else {
+        harmonyType = "Monochromatic Minimalist";
+        tips.push("Monochromatic Palette: Uniform tones feel intentional and elevated—let fabric texture add interest.");
+      }
+    } else if (blueCount >= 1 && contrastSpan >= 22) {
+      harmonyType = "Cool Architectural Neutrals";
+      tips.push("Cool Neutral Contrast: Navy, slate, and cool greys build a sharp, modern palette.");
+    } else if (contrastSpan >= 22) {
       harmonyType = "High-Contrast Tonal Neutrals";
-      score = 32;
       tips.push("Neutral Value Contrast: Light and dark neutrals create crisp architectural depth.");
     } else {
       harmonyType = "Monochromatic Minimalist";
-      score = 29;
       tips.push("Monochromatic Palette: Uniform tones feel intentional and elevated—let fabric texture add interest.");
     }
   } else if (accents.length === 1) {

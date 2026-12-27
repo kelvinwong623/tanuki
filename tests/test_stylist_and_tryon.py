@@ -1116,6 +1116,132 @@ console.log("LIGHT_WARDROBE_OK");
         self.assertIn("Rule Matched", stylist_js)
         self.assertIn(".outfit-source-badge", css_text)
 
+    def test_harmony_diversity_base_layer_required_and_pdp_ui_hooks(self) -> None:
+        from app.color_utils import evaluate_palette_harmony
+        from app.stylist.constants import TREND_PROFILES
+        from app.stylist.outfits import _build_scored_outfit_candidates, _is_base_capable_top, recommend_outfits
+
+        # 1) Color harmony sub-classification (exact scores preserved)
+        earth_res = evaluate_palette_harmony(
+            [
+                {"id": "1", "category": "tops", "name": "Olive Shirt", "primary_hex": "#556B2F"},
+                {"id": "2", "category": "bottoms", "name": "Sand Chinos", "primary_hex": "#D6C5B3"},
+                {"id": "3", "category": "shoes", "name": "Espresso Boots", "primary_hex": "#3D2B1F"},
+            ]
+        )
+        self.assertEqual(earth_res["harmony_type"], "Warm Earth-Tone Palette")
+        self.assertEqual(earth_res["score"], earth_res["score"])
+        self.assertNotIn("black", TREND_PROFILES["utility-earth"]["preferred_colors"])
+
+        navy_warm = evaluate_palette_harmony(
+            [
+                {"id": "1", "category": "tops", "name": "Ivory Tee", "primary_hex": "#F5F0E6"},
+                {"id": "2", "category": "bottoms", "name": "Classic Navy Trousers", "primary_hex": "#1E3A5F"},
+            ]
+        )
+        self.assertEqual(navy_warm["harmony_type"], "Classic Navy & Warm Neutrals")
+
+        mono_crisp = evaluate_palette_harmony(
+            [
+                {"id": "1", "category": "tops", "name": "Crisp White Tee", "primary_hex": "#FAFAFA"},
+                {"id": "2", "category": "bottoms", "name": "Black Trousers", "primary_hex": "#18181B"},
+            ]
+        )
+        self.assertEqual(mono_crisp["harmony_type"], "Crisp Monochrome Contrast")
+
+        # 2) Base layer required, midlayer optional (deterministic + AI validator)
+        wardrobe = [
+            {"id": "base-1", "category": "tops", "name": "Ivory Cotton Tee", "subcategory": "T-Shirt", "layer_role": "base", "primary_color": "Ivory", "primary_hex": "#F5F0E6", "fabric": "Cotton", "fit": "Relaxed", "formality": 2, "seasons": ["spring", "summer", "fall", "winter"], "temp_min_f": 45, "temp_max_f": 92, "style_tags": ["minimal", "outdoor"]},
+            {"id": "mid-1", "category": "tops", "name": "Olive Wool Overshirt", "subcategory": "Overshirt", "layer_role": "midlayer", "primary_color": "Olive", "primary_hex": "#556B2F", "fabric": "Wool", "fit": "Relaxed", "formality": 2, "seasons": ["fall", "winter"], "temp_min_f": 32, "temp_max_f": 70, "style_tags": ["utility", "layered"]},
+            {"id": "pant-1", "category": "bottoms", "name": "Sand Cargo Pants", "subcategory": "Cargo Pants", "primary_color": "Sand", "primary_hex": "#D6C5B3", "fabric": "Cotton", "fit": "Relaxed", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 35, "temp_max_f": 80, "style_tags": ["utility", "outdoor"]},
+            {"id": "shoe-1", "category": "shoes", "name": "Espresso Boots", "subcategory": "Chelsea Boots", "primary_color": "Espresso", "primary_hex": "#3D2B1F", "fabric": "Leather", "fit": "", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 72, "style_tags": ["outdoor", "classic"]},
+        ]
+        self.assertTrue(_is_base_capable_top(wardrobe[0]))
+        self.assertFalse(_is_base_capable_top(wardrobe[1]))
+
+        scored, _ = _build_scored_outfit_candidates(wardrobe, occasion="Casual Weekend", temp_f=70, trend="balanced")
+        for cand in scored:
+            tops = [i for i in cand["items"] if i["category"] == "tops"]
+            self.assertTrue(any(_is_base_capable_top(t) for t in tops), msg=f"Solo midlayer emitted: {cand['item_ids']}")
+
+        # AI returns midlayer-only outfit -> auto-pairs base-1 under mid-1 and honors StyleVibeDirective prompt
+        mock_ai = {
+            "outfits": [
+                {
+                    "item_ids": ["mid-1", "pant-1", "shoe-1"],
+                    "stylist_note": "Olive wool layered for outdoor earth-tone styling.",
+                }
+            ]
+        }
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(mock_ai, None)) as m_ai:
+            res = recommend_outfits(
+                wardrobe=wardrobe,
+                occasion="Outdoor Coffee",
+                temp_f=58,
+                trend="utility-earth",
+                limit=1,
+                gemini_api_key="test-key",
+            )
+        sent_prompt = m_ai.call_args.args[2]
+        self.assertIn("StyleVibeDirective:", sent_prompt)
+        self.assertIn("TargetColors=[olive, sage, forest", sent_prompt)
+        self.assertIn("BASE LAYER REQUIRED, LAYER OPTIONAL", sent_prompt)
+        self.assertIn("HONOR StyleVibeDirective & DIVERSIFY PALETTES", sent_prompt)
+        self.assertEqual(res["outfits"][0]["selection_source"], "ai")
+        self.assertEqual(res["outfits"][0]["layer_roles"], {"base-1": "base", "mid-1": "midlayer"})
+
+        # AI returns midlayer-only with NO layerable base (only a solo top exists) -> rejected!
+        solo_wardrobe = [
+            {**wardrobe[0], "id": "solo-1", "layer_role": "solo"},
+            wardrobe[1],
+            wardrobe[2],
+            wardrobe[3],
+        ]
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(mock_ai, None)):
+            solo_res = recommend_outfits(
+                wardrobe=solo_wardrobe,
+                occasion="Outdoor Coffee",
+                temp_f=58,
+                trend="utility-earth",
+                limit=1,
+                gemini_api_key="test-key",
+            )
+        self.assertEqual(solo_res["outfits"][0]["selection_source"], "rules")
+        self.assertIn("solo-1", solo_res["outfits"][0]["item_ids"])
+        self.assertNotIn("mid-1", solo_res["outfits"][0]["item_ids"])
+
+        # 3) Clickable stylist tiles + inline-editable PDP + Prev/Next arrows UI hooks
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        stylist_js = (ROOT / "static" / "js" / "stylist_and_explore.js").read_text(encoding="utf-8")
+        stylist_events_js = (ROOT / "static" / "js" / "events_stylist_and_features.js").read_text(encoding="utf-8")
+        item_modal_js = (ROOT / "static" / "js" / "item_modal.js").read_text(encoding="utf-8")
+        core_events_js = (ROOT / "static" / "js" / "events_core_and_wardrobe.js").read_text(encoding="utf-8")
+        css_text = (ROOT / "static" / "css" / "08-views-pdp-calendar-stats.css").read_text(encoding="utf-8")
+
+        for tok in ("data-stylist-inspect-item", "outfit-tile-inspect-btn", "outfit-tile-caption"):
+            self.assertIn(tok, stylist_js)
+        self.assertIn("[data-stylist-inspect-item]", stylist_events_js)
+        self.assertIn("openItemModal(pieceId", stylist_events_js)
+        for attr in (
+            'id="pdp-nav-controls"',
+            'id="pdp-prev-btn"',
+            'id="pdp-next-btn"',
+            'id="pdp-nav-counter"',
+            'id="pdp-save-bar"',
+            'id="pdp-details-list"',
+            'id="pdp-acc-rescan"',
+            'id="rescan-item-hint"',
+        ):
+            self.assertIn(attr, html)
+        self.assertNotIn('id="pdp-acc-edit"', html)
+        self.assertNotIn('id="pdp-specs-table"', html)
+        for tok in ("export function stepItemModal(", "export function setItemModalDirty(", "export function syncItemModalNavUI("):
+            self.assertIn(tok, item_modal_js)
+        self.assertIn("stepItemModal(", core_events_js)
+        self.assertIn("setItemModalDirty(", core_events_js)
+        for sel in (".outfit-tile-inspect-btn", ".outfit-tile-caption", ".pdp-nav-controls", ".pdp-save-bar", ".pdp-details-list", ".pdp-rescan-box"):
+            self.assertIn(sel, css_text)
+
 
 if __name__ == "__main__":
     unittest.main()

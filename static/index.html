@@ -2397,8 +2397,13 @@
     <div class="modal-sheet modal-lg pdp-modal-sheet">
       <div class="modal-header">
         <div id="pdp-breadcrumb" class="pdp-breadcrumb">
-          <button type="button" class="pdp-breadcrumb-back" data-close-modal="item-modal">← Wardrobe</button>
+          <button type="button" id="pdp-breadcrumb-back" class="pdp-breadcrumb-back" data-close-modal="item-modal">← Wardrobe</button>
           <span id="pdp-breadcrumb-trail"></span>
+        </div>
+        <div id="pdp-nav-controls" class="pdp-nav-controls hidden" role="group" aria-label="Browse items">
+          <button type="button" id="pdp-prev-btn" class="pdp-nav-btn" aria-label="Previous piece" title="Previous piece (←)">‹</button>
+          <span id="pdp-nav-counter" class="pdp-nav-counter" aria-live="polite">1 / 1</span>
+          <button type="button" id="pdp-next-btn" class="pdp-nav-btn" aria-label="Next piece" title="Next piece (→)">›</button>
         </div>
         <h3 id="item-modal-title" class="sr-only">Piece Details</h3>
         <button type="button" class="icon-close" data-close-modal="item-modal" aria-label="Close">✕</button>
@@ -2437,9 +2442,24 @@
         </div>
 
         <div class="edit-fields-col pdp-info-col">
+          <input type="hidden" id="edit-id" />
+          <div id="pdp-save-bar" class="pdp-save-bar hidden" aria-live="polite">
+            <span id="pdp-save-bar-text" class="pdp-save-bar-copy">Unsaved changes</span>
+            <div class="pdp-save-bar-actions">
+              <button type="button" id="pdp-discard-btn" class="btn btn-secondary btn-sm">Discard</button>
+              <button type="submit" id="pdp-save-btn" class="btn btn-primary btn-sm">Save Changes</button>
+            </div>
+          </div>
+
           <div id="pdp-summary-header" class="pdp-summary-header">
-            <div id="pdp-brand" class="pdp-brand"></div>
-            <h3 id="pdp-title" class="pdp-title"></h3>
+            <div class="pdp-inline-field-row" data-detail-field="brand">
+              <input type="text" id="edit-brand" class="pdp-inline-brand-input" placeholder="Add brand..." aria-label="Brand" />
+              <button type="button" class="meta-info-btn" data-meta-info="brand" aria-label="Info about Brand" aria-expanded="false">i</button>
+            </div>
+            <div class="pdp-inline-field-row" data-detail-field="name">
+              <input type="text" id="edit-name" class="pdp-inline-name-input" placeholder="Piece name..." aria-label="Piece Name" required />
+              <button type="button" class="meta-info-btn" data-meta-info="name" aria-label="Info about Piece Name" aria-expanded="false">i</button>
+            </div>
             <div id="pdp-sub" class="pdp-sub"></div>
             <span id="pdp-fb-badge" class="pdp-fb-badge hidden">FRONT + BACK</span>
           </div>
@@ -2469,9 +2489,180 @@
           <div id="pdp-photo-quality-box" class="pdp-photo-quality-box hidden" aria-live="polite"></div>
           <div id="pdp-stale-meta-box" class="pdp-stale-meta-box hidden" aria-live="polite"></div>
 
-          <table id="pdp-specs-table" class="pdp-specs-table" aria-label="Piece specifications">
-            <tbody></tbody>
-          </table>
+          <div id="pdp-details-list" class="pdp-details-list" aria-label="Editable piece details">
+            <div class="pdp-detail-row" data-detail-field="category">
+              <div class="pdp-detail-label">
+                <label for="edit-category">Category</label>
+                <button type="button" class="meta-info-btn" data-meta-info="category" aria-label="Info about Category" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <select id="edit-category" class="pdp-inline-select">
+                  <option value="tops">Tops</option>
+                  <option value="bottoms">Bottoms</option>
+                  <option value="outerwear">Outerwear</option>
+                  <option value="dresses">Dresses</option>
+                  <option value="shoes">Shoes</option>
+                  <option value="accessories">Accessories</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="pdp-detail-row" data-detail-field="subcategory">
+              <div class="pdp-detail-label">
+                <label for="edit-subcategory">Subcategory</label>
+                <button type="button" class="meta-info-btn" data-meta-info="subcategory" aria-label="Info about Subcategory" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <select id="edit-subcategory" class="pdp-inline-select" aria-label="Subcategory"></select>
+                <div id="edit-new-subcat-wrap" class="inline-input-group hidden">
+                  <input type="text" id="edit-new-subcat-input" class="pdp-inline-input" placeholder="New subcategory name..." aria-label="New subcategory name" />
+                  <button type="button" id="edit-add-subcat-btn" class="btn btn-secondary btn-sm">Add</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="edit-layer-role-field" class="pdp-detail-row hidden" data-detail-field="layer_role">
+              <div class="pdp-detail-label">
+                <label for="edit-layer-role">Top Role</label>
+                <button type="button" class="meta-info-btn" data-meta-info="layer_role" aria-label="Info about Top Role" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <select id="edit-layer-role" class="pdp-inline-select" aria-label="Top layer role">
+                  <option value="">Auto-detect from piece</option>
+                  <option value="base">Base — worn against skin (tee, long sleeve, tank)</option>
+                  <option value="midlayer">Layer (Midlayer) — worn over a base (sweater, hoodie, jacket)</option>
+                  <option value="both">Both — can be Base or Layer (button-up, flannel, turtleneck)</option>
+                  <option value="solo">Solo Only — worn alone</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="pdp-detail-row" data-detail-field="pattern">
+              <div class="pdp-detail-label">
+                <label for="edit-pattern">Pattern</label>
+                <button type="button" class="meta-info-btn" data-meta-info="pattern" aria-label="Info about Pattern" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <input type="text" id="edit-pattern" class="pdp-inline-input" />
+              </div>
+            </div>
+
+            <div class="pdp-detail-row" data-detail-field="fabric">
+              <div class="pdp-detail-label">
+                <label for="edit-fabric" id="edit-fabric-label">Fabric</label>
+                <button type="button" class="meta-info-btn" data-meta-info="fabric" aria-label="Info about Fabric" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <input type="text" id="edit-fabric" class="pdp-inline-input" />
+              </div>
+            </div>
+
+            <div id="edit-fit-field" class="pdp-detail-row" data-detail-field="fit">
+              <div class="pdp-detail-label">
+                <label for="edit-fit">Fit / Cut</label>
+                <button type="button" class="meta-info-btn" data-meta-info="fit" aria-label="Info about Fit / Cut" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <select id="edit-fit" class="pdp-inline-select">
+                  <option value="Slim">Slim</option>
+                  <option value="Regular">Regular</option>
+                  <option value="Relaxed">Relaxed</option>
+                  <option value="Oversized">Oversized</option>
+                  <option value="Tailored">Tailored</option>
+                  <option value="Boxy">Boxy</option>
+                  <option value="Straight">Straight</option>
+                  <option value="Wide">Wide</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="pdp-detail-row" data-detail-field="formality">
+              <div class="pdp-detail-label">
+                <label for="edit-formality">Formality</label>
+                <button type="button" class="meta-info-btn" data-meta-info="formality" aria-label="Info about Formality" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <select id="edit-formality" class="pdp-inline-select">
+                  <option value="1">1 — Lounge / Athletic</option>
+                  <option value="2">2 — Casual Everyday</option>
+                  <option value="3">3 — Smart Casual</option>
+                  <option value="4">4 — Business / Dressy</option>
+                  <option value="5">5 — Formal Event</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="pdp-detail-row" data-detail-field="temp_range">
+              <div class="pdp-detail-label">
+                <span>Temp Range</span>
+                <button type="button" class="meta-info-btn" data-meta-info="temp_range" aria-label="Info about Temperature Range" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <div class="pdp-temp-range-inline">
+                  <label class="pdp-temp-field">
+                    <span id="edit-tmin-label">Min °F</span>
+                    <input type="number" id="edit-tmin" class="pdp-inline-input" min="-20" max="120" />
+                  </label>
+                  <span class="pdp-temp-dash">–</span>
+                  <label class="pdp-temp-field">
+                    <span id="edit-tmax-label">Max °F</span>
+                    <input type="number" id="edit-tmax" class="pdp-inline-input" min="-20" max="120" />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="pdp-detail-row is-stacked" data-detail-field="seasons">
+              <div class="pdp-detail-label">
+                <span>Seasons</span>
+                <button type="button" class="meta-info-btn" data-meta-info="seasons" aria-label="Info about Seasons" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <div class="toggle-group" id="edit-seasons">
+                  <label class="toggle-pill"><input type="checkbox" value="spring" /><span>Spring</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="summer" /><span>Summer</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="fall" /><span>Fall</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="winter" /><span>Winter</span></label>
+                </div>
+              </div>
+            </div>
+
+            <div class="pdp-detail-row is-stacked" data-detail-field="weather_tags">
+              <div class="pdp-detail-label">
+                <span>Weather</span>
+                <button type="button" class="meta-info-btn" data-meta-info="weather_tags" aria-label="Info about Weather Capabilities" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <div class="toggle-group" id="edit-weather-tags">
+                  <label class="toggle-pill"><input type="checkbox" value="breathable" /><span>Breathable</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="waterproof" /><span>Waterproof</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="water-resistant" /><span>Water-Resistant</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="windproof" /><span>Windproof</span></label>
+                  <label class="toggle-pill"><input type="checkbox" value="insulated" /><span>Insulated</span></label>
+                </div>
+              </div>
+            </div>
+
+            <div class="pdp-detail-row is-stacked" data-detail-field="style_tags">
+              <div class="pdp-detail-label">
+                <label for="edit-style-tags">Style Tags</label>
+                <button type="button" class="meta-info-btn" data-meta-info="style_tags" aria-label="Info about Style Tags" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <input type="text" id="edit-style-tags" class="pdp-inline-input" placeholder="minimal, 90s, tailored, quiet-luxury" />
+              </div>
+            </div>
+
+            <div class="pdp-detail-row is-stacked" data-detail-field="notes">
+              <div class="pdp-detail-label">
+                <label for="edit-notes">Notes</label>
+                <button type="button" class="meta-info-btn" data-meta-info="notes" aria-label="Info about Notes" aria-expanded="false">i</button>
+              </div>
+              <div class="pdp-detail-control">
+                <textarea id="edit-notes" class="pdp-inline-textarea" rows="3"></textarea>
+              </div>
+            </div>
+          </div>
 
           <details class="pdp-accordion" id="pdp-acc-studio">
             <summary>Studio Photo &amp; Rebuild</summary>
@@ -2492,182 +2683,12 @@
             </div>
           </details>
 
-          <details class="pdp-accordion" id="pdp-acc-edit">
-            <summary>Edit Details &amp; Re-scan</summary>
-            <div class="pdp-accordion-body">
-              <input type="hidden" id="edit-id" />
-              <div class="two-col">
-                <div class="field">
-                  <div class="field-label-with-info">
-                    <label for="edit-name">Piece Name</label>
-                    <button type="button" class="meta-info-btn" data-meta-info="name" aria-label="Info about Piece Name" aria-expanded="false">i</button>
-                  </div>
-                  <input type="text" id="edit-name" required />
-                </div>
-                <div class="field">
-                  <div class="field-label-with-info">
-                    <label for="edit-brand">Brand (Optional)</label>
-                    <button type="button" class="meta-info-btn" data-meta-info="brand" aria-label="Info about Brand" aria-expanded="false">i</button>
-                  </div>
-                  <input type="text" id="edit-brand" placeholder="e.g. Nike, Uniqlo" />
-                </div>
-              </div>
-              <div class="two-col">
-                <div class="field">
-                  <div class="field-label-with-info">
-                    <label for="edit-category">Category</label>
-                    <button type="button" class="meta-info-btn" data-meta-info="category" aria-label="Info about Category" aria-expanded="false">i</button>
-                  </div>
-                  <select id="edit-category">
-                    <option value="tops">Tops</option>
-                    <option value="bottoms">Bottoms</option>
-                    <option value="outerwear">Outerwear</option>
-                    <option value="dresses">Dresses</option>
-                    <option value="shoes">Shoes</option>
-                    <option value="accessories">Accessories</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <div class="field-label-with-info">
-                    <label for="edit-subcategory">Subcategory</label>
-                    <button type="button" class="meta-info-btn" data-meta-info="subcategory" aria-label="Info about Subcategory" aria-expanded="false">i</button>
-                  </div>
-                  <select id="edit-subcategory" aria-label="Subcategory"></select>
-                  <div id="edit-new-subcat-wrap" class="inline-input-group hidden">
-                    <input type="text" id="edit-new-subcat-input" placeholder="New subcategory name..." aria-label="New subcategory name" />
-                    <button type="button" id="edit-add-subcat-btn" class="btn btn-secondary btn-sm">Add</button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="field hidden" id="edit-layer-role-field">
-                <div class="field-label-with-info">
-                  <label for="edit-layer-role">Top Role</label>
-                  <button type="button" class="meta-info-btn" data-meta-info="layer_role" aria-label="Info about Top Role" aria-expanded="false">i</button>
-                </div>
-                <select id="edit-layer-role" aria-label="Top layer role">
-                  <option value="">Auto-detect from piece</option>
-                  <option value="base">Base — worn against skin (tee, long sleeve, tank)</option>
-                  <option value="midlayer">Layer (Midlayer) — worn over a base (sweater, hoodie, jacket)</option>
-                  <option value="both">Both — can be Base or Layer (button-up, flannel, turtleneck)</option>
-                  <option value="solo">Solo Only — worn alone</option>
-                </select>
-              </div>
-
-              <div class="two-col" id="edit-meta-three-col">
-                <div class="field">
-                  <div class="field-label-with-info">
-                    <label for="edit-pattern">Pattern</label>
-                    <button type="button" class="meta-info-btn" data-meta-info="pattern" aria-label="Info about Pattern" aria-expanded="false">i</button>
-                  </div>
-                  <input type="text" id="edit-pattern" />
-                </div>
-                <div class="field">
-                  <div class="field-label-with-info">
-                    <label for="edit-fabric" id="edit-fabric-label">Fabric</label>
-                    <button type="button" class="meta-info-btn" data-meta-info="fabric" aria-label="Info about Fabric" aria-expanded="false">i</button>
-                  </div>
-                  <input type="text" id="edit-fabric" />
-                </div>
-                <div class="field" id="edit-fit-field">
-                  <div class="field-label-with-info">
-                    <label for="edit-fit">Fit / Cut</label>
-                    <button type="button" class="meta-info-btn" data-meta-info="fit" aria-label="Info about Fit / Cut" aria-expanded="false">i</button>
-                  </div>
-                  <select id="edit-fit">
-                    <option value="Slim">Slim</option>
-                    <option value="Regular">Regular</option>
-                    <option value="Relaxed">Relaxed</option>
-                    <option value="Oversized">Oversized</option>
-                    <option value="Tailored">Tailored</option>
-                    <option value="Boxy">Boxy</option>
-                    <option value="Straight">Straight</option>
-                    <option value="Wide">Wide</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="two-col">
-                <div class="field">
-                  <div class="field-label-with-info">
-                    <label for="edit-formality">Formality (1 Casual – 5 Formal)</label>
-                    <button type="button" class="meta-info-btn" data-meta-info="formality" aria-label="Info about Formality" aria-expanded="false">i</button>
-                  </div>
-                  <select id="edit-formality">
-                    <option value="1">1 — Lounge / Athletic</option>
-                    <option value="2">2 — Casual Everyday</option>
-                    <option value="3">3 — Smart Casual</option>
-                    <option value="4">4 — Business / Dressy</option>
-                    <option value="5">5 — Formal Event</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <div class="field-label-with-info">
-                    <span>Temperature Range (°F / °C)</span>
-                    <button type="button" class="meta-info-btn" data-meta-info="temp_range" aria-label="Info about Temperature Range" aria-expanded="false">i</button>
-                  </div>
-                  <div class="two-col">
-                    <label class="field">
-                      <span id="edit-tmin-label">Min °F</span>
-                      <input type="number" id="edit-tmin" min="-20" max="120" />
-                    </label>
-                    <label class="field">
-                      <span id="edit-tmax-label">Max °F</span>
-                      <input type="number" id="edit-tmax" min="-20" max="120" />
-                    </label>
-                  </div>
-                </div>
-              </div>
-
-              <div class="field">
-                <div class="field-label-with-info">
-                  <span>Seasons</span>
-                  <button type="button" class="meta-info-btn" data-meta-info="seasons" aria-label="Info about Seasons" aria-expanded="false">i</button>
-                </div>
-                <div class="toggle-group" id="edit-seasons">
-                  <label class="toggle-pill"><input type="checkbox" value="spring" /><span>Spring</span></label>
-                  <label class="toggle-pill"><input type="checkbox" value="summer" /><span>Summer</span></label>
-                  <label class="toggle-pill"><input type="checkbox" value="fall" /><span>Fall</span></label>
-                  <label class="toggle-pill"><input type="checkbox" value="winter" /><span>Winter</span></label>
-                </div>
-              </div>
-
-              <div class="field">
-                <div class="field-label-with-info">
-                  <span>Weather Capabilities</span>
-                  <button type="button" class="meta-info-btn" data-meta-info="weather_tags" aria-label="Info about Weather Capabilities" aria-expanded="false">i</button>
-                </div>
-                <div class="toggle-group" id="edit-weather-tags">
-                  <label class="toggle-pill"><input type="checkbox" value="breathable" /><span>Breathable</span></label>
-                  <label class="toggle-pill"><input type="checkbox" value="waterproof" /><span>Waterproof</span></label>
-                  <label class="toggle-pill"><input type="checkbox" value="water-resistant" /><span>Water-Resistant</span></label>
-                  <label class="toggle-pill"><input type="checkbox" value="windproof" /><span>Windproof</span></label>
-                  <label class="toggle-pill"><input type="checkbox" value="insulated" /><span>Insulated</span></label>
-                </div>
-              </div>
-
-              <div class="field">
-                <div class="field-label-with-info">
-                  <label for="edit-style-tags">Style Tags (comma-separated)</label>
-                  <button type="button" class="meta-info-btn" data-meta-info="style_tags" aria-label="Info about Style Tags" aria-expanded="false">i</button>
-                </div>
-                <input type="text" id="edit-style-tags" placeholder="minimal, 90s, tailored, quiet-luxury" />
-              </div>
-
-              <div class="field">
-                <div class="field-label-with-info">
-                  <label for="edit-notes">Notes</label>
-                  <button type="button" class="meta-info-btn" data-meta-info="notes" aria-label="Info about Notes" aria-expanded="false">i</button>
-                </div>
-                <textarea id="edit-notes" rows="2"></textarea>
-              </div>
-
+          <details class="pdp-accordion" id="pdp-acc-rescan">
+            <summary>Re-scan with AI</summary>
+            <div class="pdp-accordion-body pdp-rescan-box">
+              <input type="text" id="rescan-item-hint" class="pdp-inline-input" placeholder="Optional note for AI (e.g. wool overshirt, wear as layer, brand, back graphic)..." aria-label="Additional details for re-scan" />
               <button type="button" id="rescan-item-btn" class="btn btn-secondary btn-sm btn-full">↻ Re-scan (Basic Scan)</button>
-
-              <div class="modal-footer-actions">
-                <button type="button" class="btn btn-secondary" data-close-modal="item-modal">Cancel</button>
-                <button type="submit" class="btn btn-primary">Save Changes</button>
-              </div>
+              <p class="pdp-rescan-note">Updates the details above so you can review them — click Save Changes at the top to keep the updates.</p>
             </div>
           </details>
 

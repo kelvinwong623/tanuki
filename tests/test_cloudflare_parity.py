@@ -1499,6 +1499,65 @@ try {{
 }} finally {{
   globalThis.fetch = aiOrigFetch;
 }}
+
+// 5) Color harmony diversity + base-layer-required + StyleVibeDirective parity
+const colorMod = await import({json.dumps((ROOT / "functions" / "_lib" / "color_utils.js").as_uri())});
+const {{ isBaseCapableTop }} = await import({json.dumps(outfits_url)});
+const earthHarm = colorMod.evaluatePaletteHarmony([
+  {{ id: "e1", category: "tops", name: "Olive Shirt", primary_hex: "#556B2F" }},
+  {{ id: "e2", category: "bottoms", name: "Sand Chinos", primary_hex: "#D6C5B3" }},
+  {{ id: "e3", category: "shoes", name: "Espresso Boots", primary_hex: "#3D2B1F" }},
+]);
+assert.equal(earthHarm.harmony_type, "Warm Earth-Tone Palette");
+assert.ok(!TREND_PROFILES["utility-earth"].preferred_colors.includes("black"));
+
+const navyWarmHarm = colorMod.evaluatePaletteHarmony([
+  {{ id: "n1", category: "tops", name: "Ivory Tee", primary_hex: "#F5F0E6" }},
+  {{ id: "n2", category: "bottoms", name: "Navy Trousers", primary_hex: "#1E3A5F" }},
+]);
+assert.equal(navyWarmHarm.harmony_type, "Classic Navy & Warm Neutrals");
+
+const crispMonoHarm = colorMod.evaluatePaletteHarmony([
+  {{ id: "m1", category: "tops", name: "White Tee", primary_hex: "#FAFAFA" }},
+  {{ id: "m2", category: "bottoms", name: "Black Trousers", primary_hex: "#18181B" }},
+]);
+assert.equal(crispMonoHarm.harmony_type, "Crisp Monochrome Contrast");
+
+assert.equal(isBaseCapableTop({{ category: "tops", name: "Tee", layer_role: "base" }}), true);
+assert.equal(isBaseCapableTop({{ category: "tops", name: "Overshirt", layer_role: "midlayer" }}), false);
+
+const cfOrigFetch2 = globalThis.fetch;
+try {{
+  let earthPrompt = "";
+  globalThis.fetch = async (_url, init = {{}}) => {{
+    const bodyObj = JSON.parse(String(init.body || "{{}}"));
+    earthPrompt = bodyObj?.contents?.[0]?.parts?.[0]?.text || "";
+    return new Response(JSON.stringify({{
+      candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{
+        outfits: [{{ item_ids: ["mid-1", "pants-1", "shoe-1"], stylist_note: "Layered midlayer check." }}],
+      }}) }}] }} }}],
+    }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+  }};
+  const earthRec = await recommendOutfits({{
+    wardrobe,
+    occasion: "Outdoor Coffee",
+    tempF: 58,
+    trend: "utility-earth",
+    limit: 1,
+    geminiApiKey: "cf-earth-key",
+  }});
+  assert.ok(earthPrompt.includes("StyleVibeDirective:"));
+  assert.ok(earthPrompt.includes("TargetColors=[olive, sage, forest"));
+  assert.ok(earthPrompt.includes("BASE LAYER REQUIRED, LAYER OPTIONAL"));
+  assert.ok(earthPrompt.includes("HONOR StyleVibeDirective & DIVERSIFY PALETTES"));
+  assert.equal(earthRec.outfits[0].selection_source, "ai");
+  const earthTops = earthRec.outfits[0].items.filter((i) => i.category === "tops");
+  assert.equal(earthTops.length, 2);
+  assert.equal(earthRec.outfits[0].layer_roles["mid-1"], "midlayer");
+  assert.ok(isBaseCapableTop(earthTops[0]));
+}} finally {{
+  globalThis.fetch = cfOrigFetch2;
+}}
 console.log("CF_FORMALITY_RESTYLE_PARITY_OK");
 """
         proc = subprocess.run(

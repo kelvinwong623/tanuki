@@ -159,7 +159,7 @@ export const TREND_PROFILES = {
   "utility-earth": {
     label: "Outdoor & Earth-Tone Layers",
     description: "Practical and weather-ready: olive, khaki, brown, and charcoal tones with shells, overshirts, cargos, and sturdy boots or sneakers.",
-    preferred_colors: ["olive", "sage", "khaki", "sand", "charcoal", "black", "rust", "terracotta", "forest"],
+    preferred_colors: ["olive", "sage", "forest", "khaki", "sand", "camel", "brown", "espresso", "chocolate", "taupe", "rust", "terracotta", "charcoal"],
     preferred_fits: ["relaxed", "oversized", "regular"],
     preferred_tags: ["utility", "gorpcore", "outdoor", "technical", "cargo", "street", "layered"],
     tip: "Outdoor Layers: Combine earth tones or technical jackets with simple neutral basics underneath.",

@@ -245,13 +245,42 @@ def evaluate_palette_harmony(items: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     # Rule 1: 60-30-10 / Neutral Anchoring across main garment colors
     if len(accents) == 0:
-        if contrast_span >= 22:
+        score = 32.0 if contrast_span >= 22 else 29.0
+        earth_words = ("olive", "khaki", "sand", "camel", "cognac", "espresso", "chocolate", "brown", "taupe", "oatmeal", "tan", "butter")
+        strong_earth_words = ("olive", "khaki", "camel", "espresso", "brown", "chocolate", "cognac")
+        blue_words = ("navy", "denim", "slate")
+        achromatic_words = ("black", "white", "grey", "gray", "charcoal", "silver")
+        warm_neutral_words = earth_words + ("ivory", "cream")
+        earth_count = sum(1 for x in infos if any(w in x["color_name"].lower() for w in earth_words))
+        has_strong_earth = any(any(w in x["color_name"].lower() for w in strong_earth_words) for x in infos)
+        blue_count = sum(1 for x in infos if any(w in x["color_name"].lower() for w in blue_words))
+        warm_neutral_count = sum(1 for x in infos if any(w in x["color_name"].lower() for w in warm_neutral_words))
+        achromatic_count = sum(1 for x in infos if any(w in x["color_name"].lower() for w in achromatic_words))
+        if earth_count >= 2 or (earth_count >= 1 and blue_count == 0 and has_strong_earth):
+            if contrast_span >= 22:
+                harmony_type = "Warm Earth-Tone Palette"
+                tips.append("Earth-Tone Balance: Layered earth neutrals with crisp value contrast feel grounded and natural.")
+            else:
+                harmony_type = "Soft Earth-Tone Neutrals"
+                tips.append("Soft Earth Tones: Close-value earth neutrals create an effortless, outdoorsy palette.")
+        elif blue_count >= 1 and warm_neutral_count >= 1:
+            harmony_type = "Classic Navy & Warm Neutrals"
+            tips.append("Warm-Cool Balance: Deep navy or denim paired with warm neutrals feels crisp and timeless.")
+        elif achromatic_count == len(infos):
+            if contrast_span >= 35:
+                harmony_type = "Crisp Monochrome Contrast"
+                tips.append("Monochrome Contrast: Sharp black, white, and charcoal values create clean graphic definition.")
+            else:
+                harmony_type = "Monochromatic Minimalist"
+                tips.append("Monochromatic Palette: Uniform tones feel intentional and elevated—let fabric texture add interest.")
+        elif blue_count >= 1 and contrast_span >= 22:
+            harmony_type = "Cool Architectural Neutrals"
+            tips.append("Cool Neutral Contrast: Navy, slate, and cool greys build a sharp, modern palette.")
+        elif contrast_span >= 22:
             harmony_type = "High-Contrast Tonal Neutrals"
-            score = 32.0
             tips.append("Neutral Value Contrast: Light and dark neutrals create crisp architectural depth.")
         else:
             harmony_type = "Monochromatic Minimalist"
-            score = 29.0
             tips.append("Monochromatic Palette: Uniform tones feel intentional and elevated—let fabric texture add interest.")
     elif len(accents) == 1:
         harmony_type = "60-30-10 Neutral Anchoring"

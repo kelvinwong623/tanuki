@@ -217,6 +217,49 @@ def _is_valid_top_layer_pair(base_top: Dict[str, Any], mid_top: Dict[str, Any]) 
     )
 
 
+def _is_base_capable_top(item: Dict[str, Any]) -> bool:
+    """Return whether a top garment can be worn directly as a solo or inner base layer.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        ``True`` when ``item`` is a top with inferred role ``"base"``, ``"both"``, or ``"solo"``.
+    """
+    return item.get("category") == "tops" and _infer_top_layer_role(item) in ("base", "both", "solo")
+
+
+def _pick_best_base_top_for_midlayer(
+    mid_top: Dict[str, Any],
+    bottom_item: Optional[Dict[str, Any]],
+    ranked_tops: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Select the best compatible base-layer top to wear underneath a midlayer top.
+
+    Evaluates every candidate in ``ranked_tops`` that forms a valid layer pair with
+    ``mid_top``, maximizing palette harmony score minus a small rank-order tiebreaker.
+
+    Args:
+        mid_top: Midlayer top garment dictionary needing a base layer.
+        bottom_item: Optional paired bottom garment dictionary included in harmony scoring.
+        ranked_tops: Ranked list of available top garment dictionaries.
+
+    Returns:
+        Best compatible base top garment dictionary, or ``None`` if no valid pairing exists.
+    """
+    best_cand: Optional[Dict[str, Any]] = None
+    best_score = float("-inf")
+    tail = [bottom_item] if bottom_item else []
+    for idx, cand in enumerate(ranked_tops):
+        if not _is_valid_top_layer_pair(cand, mid_top):
+            continue
+        score = evaluate_palette_harmony([cand, mid_top] + tail)["score"] - idx * 0.25
+        if score > best_score:
+            best_score = score
+            best_cand = cand
+    return best_cand
+
+
 def _effective_temp_f(temp_f: int, condition: str, time_of_day: str = "all_day") -> int:
     """Estimate feels-like temperature factoring in wind chill and evening/night cooling.
 
@@ -1044,6 +1087,9 @@ def _rank_category_pool(
         wtags = {str(t).lower() for t in (it.get("weather_tags") or [])}
         text = f"{it.get('name', '')} {it.get('subcategory', '')} {it.get('fabric', '')}".lower()
         s += min(3.0, len(tags.intersection(occ_tags)) * 1.1)
+        cnames = " ".join(c["name"].lower() for c in extract_item_colors(it))
+        if any(pc in cnames for pc in profile["preferred_colors"]):
+            s += 1.5
         if any(pt in tags for pt in profile["preferred_tags"]):
             s += 1.0
         if str(it.get("fit", "")).lower() in profile["preferred_fits"]:
@@ -1210,23 +1256,36 @@ def _build_scored_outfit_candidates(
         acc_choices = [None] + ranked_by_cat["accessories"][:3]
 
     # Stage 1: Score all core combinations (single-top, layered two-top, and dress) and keep top diverse cores.
-    allow_two_tops = eff_temp < 74 and (
-        eff_temp <= 66
-        or trend in ("preppy-layered", "90s-relaxed", "utility-earth")
-        or is_winter_holiday
+    has_base_capable_top = any(_is_base_capable_top(t) for t in ranked_by_cat["tops"])
+    has_layerable_base = any(_infer_top_layer_role(t) in ("base", "both") for t in ranked_by_cat["tops"])
+    anchor_is_midlayer = bool(
+        anchor_item and anchor_item.get("category") == "tops" and _infer_top_layer_role(anchor_item) == "midlayer"
+    )
+    allow_two_tops = (anchor_is_midlayer and has_layerable_base) or (
+        eff_temp < 74 and (
+            eff_temp <= 66
+            or trend in ("preppy-layered", "90s-relaxed", "utility-earth")
+            or is_winter_holiday
+        )
     )
     core_scored: List[Tuple[float, List[Dict[str, Any]], bool]] = []
     if ranked_by_cat["tops"] and ranked_by_cat["bottoms"]:
-        tops = [anchor_item] if (anchor_item and anchor_item.get("category") == "tops") else ranked_by_cat["tops"][:14]
-        bottoms = [anchor_item] if (anchor_item and anchor_item.get("category") == "bottoms") else ranked_by_cat["bottoms"][:12]
-        for top, bottom in itertools.product(tops, bottoms):
-            core = [top, bottom]
-            c_score = evaluate_palette_harmony(core)["score"]
-            wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
-            occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
-            prop_s, _ = _score_proportion_texture(core)
-            fb_s = _score_combo_refinement_bias(core, parsed_fb)
-            core_scored.append((c_score + wx_s + occ_s + prop_s + fb_s, core, False))
+        if not (anchor_is_midlayer and has_layerable_base):
+            if anchor_item and anchor_item.get("category") == "tops":
+                tops = [anchor_item]
+            elif has_base_capable_top:
+                tops = [t for t in ranked_by_cat["tops"] if _is_base_capable_top(t)][:14]
+            else:
+                tops = ranked_by_cat["tops"][:14]
+            bottoms = [anchor_item] if (anchor_item and anchor_item.get("category") == "bottoms") else ranked_by_cat["bottoms"][:12]
+            for top, bottom in itertools.product(tops, bottoms):
+                core = [top, bottom]
+                c_score = evaluate_palette_harmony(core)["score"]
+                wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
+                occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
+                prop_s, _ = _score_proportion_texture(core)
+                fb_s = _score_combo_refinement_bias(core, parsed_fb)
+                core_scored.append((c_score + wx_s + occ_s + prop_s + fb_s, core, False))
 
         if allow_two_tops and len(ranked_by_cat["tops"]) >= 2:
             top_pool = list(ranked_by_cat["tops"][:12])
@@ -1746,6 +1805,7 @@ def _validate_and_score_ai_outfits(
     )
     has_non_short_bottom = any(not _is_shorts_bottom(b) for b in ranked_by_cat.get("bottoms", []))
     has_non_sandal_shoe = any(not _is_open_sandal(s) for s in ranked_by_cat.get("shoes", []))
+    has_base_capable_top = any(_is_base_capable_top(t) for t in ranked_by_cat.get("tops", []))
 
     validated: List[Dict[str, Any]] = []
     seen_cores = set()
@@ -1800,7 +1860,11 @@ def _validate_and_score_ai_outfits(
                 tops_clean = [pair_found[0], pair_found[1]]
                 layer_roles = {str(pair_found[0]["id"]): "base", str(pair_found[1]["id"]): "midlayer"}
             else:
-                kept = next((t for t in tops_raw if anchor_id and str(t.get("id")) == str(anchor_id)), tops_raw[0])
+                kept = (
+                    next((t for t in tops_raw if anchor_id and str(t.get("id")) == str(anchor_id)), None)
+                    or next((t for t in tops_raw if _is_base_capable_top(t)), None)
+                    or tops_raw[0]
+                )
                 tops_clean = [kept]
         elif len(tops_raw) == 1:
             tops_clean = [tops_raw[0]]
@@ -1809,6 +1873,18 @@ def _validate_and_score_ai_outfits(
             combo: List[Dict[str, Any]] = [dresses_raw[0]]
             layer_roles = {}
         elif tops_clean and bottoms_raw:
+            if len(tops_clean) == 1 and _infer_top_layer_role(tops_clean[0]) == "midlayer":
+                mid_top = tops_clean[0]
+                best_base = _pick_best_base_top_for_midlayer(
+                    mid_top,
+                    bottoms_raw[0],
+                    ranked_by_cat.get("tops", []),
+                )
+                if best_base is not None:
+                    tops_clean = [best_base, mid_top]
+                    layer_roles = {str(best_base["id"]): "base", str(mid_top["id"]): "midlayer"}
+                elif has_base_capable_top:
+                    continue
             combo = list(tops_clean) + [bottoms_raw[0]]
         else:
             continue
@@ -2035,6 +2111,7 @@ def recommend_outfits(
             "DIRECTLY from the user's real wardrobe catalog below.\n"
             f"Context: Occasion='{effective_occasion or 'Everyday'}', {formality_clause}, TimeOfDay='{tod_label}', "
             f"Temp={temp_prompt_str}, Weather={condition}, StyleVibe='{trend_obj['label']} — {trend_obj['description']}'.\n"
+            + f"StyleVibeDirective: '{trend_obj['label']}' — {trend_obj['description']} TargetColors=[{', '.join(trend_obj['preferred_colors'])}]; TargetFits=[{', '.join(trend_obj['preferred_fits'])}]; TargetTags=[{', '.join(trend_obj['preferred_tags'])}]; StylingCue='{trend_obj['tip']}'.\n"
             + (
                 f"UserRestyleRequest='{parsed_fb['raw']}' (HIGH PRIORITY: follow these exact preferences and acknowledge them clearly in each stylist_note).\n"
                 if parsed_fb["raw"]
@@ -2053,9 +2130,9 @@ def recommend_outfits(
             + "Strict selection rules:\n"
             + "1. ONLY use exact `id` values present in WardrobeCatalog below. Never invent or modify IDs.\n"
             + "2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (strongly recommended <=58F or rainy/windy; avoid >=78F), and optional 1 accessory.\n"
-            + "3. Two-top layering: encouraged when Temp<=62F or layered vibe. Only pair valid compatible tops: base/both underneath midlayer/both (distinct items). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a jacket/coat/overshirt as base_top_id.\n"
+            + "3. BASE LAYER REQUIRED, LAYER OPTIONAL: Every non-dress outfit MUST include a base-capable top (role=base, role=both, or role=solo). A role=midlayer top (sweater, hoodie, fleece, cardigan, overshirt, jacket, vest) is OPTIONAL and may ONLY be added as midlayer_top_id layered over a role=base or role=both base_top_id — NEVER as the sole top. Two-top layering is encouraged when Temp<=62F or for layered vibes (Outdoor & Earth-Tone Layers, Classic Smart & Layered). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a midlayer/jacket/coat as base_top_id.\n"
             + "4. Respect weather & formality: avoid shorts, open sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday (formality>=3) settings when better pieces exist. Avoid stiff collared dress shirts when formality<=2.5 or requested.\n"
-            + "5. Aim for genuine variety across outfits (distinct bottoms and top combos when possible) and cohesive color harmony + silhouette proportion.\n"
+            + f"5. HONOR StyleVibeDirective & DIVERSIFY PALETTES: Actively prioritize WardrobeCatalog pieces matching StyleVibeDirective's TargetColors, TargetFits, TargetTags, and layering cues whenever available. Do NOT default to plain black/white/grey basics across all outfits unless Minimalist & Polished is selected or the closet lacks matching pieces. Vary color palettes and distinct pieces across the {safe_limit} outfits, and explain in each stylist_note how the outfit delivers the weather, occasion, and chosen StyleVibe.\n"
             + f"WardrobeCatalog ({ai_catalog_count} items, mode={ai_catalog_mode}):\n"
             + "\n".join(catalog_lines)
             + "\nReturn ONLY valid JSON:\n"

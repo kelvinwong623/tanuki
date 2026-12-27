@@ -501,9 +501,13 @@ export function renderStylistResults() {
           const swapAriaLabel = swapRoleLabel
             ? `Swap ${swapRoleLabel}: ${piece.name || piece.subcategory || piece.category} (${altCount} options)`
             : `Swap ${piece.subcategory || piece.category} (${altCount} options)`;
+          const inspectTitle = `View details: ${piece.name || piece.subcategory || piece.category}${piece.subcategory ? ` (${piece.subcategory})` : ""}`;
           return `
             <div class="outfit-collage-tile">
-              <img src="${esc(piece.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(piece.name)}" />
+              <button type="button" class="outfit-tile-inspect-btn" data-stylist-inspect-item="${esc(piece.id)}" data-stylist-inspect-outfit="${oIdx}" title="${esc(inspectTitle)}" aria-label="${esc(`View details for ${piece.name || piece.subcategory || piece.category}`)}">
+                <img src="${esc(piece.image_data || WARDROBE_PLACEHOLDER_IMG)}" alt="${esc(piece.name)}" />
+                <span class="outfit-tile-caption">${esc(piece.name || piece.subcategory || piece.category)}</span>
+              </button>
               ${layerTagHtml}
               ${
                 altCount > 0

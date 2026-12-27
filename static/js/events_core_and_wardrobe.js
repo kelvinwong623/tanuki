@@ -67,7 +67,9 @@ import {
   openModal,
   renderEditColorsList,
   renderPdpSummary,
+  setItemModalDirty,
   showPdpPhotoRescanBanner,
+  stepItemModal,
   syncEditCategoryMetadataFields,
   syncEditModalPhotoUI,
 } from "./item_modal.js";
@@ -411,7 +413,10 @@ export function bindCoreAndWardrobeEvents() {
       renderWardrobe();
       return;
     }
-    openItemModal(id);
+    openItemModal(id, {
+      navIds: getFilteredWardrobe().map((i) => i.id),
+      navLabel: "Wardrobe",
+    });
   });
 
   $("#wardrobe-grid").addEventListener("keydown", (e) => {
@@ -1255,7 +1260,28 @@ export function bindCoreAndWardrobeEvents() {
   $$("[data-close-modal]").forEach((el) => {
     el.addEventListener("click", () => closeModal(el.dataset.closeModal));
   });
+  $("#pdp-prev-btn")?.addEventListener("click", () => stepItemModal(-1));
+  $("#pdp-next-btn")?.addEventListener("click", () => stepItemModal(1));
   document.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const itemModal = $("#item-modal");
+      const lightboxModal = $("#image-lightbox-modal");
+      const target = e.target;
+      const isEditable =
+        target &&
+        (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable);
+      if (
+        itemModal &&
+        !itemModal.classList.contains("hidden") &&
+        (!lightboxModal || lightboxModal.classList.contains("hidden")) &&
+        !state.blockingSaveActive &&
+        !isEditable
+      ) {
+        e.preventDefault();
+        stepItemModal(e.key === "ArrowLeft" ? -1 : 1);
+      }
+      return;
+    }
     if (e.key !== "Escape") return;
     if (state.blockingSaveActive) return;
     const moreSheet = $("#mobile-more-sheet");
@@ -1381,7 +1407,11 @@ export function bindCoreAndWardrobeEvents() {
     closeActiveMetaInfoCard();
     if (wasOpen) return;
 
-    const headerRow = btn.closest(".field-label-with-info");
+    const headerRow =
+      btn.closest(".pdp-detail-row") ||
+      btn.closest(".pdp-inline-field-row") ||
+      btn.closest(".field-label-with-info") ||
+      btn.closest(".field");
     if (!headerRow) return;
     const card = document.createElement("div");
     card.className = "meta-info-card";
@@ -1394,12 +1424,42 @@ export function bindCoreAndWardrobeEvents() {
     btn.setAttribute("aria-expanded", "true");
   }
 
-  $("#pdp-acc-edit")?.addEventListener("click", (e) => {
+  $("#edit-item-form")?.addEventListener("click", (e) => {
     const infoBtn = e.target.closest(".meta-info-btn[data-meta-info]");
     if (!infoBtn) return;
     e.preventDefault();
     e.stopPropagation();
     toggleMetadataInfoCard(infoBtn);
+  });
+
+  /**
+   * Marks the Item Detail modal dirty when editable fields change and keeps header metadata synced.
+   * @param {Event} e - Input or change event from `#edit-item-form`.
+   * @returns {void}
+   */
+  const handleInlineEditFormChange = (e) => {
+    const target = e.target;
+    if (!target || !(target instanceof HTMLElement)) return;
+    if (target.matches("#rescan-item-hint, #edit-rebuild-context, #pdp-photo-rescan-hint, #edit-new-subcat-input")) {
+      return;
+    }
+    if (target.tagName === "INPUT" && target.type === "file") return;
+    if (!state.editingItemId) return;
+    setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
+    if (target.matches("#edit-category, #edit-subcategory, #edit-name")) {
+      const existing = state.wardrobe.find((i) => i.id === state.editingItemId);
+      if (existing) {
+        renderPdpSummary(getDraftEditItemFromForm(existing));
+      }
+    }
+  };
+  $("#edit-item-form")?.addEventListener("input", handleInlineEditFormChange);
+  $("#edit-item-form")?.addEventListener("change", handleInlineEditFormChange);
+
+  $("#pdp-discard-btn")?.addEventListener("click", () => {
+    if (!state.editingItemId) return;
+    openItemModal(state.editingItemId, { preserveNav: true });
+    toast("Changes discarded.");
   });
 
   // Edit modal: Category -> Subcategory sync & Custom Subcategory creation
@@ -1447,31 +1507,13 @@ export function bindCoreAndWardrobeEvents() {
     }
   });
 
-  // Edit modal: Multi-color picker live label updates, add (opens picker first), and remove
-  async function persistInlineEditColors() {
-    const id = $("#edit-id")?.value;
-    if (!id) return;
-    const existing = state.wardrobe.find((i) => i.id === id);
-    if (!existing) return;
-    const colors = normalizeItemColors({ colors: state.editColors });
-    const updated = {
-      ...existing,
-      colors,
-      primary_hex: colors[0].hex,
-      primary_color: colors[0].name,
-      updated_at: new Date().toISOString(),
-    };
-    await persistItem(updated);
-    renderPdpSummary(updated);
-    renderWardrobe();
-  }
-
+  // Edit modal: Multi-color picker live updates, add, and remove (saved atomically with Save Changes)
   $("#edit-add-color-btn").addEventListener("click", (e) => {
-    pickNewColor(e.currentTarget, async (picked) => {
+    pickNewColor(e.currentTarget, (picked) => {
       if (!state.editColors.some((c) => c.hex === picked.hex)) {
         state.editColors.push(picked);
         renderEditColorsList();
-        await persistInlineEditColors();
+        setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
       }
     });
   });
@@ -1486,21 +1528,22 @@ export function bindCoreAndWardrobeEvents() {
     state.editColors[idx] = { hex: hx, name };
     const labelEl = chip.querySelector(".chip-color-label");
     if (labelEl) labelEl.textContent = name;
+    setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
   });
 
-  $("#edit-colors-list").addEventListener("change", async (e) => {
+  $("#edit-colors-list").addEventListener("change", (e) => {
     if (e.target.type !== "color") return;
-    await persistInlineEditColors();
+    setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
   });
 
-  $("#edit-colors-list").addEventListener("click", async (e) => {
+  $("#edit-colors-list").addEventListener("click", (e) => {
     const rm = e.target.closest("[data-remove-edit-color]");
     if (!rm) return;
     const idx = Number(rm.dataset.removeEditColor);
     if (idx >= 0 && state.editColors.length > 1) {
       state.editColors.splice(idx, 1);
       renderEditColorsList();
-      await persistInlineEditColors();
+      setItemModalDirty(true, state.itemModalDirtyReason === "rescan" ? "rescan" : "edit");
     }
   });
 
@@ -1864,14 +1907,46 @@ export function bindCoreAndWardrobeEvents() {
       delete updated.is_base_layer;
     }
     await persistItem(updated);
+    $$("#pdp-details-list .pdp-detail-row, #pdp-summary-header .pdp-inline-field-row").forEach((row) =>
+      row.classList.remove("is-rescan-changed")
+    );
+    setItemModalDirty(false);
     renderPdpSummary(updated);
-    closeModal("item-modal");
     renderWardrobe();
     renderStats();
+    updateStorageIndicators();
     toast("Piece details saved.");
   });
 
-  async function rescanOpenEditItem({ extraHint = "", openEditAccordion = false } = {}) {
+  /**
+   * Snapshots current inline Item Detail form field values for before/after re-scan diff highlighting.
+   * @returns {Record<string, string>} Normalized field values keyed by metadata field name.
+   */
+  function snapshotInlineEditValues() {
+    return {
+      name: $("#edit-name")?.value.trim() || "",
+      brand: $("#edit-brand")?.value.trim() || "",
+      category: $("#edit-category")?.value || "",
+      subcategory: $("#edit-subcategory")?.value || "",
+      pattern: $("#edit-pattern")?.value.trim() || "",
+      fabric: $("#edit-fabric")?.value.trim() || "",
+      fit: $("#edit-fit")?.value || "",
+      layer_role: $("#edit-layer-role")?.value || "",
+      formality: $("#edit-formality")?.value || "",
+      temp_min_f: String($("#edit-tmin")?.value ?? ""),
+      temp_max_f: String($("#edit-tmax")?.value ?? ""),
+      seasons: $$("#edit-seasons input:checked").map((c) => c.value).sort().join(","),
+      weather_tags: $$("#edit-weather-tags input:checked").map((c) => c.value).sort().join(","),
+      style_tags: ($("#edit-style-tags")?.value || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join(","),
+      notes: $("#edit-notes")?.value.trim() || "",
+    };
+  }
+
+  async function rescanOpenEditItem({ extraHint = "" } = {}) {
     const id = $("#edit-id").value;
     const item = state.wardrobe.find((i) => i.id === id);
     if (!item) return;
@@ -1917,6 +1992,7 @@ export function bindCoreAndWardrobeEvents() {
         toast(a.quality_reason || "Photo could not be re-scanned automatically; keeping existing details.", true);
         return;
       }
+      const prevVals = snapshotInlineEditValues();
       if (a.name) $("#edit-name").value = a.name;
       $("#edit-brand").value = a.brand || $("#edit-brand").value;
       const nextCat = a.category || $("#edit-category").value;
@@ -1960,6 +2036,20 @@ export function bindCoreAndWardrobeEvents() {
       }
       $("#edit-style-tags").value = (a.style_tags || []).join(", ");
       $("#edit-notes").value = a.notes || "";
+
+      const nextVals = snapshotInlineEditValues();
+      $$("#pdp-details-list .pdp-detail-row, #pdp-summary-header .pdp-inline-field-row").forEach((row) =>
+        row.classList.remove("is-rescan-changed")
+      );
+      for (const [fieldKey, nextVal] of Object.entries(nextVals)) {
+        if (prevVals[fieldKey] === nextVal) continue;
+        const rowField = fieldKey === "temp_min_f" || fieldKey === "temp_max_f" ? "temp_range" : fieldKey;
+        const rowEl = document.querySelector(
+          `#pdp-details-list [data-detail-field="${rowField}"], #pdp-summary-header [data-detail-field="${rowField}"]`
+        );
+        if (rowEl) rowEl.classList.add("is-rescan-changed");
+      }
+
       const nextQuality = buildCombinedPhotoQuality({
         localQuality,
         aiScore: a.front_photo_quality_pct ?? res.front_photo_quality_pct ?? null,
@@ -1977,12 +2067,13 @@ export function bindCoreAndWardrobeEvents() {
       };
       await persistItem(updatedQualityItem);
       hidePdpPhotoRescanBanner();
-      if (openEditAccordion) {
-        const acc = $("#pdp-acc-edit");
-        if (acc) acc.open = true;
-      }
       if (state.editingItemId === id) {
+        setItemModalDirty(true, "rescan");
         renderPdpSummary(getDraftEditItemFromForm(updatedQualityItem));
+        const sheet = document.querySelector(".pdp-modal-sheet");
+        if (sheet) sheet.scrollTop = 0;
+        const form = $("#edit-item-form");
+        if (form) form.scrollTop = 0;
       }
       if (a.ai_warning) {
         toast(`${a.ai_warning} Used Basic Scan instead. Review and click Save Changes.`, true);
@@ -2007,13 +2098,12 @@ export function bindCoreAndWardrobeEvents() {
   }
 
   $("#rescan-item-btn")?.addEventListener("click", async () => {
-    await rescanOpenEditItem({ openEditAccordion: true });
+    await rescanOpenEditItem({ extraHint: $("#rescan-item-hint")?.value || "" });
   });
 
   $("#pdp-photo-rescan-btn")?.addEventListener("click", async () => {
     await rescanOpenEditItem({
       extraHint: $("#pdp-photo-rescan-hint")?.value || "",
-      openEditAccordion: true,
     });
   });
 
@@ -2143,7 +2233,7 @@ export function bindCoreAndWardrobeEvents() {
   $("#pdp-stale-meta-box")?.addEventListener("click", (e) => {
     const trigger = e.target.closest("[data-pdp-trigger='rescan-item']");
     if (!trigger) return;
-    const acc = $("#pdp-acc-edit");
+    const acc = $("#pdp-acc-rescan");
     if (acc) acc.open = true;
     $("#rescan-item-btn")?.click();
   });

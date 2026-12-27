@@ -241,6 +241,40 @@ export function inferTopLayerRole(item) {
 }
 
 /**
+ * Check whether a wardrobe garment is a top capable of serving as a base/standalone layer.
+ * @param {Record<string, any>|null|undefined} item - Wardrobe garment item.
+ * @returns {boolean} `true` when `item` is a top with role `"base"`, `"both"`, or `"solo"`.
+ */
+export function isBaseCapableTop(item) {
+  return item?.category === "tops" && ["base", "both", "solo"].includes(inferTopLayerRole(item));
+}
+
+/**
+ * Pick the highest-scoring compatible base top to layer underneath a midlayer top.
+ * @param {Record<string, any>} midTop - Outer midlayer top garment.
+ * @param {Record<string, any>|null|undefined} bottomItem - Companion bottom garment, if present.
+ * @param {Array<Record<string, any>>} rankedTops - Weather/occasion-ranked tops pool.
+ * @returns {Record<string, any>|null} Best compatible base top garment, or `null` if none exists.
+ */
+function pickBestBaseTopForMidlayer(midTop, bottomItem, rankedTops) {
+  if (!midTop || !Array.isArray(rankedTops)) return null;
+  let best = null;
+  let bestScore = -Infinity;
+  for (let idx = 0; idx < rankedTops.length; idx += 1) {
+    const cand = rankedTops[idx];
+    if (!isValidTopLayerPair(cand, midTop)) continue;
+    const score =
+      evaluatePaletteHarmony(bottomItem ? [cand, midTop, bottomItem] : [cand, midTop]).score -
+      idx * 0.25;
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return best;
+}
+
+/**
  * Check whether two top garments form a valid base + midlayer layering pair.
  * @param {Record<string, any>|null|undefined} baseTop - Candidate inner base top garment.
  * @param {Record<string, any>|null|undefined} midTop - Candidate outer midlayer top garment.
@@ -940,6 +974,8 @@ function rankCategoryPool({
     const wtags = new Set((it.weather_tags || []).map((t) => String(t).toLowerCase()));
     const text = `${it.name || ""} ${it.subcategory || ""} ${it.fabric || ""}`.toLowerCase();
     s += Math.min(3, occTags.filter((t) => tags.has(t)).length * 1.1);
+    const cnames = extractItemColors(it).map((c) => c.name.toLowerCase()).join(" ");
+    if (profile.preferred_colors.some((pc) => cnames.includes(pc))) s += 1.5;
     if (profile.preferred_tags.some((pt) => tags.has(pt))) s += 1;
     if (profile.preferred_fits.includes(String(it.fit || "").toLowerCase())) s += 0.6;
 
@@ -1087,10 +1123,23 @@ export function buildScoredOutfitCandidates({
       ? [anchorItem]
       : [null, ...rankedByCat.accessories.slice(0, 3)];
 
+  const hasBaseCapableTop = rankedByCat.tops.some((t) => isBaseCapableTop(t));
+  const hasLayerableBase = rankedByCat.tops.some((t) => {
+    const r = inferTopLayerRole(t);
+    return r === "base" || r === "both";
+  });
+  const anchorIsMidlayer = Boolean(
+    anchorItem && anchorItem.category === "tops" && inferTopLayerRole(anchorItem) === "midlayer"
+  );
+
   let coreScored = [];
-  if (rankedByCat.tops.length && rankedByCat.bottoms.length) {
+  if (rankedByCat.tops.length && rankedByCat.bottoms.length && !(anchorIsMidlayer && hasLayerableBase)) {
     const tops =
-      anchorItem && anchorItem.category === "tops" ? [anchorItem] : rankedByCat.tops.slice(0, 14);
+      anchorItem && anchorItem.category === "tops"
+        ? [anchorItem]
+        : hasBaseCapableTop
+        ? rankedByCat.tops.filter((t) => isBaseCapableTop(t)).slice(0, 14)
+        : rankedByCat.tops.slice(0, 14);
     const bottoms =
       anchorItem && anchorItem.category === "bottoms" ? [anchorItem] : rankedByCat.bottoms.slice(0, 12);
     for (const top of tops) {
@@ -1106,8 +1155,9 @@ export function buildScoredOutfitCandidates({
     }
   }
   const allowTwoTops =
-    effTemp < 74 &&
-    (effTemp <= 66 || ["preppy-layered", "90s-relaxed", "utility-earth"].includes(trend) || winterHoliday);
+    (anchorIsMidlayer && hasLayerableBase) ||
+    (effTemp < 74 &&
+      (effTemp <= 66 || ["preppy-layered", "90s-relaxed", "utility-earth"].includes(trend) || winterHoliday));
   if (allowTwoTops && rankedByCat.tops.length >= 2 && rankedByCat.bottoms.length) {
     const topPool = rankedByCat.tops.slice(0, 12);
     if (anchorItem && anchorItem.category === "tops" && !topPool.some((t) => t.id === anchorItem.id)) {
@@ -1499,6 +1549,7 @@ function validateAndScoreAiOutfits(
     condLow.includes("snow");
   const hasNonShortBottom = (rankedByCat.bottoms || []).some((b) => !isShortsBottom(b));
   const hasNonSandalShoe = (rankedByCat.shoes || []).some((s) => !isOpenSandal(s));
+  const hasBaseCapableTop = (rankedByCat.tops || []).some((t) => isBaseCapableTop(t));
 
   const validated = [];
   const seenCores = new Set();
@@ -1548,7 +1599,10 @@ function validateAndScoreAiOutfits(
         topsClean = [pairFound[0], pairFound[1]];
         layerRoles = { [String(pairFound[0].id)]: "base", [String(pairFound[1].id)]: "midlayer" };
       } else {
-        const kept = topsRaw.find((t) => anchorId && String(t.id) === String(anchorId)) || topsRaw[0];
+        const kept =
+          topsRaw.find((t) => anchorId && String(t.id) === String(anchorId)) ||
+          topsRaw.find((t) => isBaseCapableTop(t)) ||
+          topsRaw[0];
         topsClean = [kept];
       }
     } else if (topsRaw.length === 1) {
@@ -1560,6 +1614,16 @@ function validateAndScoreAiOutfits(
       combo = [dressesRaw[0]];
       layerRoles = {};
     } else if (topsClean.length && bottomsRaw.length) {
+      if (topsClean.length === 1 && inferTopLayerRole(topsClean[0]) === "midlayer") {
+        const midTop = topsClean[0];
+        const bestBase = pickBestBaseTopForMidlayer(midTop, bottomsRaw[0], rankedByCat.tops || []);
+        if (bestBase) {
+          topsClean = [bestBase, midTop];
+          layerRoles = { [String(bestBase.id)]: "base", [String(midTop.id)]: "midlayer" };
+        } else if (hasBaseCapableTop) {
+          continue;
+        }
+      }
       combo = [...topsClean, bottomsRaw[0]];
     } else {
       continue;
@@ -1738,6 +1802,7 @@ export async function recommendOutfits({
       "DIRECTLY from the user's real wardrobe catalog below.\n" +
       `Context: Occasion='${effectiveOccasion || "Everyday"}', ${formalityClause}, TimeOfDay='${todLabel}', ` +
       `Temp=${tempPromptStr}, Weather=${condition}, StyleVibe='${trendObj.label} — ${trendObj.description}'.\n` +
+      `StyleVibeDirective: '${trendObj.label}' — ${trendObj.description} TargetColors=[${trendObj.preferred_colors.join(", ")}]; TargetFits=[${trendObj.preferred_fits.join(", ")}]; TargetTags=[${trendObj.preferred_tags.join(", ")}]; StylingCue='${trendObj.tip}'.\n` +
       (parsedFb.raw
         ? `UserRestyleRequest='${parsedFb.raw}' (HIGH PRIORITY: follow these exact preferences and acknowledge them clearly in each stylist_note).\n`
         : "") +
@@ -1752,9 +1817,9 @@ export async function recommendOutfits({
       "Strict selection rules:\n" +
       "1. ONLY use exact `id` values present in WardrobeCatalog below. Never invent or modify IDs.\n" +
       "2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (strongly recommended <=58F or rainy/windy; avoid >=78F), and optional 1 accessory.\n" +
-      "3. Two-top layering: encouraged when Temp<=62F or layered vibe. Only pair valid compatible tops: base/both underneath midlayer/both (distinct items). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a jacket/coat/overshirt as base_top_id.\n" +
+      "3. BASE LAYER REQUIRED, LAYER OPTIONAL: Every non-dress outfit MUST include a base-capable top (role=base, role=both, or role=solo). A role=midlayer top (sweater, hoodie, fleece, cardigan, overshirt, jacket, vest) is OPTIONAL and may ONLY be added as midlayer_top_id layered over a role=base or role=both base_top_id — NEVER as the sole top. Two-top layering is encouraged when Temp<=62F or for layered vibes (Outdoor & Earth-Tone Layers, Classic Smart & Layered). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a midlayer/jacket/coat as base_top_id.\n" +
       "4. Respect weather & formality: avoid shorts, open sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday (formality>=3) settings when better pieces exist. Avoid stiff collared dress shirts when formality<=2.5 or requested.\n" +
-      "5. Aim for genuine variety across outfits (distinct bottoms and top combos when possible) and cohesive color harmony + silhouette proportion.\n" +
+      `5. HONOR StyleVibeDirective & DIVERSIFY PALETTES: Actively prioritize WardrobeCatalog pieces matching StyleVibeDirective's TargetColors, TargetFits, TargetTags, and layering cues whenever available. Do NOT default to plain black/white/grey basics across all outfits unless Minimalist & Polished is selected or the closet lacks matching pieces. Vary color palettes and distinct pieces across the ${safeLimit} outfits, and explain in each stylist_note how the outfit delivers the weather, occasion, and chosen StyleVibe.\n` +
       `WardrobeCatalog (${aiCatalogCount} items, mode=${aiCatalogMode}):\n` +
       catalog.lines.join("\n") +
       "\nReturn ONLY valid JSON:\n" +
