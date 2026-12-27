@@ -1978,6 +1978,12 @@ button.stats-brand-legend-item:focus-visible {
   color: var(--bg);
   border-color: var(--ink);
 }
+.outfit-source-badge.is-ai.is-visual {
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--ink);
+  box-shadow: none;
+}
 .outfit-card-title {
   margin: 0;
   font-size: 1rem;

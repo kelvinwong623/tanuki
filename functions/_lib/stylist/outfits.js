@@ -145,6 +145,58 @@ function isSleevelessTop(item) {
   return /\b(tank|camisole|sleeveless|halter|tube\s+top)\b/.test(text);
 }
 
+/**
+ * Check whether a wardrobe garment is a hoodie or hooded piece.
+ * @param {Record<string, any>|null|undefined} item - Wardrobe garment object.
+ * @returns {boolean} `true` when the item name or subcategory indicates a hoodie or hood.
+ */
+function isHoodedGarment(item) {
+  const text = `${item?.name || ""} ${item?.subcategory || ""}`.toLowerCase();
+  return /\b(hoodies?|hooded)\b/.test(text);
+}
+
+/**
+ * Check whether an outerwear piece has a high/stand collar or fitted full-zip neckline likely to clash with a hood.
+ * Roomy coats (overcoats, trench coats, parkas, puffers, and oversized fits) are compatible over hoodies.
+ * @param {Record<string, any>|null|undefined} item - Wardrobe garment object.
+ * @returns {boolean} `true` when the outerwear piece is likely to clash with a hooded garment.
+ */
+function isHighNeckOrZipCollarOuter(item) {
+  if (item?.category !== "outerwear") return false;
+  const tagsStr = Array.isArray(item.style_tags) ? item.style_tags.map(String).join(" ") : "";
+  const fitLow = String(item.fit || "").trim().toLowerCase();
+  const text = `${item.name || ""} ${item.subcategory || ""} ${tagsStr} ${fitLow}`.toLowerCase();
+  const isRoomyCoat =
+    /\b(overcoat|trench|parka|puffer)\b/.test(text) || fitLow === "oversized" || text.includes("oversized");
+  if (
+    /\b(high[\s-]?neck|funnel[\s-]?neck|mock[\s-]?neck|stand[\s-]?collar|turtleneck|track\s+jacket|quarter[\s-]?zip|half[\s-]?zip)\b/.test(
+      text
+    )
+  ) {
+    return !/\b(overcoat|trench)\b/.test(text);
+  }
+  if (/\b(full[\s-]?zip|zip[\s-]?up)\b/.test(text)) {
+    return !isRoomyCoat;
+  }
+  return false;
+}
+
+/**
+ * Check whether an outfit has a valid two-top pairing containing a hoodie or warm midlayer.
+ * @param {Array<Record<string, any>>} items - Candidate outfit garments.
+ * @returns {boolean} `true` when two valid layered tops include a hoodie, sweatshirt, fleece, sweater, wool, cashmere, or knit piece.
+ */
+function hasWarmLayeredTops(items) {
+  const tops = (Array.isArray(items) ? items : []).filter((i) => i?.category === "tops");
+  if (tops.length < 2 || !isValidTopLayerPair(tops[0], tops[1])) return false;
+  const warmKws = ["hoodie", "sweatshirt", "fleece", "sweater", "wool", "cashmere", "knit"];
+  return tops.some((t) => {
+    if (isHoodedGarment(t)) return true;
+    const txt = `${t.name || ""} ${t.subcategory || ""} ${t.fabric || ""}`.toLowerCase();
+    return warmKws.some((k) => txt.includes(k));
+  });
+}
+
 const MIDLAYER_KEYWORDS = [
   "jacket",
   "coat",
@@ -741,10 +793,16 @@ function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day") {
     if (items.some(isSleevelessTop)) score -= hasOuter ? 3 : 8;
   }
 
+  const isWetOrWindy = ["rain", "snow", "wind"].some((k) => cond.includes(k));
   if (effTemp <= 58) {
     if (hasOuter) {
       score += 3.5;
       tips.push(`Thermal Layering: Outerwear included for ${tempF}°F temperatures.`);
+    } else if (hasWarmLayeredTops(items) && effTemp >= 46 && !isWetOrWindy) {
+      score += 1.5;
+      tips.push(
+        "Hoodie / Midlayer Warmth: Layered base and warm top handle cool dry weather without forcing an extra jacket."
+      );
     } else score -= 5;
     if (
       effTemp <= 55 &&
@@ -874,7 +932,10 @@ function scoreProportionTexture(items) {
     score += 2;
     tips.push("Texture Contrast: Mixing materials (e.g., denim, knit, leather, cotton) adds visual richness.");
   }
-  return [Math.round(Math.min(10, score) * 10) / 10, tips];
+  if (outer && tops.some(isHoodedGarment) && isHighNeckOrZipCollarOuter(outer)) {
+    score -= 6.5;
+  }
+  return [Math.round(Math.max(0, Math.min(10, score)) * 10) / 10, tips];
 }
 
 /**
@@ -1265,8 +1326,23 @@ export function buildScoredOutfitCandidates({
 
   let candidates = [];
   if (selectedCores.length) {
+    const isRainOrSnow = condLow.includes("rain") || condLow.includes("snow");
+    const isWindy = condLow.includes("wind");
     for (const core of selectedCores) {
-      for (const outer of outerChoices.slice(0, 4)) {
+      let coreOuterChoices = outerChoices.slice(0, 4);
+      if (
+        (!anchorItem || anchorItem.category !== "outerwear") &&
+        !coreOuterChoices.includes(null) &&
+        core.some(isHoodedGarment) &&
+        effTemp >= 46
+      ) {
+        const nonNullOuters = coreOuterChoices.filter((o) => o !== null);
+        const allClashing = nonNullOuters.length > 0 && nonNullOuters.every(isHighNeckOrZipCollarOuter);
+        if ((!isRainOrSnow && !isWindy) || (!isRainOrSnow && allClashing)) {
+          coreOuterChoices = [null, ...outerChoices.slice(0, 3)];
+        }
+      }
+      for (const outer of coreOuterChoices) {
         for (const shoe of shoeChoices.slice(0, 3)) {
           for (const acc of accChoices.slice(0, 2)) {
             const combo = [...core];
@@ -1353,29 +1429,117 @@ export function buildScoredOutfitCandidates({
  * @returns {Promise<Record<string, any>>} Ranked outfits, missing categories, trend info, rotation flag, formality/feedback metadata, and AI metadata.
  */
 export const AI_CATALOG_FULL_LIMIT = 220;
+export const AI_SHORTLIST_DEFAULT_MAX = 18;
+export const MAX_VISUAL_SHEETS = 4;
+export const MAX_VISUAL_SHEET_B64_CHARS = 1_400_000;
+
+/**
+ * Validate and normalize compressed garment contact-sheet data URLs for multimodal AI calls.
+ * Rejects empty strings, SVGs, malformed data URLs, and oversized base64 blobs exceeding
+ * `MAX_VISUAL_SHEET_B64_CHARS`, capping output at `MAX_VISUAL_SHEETS`.
+ * @param {any} rawSheets - Array of data URL strings or `{ image_data }` objects.
+ * @returns {Array<[string, string]>} Normalized `[base64Data, mimeType]` tuples for `extraImages`.
+ */
+function sanitizeVisualSheets(rawSheets) {
+  if (!Array.isArray(rawSheets)) return [];
+  const cleaned = [];
+  for (const entry of rawSheets) {
+    if (cleaned.length >= MAX_VISUAL_SHEETS) break;
+    const rawUrl = entry && typeof entry === "object" ? entry.image_data : entry;
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) continue;
+    const parsed = parseDataUrl(rawUrl);
+    if (!parsed?.data) continue;
+    const mime = String(parsed.mimeType || "image/jpeg");
+    if (mime.toLowerCase().includes("svg")) continue;
+    if (parsed.data.length > MAX_VISUAL_SHEET_B64_CHARS) continue;
+    cleaned.push([parsed.data, mime]);
+  }
+  return cleaned;
+}
+
+/**
+ * Validate contact-sheet tile tag mappings (`#01`..`#999`) against real wardrobe item IDs.
+ * @param {any} rawMap - Array of `{ tag, id }` entries or `{ [itemId]: tag }` object.
+ * @param {Set<string>} validIds - Set of real wardrobe item ID strings.
+ * @returns {Record<string, string>} Validated map of `{ [itemId]: "#NN" }`.
+ */
+function sanitizeVisualItemMap(rawMap, validIds) {
+  const out = {};
+  const normTag = (val) => {
+    const s = String(val || "").trim();
+    const m = s.match(/^#?(\d{1,3})$/);
+    if (!m) return null;
+    return `#${m[1].padStart(2, "0")}`;
+  };
+  if (Array.isArray(rawMap)) {
+    for (const entry of rawMap) {
+      if (!entry || typeof entry !== "object") continue;
+      const iid = String(entry.id || "").trim();
+      const tag = normTag(entry.tag);
+      if (iid && tag && validIds.has(iid)) out[iid] = tag;
+    }
+  } else if (rawMap && typeof rawMap === "object") {
+    for (const [rawId, rawTag] of Object.entries(rawMap)) {
+      const iid = String(rawId || "").trim();
+      const tag = normTag(rawTag);
+      if (iid && tag && validIds.has(iid)) out[iid] = tag;
+    }
+  }
+  return out;
+}
 
 /**
  * Build a compact text-only closet catalog for Direct AI Outfit Selection.
  * Sends 100% of the wardrobe (zero images) when size <= `maxItems`; for larger closets,
- * selects an anchored weather/occasion-ranked subset across every category.
+ * selects an anchored weather/occasion-ranked subset across every category. When `restrictIds`
+ * is provided (Turn 2 visual shortlist), filters to those IDs and labels mode `"shortlist"`.
+ * When `itemTagMap` is supplied, prepends `img=#XX | ` to tagged rows.
  * @param {Array<Record<string, any>>} wardrobe - Full wardrobe list.
  * @param {Record<string, Array<Record<string, any>>>} rankedByCat - Ranked garment lists per category.
  * @param {string|null} [anchorId=null] - Optional pinned garment ID.
  * @param {number} [maxItems=AI_CATALOG_FULL_LIMIT] - Maximum catalog rows before subsetting.
- * @returns {{ lines: string[], mode: "full"|"filtered_subset" }} Catalog text lines and selection mode.
+ * @param {Set<string>|null} [restrictIds=null] - Optional Turn 1 shortlisted item IDs.
+ * @param {Record<string, string>|null} [itemTagMap=null] - Optional map of `{ [itemId]: "#NN" }`.
+ * @returns {{ lines: string[], mode: "full"|"filtered_subset"|"shortlist" }} Catalog text lines and mode.
  */
-export function buildAiWardrobeCatalog(wardrobe, rankedByCat, anchorId = null, maxItems = AI_CATALOG_FULL_LIMIT) {
+export function buildAiWardrobeCatalog(
+  wardrobe,
+  rankedByCat,
+  anchorId = null,
+  maxItems = AI_CATALOG_FULL_LIMIT,
+  restrictIds = null,
+  itemTagMap = null
+) {
   const validItems = (Array.isArray(wardrobe) ? wardrobe : []).filter(
     (it) => it && typeof it === "object" && String(it.id || "").trim()
   );
   if (!validItems.length) return { lines: [], mode: "full" };
 
+  const tagMap = itemTagMap && typeof itemTagMap === "object" ? itemTagMap : {};
   let selected = [];
   let mode = "full";
-  if (validItems.length <= maxItems) {
+  if (restrictIds && restrictIds.size > 0) {
+    const rSet = new Set([...restrictIds].map((x) => String(x || "").trim()).filter(Boolean));
+    if (anchorId) rSet.add(String(anchorId).trim());
+    const filtered = validItems.filter((it) => rSet.has(String(it.id || "").trim()));
+    if (filtered.length) {
+      const tagged = filtered.filter((it) => Object.prototype.hasOwnProperty.call(tagMap, String(it.id || "").trim()));
+      const untagged = filtered.filter((it) => !Object.prototype.hasOwnProperty.call(tagMap, String(it.id || "").trim()));
+      selected = [...tagged, ...untagged];
+      mode = "shortlist";
+    } else if (validItems.length <= maxItems) {
+      selected = validItems;
+      mode = "full";
+    } else {
+      mode = "filtered_subset";
+    }
+  } else if (validItems.length <= maxItems) {
     selected = validItems;
   } else {
     mode = "filtered_subset";
+  }
+
+  if (mode === "filtered_subset") {
     const selectedIds = new Set();
     if (anchorId) {
       const anchorIt = validItems.find((it) => String(it.id) === String(anchorId));
@@ -1430,8 +1594,9 @@ export function buildAiWardrobeCatalog(wardrobe, rankedByCat, anchorId = null, m
     const seasons = (Array.isArray(it.seasons) ? it.seasons : []).map(String).join(",") || "-";
     const wtags = (Array.isArray(it.weather_tags) ? it.weather_tags : []).map(String).join(",") || "-";
     const stags = (Array.isArray(it.style_tags) ? it.style_tags : []).slice(0, 5).map(String).join(",") || "-";
+    const tagPrefix = Object.prototype.hasOwnProperty.call(tagMap, iid) ? `img=${tagMap[iid]} | ` : "";
     return (
-      `id=${iid} | ${cat} | ${subcat} | ${name} | role=${roleStr} | colors=${colorsStr} ` +
+      `${tagPrefix}id=${iid} | ${cat} | ${subcat} | ${name} | role=${roleStr} | colors=${colorsStr} ` +
       `| fabric=${fabric} | fit=${fit} | form=${form} | temp=${tmin}-${tmax}F ` +
       `| seasons=${seasons} | wx=${wtags} | tags=${stags}`
     );
@@ -1662,6 +1827,226 @@ function validateAndScoreAiOutfits(
   return validated;
 }
 
+/**
+ * Turn 1 of Multi-Turn Visual Selection: ask AI to shortlist candidate garment IDs from JSON metadata.
+ * Validates every returned ID against the real wardrobe, pins `anchorItemId` first, and auto-pads
+ * minimal wearable coverage from `rankedByCat` without exceeding `maxItems`.
+ * @param {object} [params={}] - Shortlist parameters and AI keys.
+ * @returns {Promise<Record<string, any>>} Shortlist payload containing `shortlist_item_ids`, note, and metadata.
+ */
+export async function shortlistOutfitItems({
+  wardrobe = [],
+  occasion = "",
+  tempF = 68,
+  condition = "mild",
+  trend = "balanced",
+  anchorItemId = null,
+  limit = 3,
+  geminiApiKey = "",
+  aiProvider = "",
+  openaiApiKey = "",
+  claudeApiKey = "",
+  timeOfDay = "all_day",
+  aboutMe = null,
+  excludeSignatures = [],
+  targetFormality = null,
+  refinementFeedback = "",
+  maxItems = AI_SHORTLIST_DEFAULT_MAX,
+} = {}) {
+  const { provider, apiKey } = resolveTextProvider({
+    aiProvider,
+    geminiApiKey,
+    openaiApiKey,
+    claudeApiKey,
+  });
+  const validItems = (Array.isArray(wardrobe) ? wardrobe : []).filter(
+    (it) => it && typeof it === "object" && String(it.id || "").trim()
+  );
+  if (!apiKey || !validItems.length) {
+    return {
+      shortlist_item_ids: [],
+      shortlist_note: "",
+      ai_source: null,
+      ai_catalog_count: 0,
+      ai_catalog_mode: "",
+      ai_warning: null,
+    };
+  }
+
+  const todLabels = {
+    all_day: "All Day",
+    day: "Daytime",
+    night: "Nighttime",
+    morning: "Morning",
+    afternoon: "Afternoon",
+    evening: "Evening",
+  };
+  const todKey = String(timeOfDay || "all_day").trim().toLowerCase();
+  const todLabel = todLabels[todKey] || "All Day";
+  const effectiveOccasion =
+    !occasion && (todKey === "night" || todKey === "evening") ? "Evening / Night Out" : occasion;
+  const safeTemp = safeInt(tempF, 68);
+  const safeLimit = Math.max(1, Math.min(10, safeInt(limit, 3)));
+  const safeMax = Math.max(6, Math.min(24, safeInt(maxItems, AI_SHORTLIST_DEFAULT_MAX)));
+  const condLow = String(condition || "mild").toLowerCase();
+  const effTemp = effectiveTempF(safeTemp, condLow, todKey);
+  const winterHoliday = isWinterHolidayOccasion(effectiveOccasion);
+  const [inferredForm, , occTags] = inferOccasionTarget(effectiveOccasion);
+  const normTf = normalizeTargetFormality(targetFormality);
+  const parsedFb = parseRefinementFeedback(refinementFeedback);
+  const effectiveTargetForm = Math.max(
+    1,
+    Math.min(5, (normTf !== null ? normTf : inferredForm) + parsedFb.formality_delta)
+  );
+  const effFormRounded = Math.round(effectiveTargetForm * 10) / 10;
+  const excludedSigs = new Set(
+    (Array.isArray(excludeSignatures) ? excludeSignatures : [])
+      .map((s) => String(s || "").trim())
+      .filter(Boolean)
+  );
+  const excludedItemIds = new Set(
+    [...excludedSigs].flatMap((sig) =>
+      sig
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean)
+    )
+  );
+
+  const byCat = Object.fromEntries(CATEGORIES.map((c) => [c, []]));
+  const byId = new Map();
+  for (const it of validItems) {
+    const iid = String(it.id).trim();
+    byId.set(iid, it);
+    const cat = String(it.category || "tops");
+    if (byCat[cat]) byCat[cat].push(it);
+  }
+  const anchorClean = anchorItemId && byId.has(String(anchorItemId).trim()) ? String(anchorItemId).trim() : null;
+
+  const rankedByCat = Object.fromEntries(
+    CATEGORIES.map((c) => [
+      c,
+      rankCategoryPool({
+        items: byCat[c],
+        category: c,
+        effTemp,
+        condition: condLow,
+        targetForm: effectiveTargetForm,
+        occTags,
+        trendKey: trend,
+        anchorId: anchorClean,
+        excludeItemIds: excludedItemIds,
+        isWinterHoliday: winterHoliday,
+        refinement: parsedFb,
+      }),
+    ])
+  );
+
+  const catalog = buildAiWardrobeCatalog(validItems, rankedByCat, anchorClean, AI_CATALOG_FULL_LIMIT);
+  const aiCatalogCount = catalog.lines.length;
+  const targetCount = Math.min(aiCatalogCount, safeMax);
+  const trendObj = TREND_PROFILES[trend] || TREND_PROFILES.balanced;
+  const tempPromptStr =
+    effTemp < safeTemp ? `${safeTemp}F (feels ~${effTemp}F with wind/nighttime chill)` : `${safeTemp}F`;
+  const formalityClause =
+    normTf !== null
+      ? `FormalityTarget=${effFormRounded.toFixed(1)}/5 (user slider: ${normTf.toFixed(1)}/5)`
+      : `FormalityTarget=${effFormRounded.toFixed(1)}/5`;
+  const anchorClause = anchorClean ? `AnchorItemID='${anchorClean}' (MUST be included first).\n` : "";
+  const excludeClause = excludedSigs.size
+    ? `PreviouslyShownCoreSignatures=${JSON.stringify([...excludedSigs].sort().slice(0, 15))} (favor fresh alternatives).\n`
+    : "";
+  const aboutMeText = formatAboutMePromptBlock(aboutMe);
+
+  const prompt =
+    `Turn 1 of 2 — Candidate Shortlist: Review the user's wardrobe catalog below and select up to ` +
+    `${targetCount} versatile candidate piece IDs so Turn 2 can visually inspect their actual photos ` +
+    `and style ${safeLimit} distinct outfits.\n` +
+    `Context: Occasion='${effectiveOccasion || "Everyday"}', ${formalityClause}, TimeOfDay='${todLabel}', ` +
+    `Temp=${tempPromptStr}, Weather=${condition}, StyleVibe='${trendObj.label} — ${trendObj.description}'.\n` +
+    `StyleVibeDirective: TargetColors=[${trendObj.preferred_colors.join(", ")}]; ` +
+    `TargetFits=[${trendObj.preferred_fits.join(", ")}]; TargetTags=[${trendObj.preferred_tags.join(", ")}].\n` +
+    (parsedFb.raw ? `UserRestyleRequest='${parsedFb.raw}'.\n` : "") +
+    anchorClause +
+    excludeClause +
+    (aboutMeText ? `${aboutMeText}\n` : "") +
+    "Shortlist rules:\n" +
+    "1. ONLY return exact `id` strings present in WardrobeCatalog.\n" +
+    `2. Target 12-${safeMax} diverse pieces (never exceed ${safeMax}): base-capable tops (role=base/both/solo), optional midlayers (hoodies/sweaters/overshirts), bottoms, outerwear (especially if <=62F, rainy, or windy), shoes, and optional accessories or dresses.\n` +
+    "3. Respect weather, formality, StyleVibeDirective, and restyle feedback. Avoid shorts, sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday contexts when better options exist.\n" +
+    `WardrobeCatalog (${aiCatalogCount} items, mode=${catalog.mode}):\n` +
+    catalog.lines.join("\n") +
+    '\nReturn ONLY valid JSON: {"item_ids":["exact-id-1","exact-id-2"],"shortlist_note":"1 short sentence describing the shortlisted capsule."}';
+
+  const aiRes = await callAiWithError(provider, apiKey, prompt, undefined, undefined, { timeoutMs: 18000 });
+  const rawIds = aiRes.data && Array.isArray(aiRes.data.item_ids) ? aiRes.data.item_ids : null;
+  const shortlistIds = [];
+  const seen = new Set();
+  if (anchorClean) {
+    shortlistIds.push(anchorClean);
+    seen.add(anchorClean);
+  }
+  let aiValidCount = 0;
+  if (rawIds) {
+    for (const rid of rawIds) {
+      const key = String(rid || "").trim();
+      if (!key || !byId.has(key)) continue;
+      aiValidCount += 1;
+      if (!seen.has(key) && shortlistIds.length < safeMax) {
+        shortlistIds.push(key);
+        seen.add(key);
+      }
+    }
+  }
+  if (aiValidCount === 0) {
+    return {
+      shortlist_item_ids: [],
+      shortlist_note: "",
+      ai_source: null,
+      ai_catalog_count: aiCatalogCount,
+      ai_catalog_mode: catalog.mode,
+      ai_warning: aiRes.error || "AI did not return valid shortlisted garment IDs.",
+    };
+  }
+
+  const ensureMinFrom = (pool, currentCount, targetMin) => {
+    const needed = Math.max(0, targetMin - currentCount);
+    if (needed <= 0 || shortlistIds.length >= safeMax) return;
+    let added = 0;
+    for (const cand of pool) {
+      const cid = String(cand?.id || "").trim();
+      if (!cid || seen.has(cid)) continue;
+      shortlistIds.push(cid);
+      seen.add(cid);
+      added += 1;
+      if (added >= needed || shortlistIds.length >= safeMax) break;
+    }
+  };
+
+  const baseTopsRanked = (rankedByCat.tops || []).filter(isBaseCapableTop);
+  const curBase = shortlistIds.filter((id) => isBaseCapableTop(byId.get(id))).length;
+  if (baseTopsRanked.length) ensureMinFrom(baseTopsRanked, curBase, 2);
+
+  const curBottoms = shortlistIds.filter((id) => byId.get(id)?.category === "bottoms").length;
+  if (rankedByCat.bottoms?.length) ensureMinFrom(rankedByCat.bottoms, curBottoms, 2);
+
+  const curShoes = shortlistIds.filter((id) => byId.get(id)?.category === "shoes").length;
+  if (rankedByCat.shoes?.length) ensureMinFrom(rankedByCat.shoes, curShoes, 1);
+
+  const needOuter = effTemp <= 62 || ["rain", "snow", "wind"].some((k) => condLow.includes(k));
+  const curOuter = shortlistIds.filter((id) => byId.get(id)?.category === "outerwear").length;
+  if (needOuter && rankedByCat.outerwear?.length) ensureMinFrom(rankedByCat.outerwear, curOuter, 2);
+
+  return {
+    shortlist_item_ids: shortlistIds.slice(0, safeMax),
+    shortlist_note: String(aiRes.data?.shortlist_note || "").trim().slice(0, 240),
+    ai_source: provider,
+    ai_catalog_count: aiCatalogCount,
+    ai_catalog_mode: catalog.mode,
+    ai_warning: null,
+  };
+}
+
 export async function recommendOutfits({
   wardrobe = [],
   occasion = "",
@@ -1680,6 +2065,9 @@ export async function recommendOutfits({
   excludeSignatures = [],
   targetFormality = null,
   refinementFeedback = "",
+  shortlistItemIds = null,
+  visualSheets = null,
+  visualItemMap = null,
   env = {},
 }) {
   const todLabels = {
@@ -1713,6 +2101,10 @@ export async function recommendOutfits({
       trend_info: TREND_PROFILES[trend] || TREND_PROFILES.balanced,
       about_me_applied: false,
       used_profile_photo_vision: false,
+      used_garment_vision: false,
+      visual_item_count: 0,
+      visual_sheet_count: 0,
+      ai_visual_mode: "",
       cycled_all: false,
       effective_formality: effFormRounded,
       applied_feedback: parsedFb.summary,
@@ -1782,8 +2174,45 @@ export async function recommendOutfits({
   let aiCatalogCount = 0;
   let aiCatalogMode = "";
 
+  const validIds = new Set(
+    wardrobe.filter((it) => it && typeof it === "object" && String(it.id || "").trim()).map((it) => String(it.id).trim())
+  );
+  const parsedSheets = sanitizeVisualSheets(visualSheets);
+  const tagMap = sanitizeVisualItemMap(visualItemMap, validIds);
+  const hasGarmentVision = Boolean(apiKey && wardrobe.length && parsedSheets.length > 0);
+
   if (apiKey) {
-    const catalog = buildAiWardrobeCatalog(wardrobe, rankedByCat, anchorItemId, AI_CATALOG_FULL_LIMIT);
+    const restrictCandidates = new Set();
+    if (Array.isArray(shortlistItemIds)) {
+      for (const sid of shortlistItemIds) {
+        const s = String(sid || "").trim();
+        if (validIds.has(s)) restrictCandidates.add(s);
+      }
+    }
+    for (const tid of Object.keys(tagMap)) {
+      if (validIds.has(tid)) restrictCandidates.add(tid);
+    }
+    if (anchorItemId && validIds.has(String(anchorItemId).trim())) {
+      restrictCandidates.add(String(anchorItemId).trim());
+    }
+    let restrictIdsToUse = null;
+    if (restrictCandidates.size > 0) {
+      const byIdCheck = new Map(wardrobe.filter((it) => it && it.id).map((it) => [String(it.id).trim(), it]));
+      const rItems = [...restrictCandidates].map((rid) => byIdCheck.get(rid)).filter(Boolean);
+      const canComplete =
+        rItems.some((it) => it.category === "dresses") ||
+        (rItems.some(isBaseCapableTop) && rItems.some((it) => it.category === "bottoms"));
+      if (canComplete) restrictIdsToUse = restrictCandidates;
+    }
+
+    const catalog = buildAiWardrobeCatalog(
+      wardrobe,
+      rankedByCat,
+      anchorItemId,
+      AI_CATALOG_FULL_LIMIT,
+      restrictIdsToUse,
+      hasGarmentVision ? tagMap : null
+    );
     aiCatalogCount = catalog.lines.length;
     aiCatalogMode = catalog.mode;
     const trendObj = TREND_PROFILES[trend] || TREND_PROFILES.balanced;
@@ -1797,6 +2226,26 @@ export async function recommendOutfits({
     const excludeClause = excludedSigs.size
       ? `PreviouslyShownCoreSignatures=${JSON.stringify([...excludedSigs].sort().slice(0, 15))} (avoid repeating these exact core combinations unless no other wearable options exist).\n`
       : "";
+    let imageMappingBlock = "";
+    if (hasGarmentVision && hasPhotoVision) {
+      imageMappingBlock =
+        `Attached images: Image 1 is the user's optional reference photo (use strictly for constructive ` +
+        `skin-tone harmony, neckline balance, and drape — never comment negatively on appearance). ` +
+        `Images 2-${1 + parsedSheets.length} are labeled garment contact sheets showing actual photos ` +
+        `for WardrobeCatalog items tagged img=#01..#NN.\n`;
+    } else if (hasGarmentVision) {
+      imageMappingBlock =
+        `Attached images: Images 1-${parsedSheets.length} are labeled garment contact sheets showing ` +
+        `actual photos for WardrobeCatalog items tagged img=#01..#NN.\n`;
+    } else if (hasPhotoVision) {
+      imageMappingBlock =
+        "An optional reference photo of the user is attached — use it strictly as constructive visual context " +
+        "for flattering skin-tone harmony, collar/neckline balance, and silhouette/drape choices " +
+        "(never comment negatively on appearance).\n";
+    }
+    const rule6Visual = hasGarmentVision
+      ? "Inspect the attached labeled garment contact sheet photos (#01..#NN matching each catalog row's img=#XX tag) for actual collar/neck height, full-zip stand collars, hoods, bulk, drape, prints, and true colors before pairing pieces. "
+      : "";
     const prompt =
       `You are a personal fashion stylist curating ${safeLimit} distinct, complete, wearable outfits ` +
       "DIRECTLY from the user's real wardrobe catalog below.\n" +
@@ -1809,32 +2258,53 @@ export async function recommendOutfits({
       anchorClause +
       excludeClause +
       (aboutMeText ? `${aboutMeText}\n` : "") +
-      (hasPhotoVision
-        ? "An optional reference photo of the user is attached — use it strictly as constructive visual context " +
-          "for flattering skin-tone harmony, collar/neckline balance, and silhouette/drape choices " +
-          "(never comment negatively on appearance).\n"
-        : "") +
+      imageMappingBlock +
       "Strict selection rules:\n" +
       "1. ONLY use exact `id` values present in WardrobeCatalog below. Never invent or modify IDs.\n" +
-      "2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (strongly recommended <=58F or rainy/windy; avoid >=78F), and optional 1 accessory.\n" +
+      "2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (recommended <=58F or rainy/windy unless a warm Base + Hoodie/Fleece already covers dry 46-62F weather; avoid >=78F), and optional 1 accessory.\n" +
       "3. BASE LAYER REQUIRED, LAYER OPTIONAL: Every non-dress outfit MUST include a base-capable top (role=base, role=both, or role=solo). A role=midlayer top (sweater, hoodie, fleece, cardigan, overshirt, jacket, vest) is OPTIONAL and may ONLY be added as midlayer_top_id layered over a role=base or role=both base_top_id — NEVER as the sole top. Two-top layering is encouraged when Temp<=62F or for layered vibes (Outdoor & Earth-Tone Layers, Classic Smart & Layered). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a midlayer/jacket/coat as base_top_id.\n" +
       "4. Respect weather & formality: avoid shorts, open sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday (formality>=3) settings when better pieces exist. Avoid stiff collared dress shirts when formality<=2.5 or requested.\n" +
       `5. HONOR StyleVibeDirective & DIVERSIFY PALETTES: Actively prioritize WardrobeCatalog pieces matching StyleVibeDirective's TargetColors, TargetFits, TargetTags, and layering cues whenever available. Do NOT default to plain black/white/grey basics across all outfits unless Minimalist & Polished is selected or the closet lacks matching pieces. Vary color palettes and distinct pieces across the ${safeLimit} outfits, and explain in each stylist_note how the outfit delivers the weather, occasion, and chosen StyleVibe.\n` +
+      `6. COLLAR, HOOD & SILHOUETTE COMPATIBILITY: ${rule6Visual}` +
+      "A Base + Hoodie (or warm sweater/fleece) may stand alone WITHOUT an extra jacket in dry 46-62F weather. " +
+      "Roomy/open coats or relaxed jackets (overcoats, chore/field jackets, denim jackets, parkas) MAY layer over hoodies when the neckline sits cleanly, " +
+      "but NEVER stack a fitted high-neck, stand-collar, funnel-neck, or tight full-zip jacket over a hoodie when the collar and hood clash.\n" +
       `WardrobeCatalog (${aiCatalogCount} items, mode=${aiCatalogMode}):\n` +
       catalog.lines.join("\n") +
       "\nReturn ONLY valid JSON:\n" +
       '{"outfits":[{"item_ids":["exact-id-1","exact-id-2"],"base_top_id":"","midlayer_top_id":"","stylist_note":"2 crisp practical sentences explaining why these exact pieces work together for the weather, occasion, and vibe."}]}';
 
-    const aiRes = hasPhotoVision
-      ? await callAiWithError(
-          provider,
-          apiKey,
-          prompt,
-          parsedUserPhoto.data,
-          normalizeImageMime(parsedUserPhoto.mimeType),
-          { timeoutMs: 24000 }
-        )
-      : await callAiWithError(provider, apiKey, prompt, undefined, undefined, { timeoutMs: 20000 });
+    let aiRes;
+    if (hasPhotoVision && hasGarmentVision) {
+      aiRes = await callAiWithError(
+        provider,
+        apiKey,
+        prompt,
+        parsedUserPhoto.data,
+        normalizeImageMime(parsedUserPhoto.mimeType),
+        { timeoutMs: 28000, extraImages: parsedSheets }
+      );
+    } else if (hasGarmentVision) {
+      aiRes = await callAiWithError(
+        provider,
+        apiKey,
+        prompt,
+        parsedSheets[0][0],
+        normalizeImageMime(parsedSheets[0][1]),
+        { timeoutMs: 28000, extraImages: parsedSheets.length > 1 ? parsedSheets.slice(1) : null }
+      );
+    } else if (hasPhotoVision) {
+      aiRes = await callAiWithError(
+        provider,
+        apiKey,
+        prompt,
+        parsedUserPhoto.data,
+        normalizeImageMime(parsedUserPhoto.mimeType),
+        { timeoutMs: 24000 }
+      );
+    } else {
+      aiRes = await callAiWithError(provider, apiKey, prompt, undefined, undefined, { timeoutMs: 20000 });
+    }
 
     if (aiRes.data && Array.isArray(aiRes.data.outfits)) {
       const aiPicked = validateAndScoreAiOutfits(aiRes.data.outfits, {
@@ -2002,6 +2472,10 @@ export async function recommendOutfits({
     trend_info: TREND_PROFILES[trend] || TREND_PROFILES["balanced"],
     about_me_applied: Boolean(aboutMeText || hasPhotoVision),
     used_profile_photo_vision: Boolean(hasPhotoVision && aiSourceUsed),
+    used_garment_vision: Boolean(hasGarmentVision && aiSourceUsed),
+    visual_item_count: hasGarmentVision ? Object.keys(tagMap).length : 0,
+    visual_sheet_count: hasGarmentVision ? parsedSheets.length : 0,
+    ai_visual_mode: hasGarmentVision && aiSourceUsed ? "multi_turn_sheets" : "",
     cycled_all: cycledAll,
     effective_formality: effFormRounded,
     applied_feedback: parsedFb.summary,

@@ -78,6 +78,7 @@ from app.stylist.outfits import (
     generate_trend_tryon,
     generate_weekly_explore_looks,
     recommend_outfits,
+    shortlist_outfit_items,
     validate_person_photo,
 )
 from app.stylist.planning import (

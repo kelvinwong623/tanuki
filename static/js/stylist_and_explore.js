@@ -10,9 +10,10 @@ import {
   toDisplayTemp,
   toast,
 } from "./state.js";
-import { api, getActiveImageProvider, getAiPayload, hasEffectiveImageAi } from "./api_and_quota.js";
+import { api, getActiveImageProvider, getAiPayload, hasEffectiveImageAi, hasEffectiveTextAi } from "./api_and_quota.js";
 import { getSafeHttpUrl } from "./calendar_and_shopcheck.js";
 import { getAboutMeAiFields, normalizeItemColors } from "./color_and_items.js";
+import { buildGarmentContactSheets } from "./image_processing.js";
 import { inferTopLayerRole, isTopBaseLayer } from "../wardrobe_utils.js";
 import { capFirst, closeModal } from "./item_modal.js";
 import { persistSettingsOnly } from "./storage_sync.js";
@@ -162,18 +163,86 @@ function saveStylistRotation() {
 /**
  * Renders a flat editorial loading placeholder inside `#stylist-results` while fetching fresh outfits.
  * @param {string} [label="Styling outfits for your weather & occasion…"] - Progress message displayed to the user.
+ * @param {string} [sublabel="Checking your entire wardrobe for weather fit, formality, and color harmony."] - Supporting detail text.
  * @returns {void}
  */
-function renderStylistLoading(label = "Styling outfits for your weather & occasion…") {
+function renderStylistLoading(
+  label = "Styling outfits for your weather & occasion…",
+  sublabel = "Checking your entire wardrobe for weather fit, formality, and color harmony."
+) {
   const root = $("#stylist-results");
   if (!root) return;
   root.innerHTML = `
     <div class="empty-state" role="status" aria-live="polite" style="display:flex;flex-direction:column;align-items:center;gap:12px;">
       <div class="tanuki-save-spinner" aria-hidden="true"></div>
       <h3>${esc(label)}</h3>
-      <p>Checking your entire wardrobe for weather fit, formality, and color harmony.</p>
+      <p>${esc(sublabel)}</p>
     </div>
   `;
+}
+
+/**
+ * Executes Two-Turn Visual Outfit Selection when text/vision AI is active and wardrobe photos exist:
+ * Turn 1 (`POST /api/recommend-shortlist`) selects candidate garment IDs from compact JSON metadata;
+ * the browser packs compressed labeled JPEG contact sheets for those shortlisted items; Turn 2
+ * (`POST /api/recommend`) sends the sheets alongside the full light wardrobe for visual collar/hood
+ * inspection and final curation. Gracefully falls back to single-turn `POST /api/recommend` when
+ * offline, without photos, or if Turn 1 returns no valid shortlist.
+ * @param {object} params - Recommendation request inputs.
+ * @param {Record<string, any>} params.payloadBase - Base JSON payload matching `/api/recommend`.
+ * @param {function(string, string=): void} [params.onProgress] - Optional progress status updater.
+ * @returns {Promise<Record<string, any>>} API response payload with optional `full_catalog_count`.
+ */
+async function requestStylistRecommendations({ payloadBase, onProgress }) {
+  const hasAnyPhoto = state.wardrobe.some((i) => i && typeof i.image_data === "string" && i.image_data.trim());
+  if (hasEffectiveTextAi() && hasAnyPhoto) {
+    if (typeof onProgress === "function") {
+      onProgress(
+        "Step 1/2 · Selecting candidate pieces from closet…",
+        "Scanning your full wardrobe metadata for weather, occasion, and style vibe."
+      );
+    }
+    let shortlistRes = null;
+    try {
+      shortlistRes = await api("/api/recommend-shortlist", {
+        method: "POST",
+        body: JSON.stringify({ ...payloadBase, max_items: 18 }),
+      });
+    } catch {
+      shortlistRes = null;
+    }
+
+    const ids = Array.isArray(shortlistRes?.shortlist_item_ids) ? shortlistRes.shortlist_item_ids : [];
+    if (ids.length > 0 && !shortlistRes?.quota_exceeded) {
+      const byId = new Map(state.wardrobe.map((i) => [String(i.id), i]));
+      const shortlistItems = ids.map((id) => byId.get(String(id))).filter(Boolean);
+      if (typeof onProgress === "function") {
+        onProgress(
+          `Step 2/2 · Inspecting photos of ${shortlistItems.length} shortlisted pieces…`,
+          "Checking collars, hoods, layering bulk, and color tones before building outfits."
+        );
+      }
+      const { sheets, itemMap } = await buildGarmentContactSheets(shortlistItems);
+      const data = await api("/api/recommend", {
+        method: "POST",
+        body: JSON.stringify({
+          ...payloadBase,
+          shortlist_item_ids: ids,
+          visual_sheets: sheets,
+          visual_item_map: itemMap,
+        }),
+      });
+      return {
+        ...data,
+        full_catalog_count: shortlistRes.ai_catalog_count || data.ai_catalog_count || 0,
+      };
+    }
+  }
+
+  return await api("/api/recommend", {
+    method: "POST",
+    body: JSON.stringify(payloadBase),
+  });
 }
 
 /**
@@ -240,9 +309,8 @@ export async function generateOutfits({ isRestyle = false } = {}) {
       saveStylistRotation();
     }
     const lightWardrobe = buildLightWardrobe(state.wardrobe);
-    const data = await api("/api/recommend", {
-      method: "POST",
-      body: JSON.stringify({
+    const data = await requestStylistRecommendations({
+      payloadBase: {
         wardrobe: lightWardrobe,
         occasion,
         temp_f: tempF,
@@ -256,7 +324,8 @@ export async function generateOutfits({ isRestyle = false } = {}) {
         exclude_signatures: state.seenStylistSignatures,
         ...getAiPayload(),
         ...getAboutMeAiFields({ includePhoto: true }),
-      }),
+      },
+      onProgress: (label, sublabel) => renderStylistLoading(label, sublabel),
     });
 
     state.activeRefinementFeedback = data.applied_feedback || refinementFeedback;
@@ -268,6 +337,11 @@ export async function generateOutfits({ isRestyle = false } = {}) {
       selection_source: o.selection_source || (data.selection_mode === "ai" ? "ai" : "rules"),
       ai_catalog_count: data.ai_catalog_count || 0,
       ai_catalog_mode: data.ai_catalog_mode || "",
+      used_garment_vision: Boolean(data.used_garment_vision),
+      visual_item_count: data.visual_item_count || 0,
+      visual_sheet_count: data.visual_sheet_count || 0,
+      ai_visual_mode: data.ai_visual_mode || "",
+      full_catalog_count: data.full_catalog_count || data.ai_catalog_count || 0,
       items: o.items.map((it) => byId.get(it.id) || it),
       swap_options: Object.fromEntries(
         Object.entries(o.swap_options || {}).map(([cat, alts]) => [
@@ -355,9 +429,8 @@ export async function generateSurpriseOutfit() {
       ? anchorPool[Math.floor(Math.random() * anchorPool.length)].id
       : null;
 
-    const data = await api("/api/recommend", {
-      method: "POST",
-      body: JSON.stringify({
+    const data = await requestStylistRecommendations({
+      payloadBase: {
         wardrobe: shuffledWardrobe,
         occasion: randOcc,
         temp_f: randTempF,
@@ -367,12 +440,21 @@ export async function generateSurpriseOutfit() {
         limit: 3,
         ...getAiPayload(),
         ...getAboutMeAiFields({ includePhoto: true }),
-      }),
+      },
+      onProgress: (label, sublabel) => renderStylistLoading(label, sublabel),
     });
 
     const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
     const mapped = (data.outfits || []).map((o) => ({
       ...o,
+      selection_source: o.selection_source || (data.selection_mode === "ai" ? "ai" : "rules"),
+      ai_catalog_count: data.ai_catalog_count || 0,
+      ai_catalog_mode: data.ai_catalog_mode || "",
+      used_garment_vision: Boolean(data.used_garment_vision),
+      visual_item_count: data.visual_item_count || 0,
+      visual_sheet_count: data.visual_sheet_count || 0,
+      ai_visual_mode: data.ai_visual_mode || "",
+      full_catalog_count: data.full_catalog_count || data.ai_catalog_count || 0,
       items: o.items.map((it) => byId.get(it.id) || it),
       swap_options: Object.fromEntries(
         Object.entries(o.swap_options || {}).map(([cat, alts]) => [
@@ -527,10 +609,14 @@ export function renderStylistResults() {
           </div>`
         : "";
       const isAiCurated = outfit.selection_source === "ai";
-      const curationTitle = isAiCurated
+      const isVisualAi = Boolean(isAiCurated && outfit.used_garment_vision);
+      const scannedTotal = outfit.full_catalog_count || outfit.ai_catalog_count || 0;
+      const curationTitle = isVisualAi
+        ? `Scanned ${scannedTotal} closet pieces and visually inspected ${outfit.visual_item_count || 0} photos across ${outfit.visual_sheet_count || 1} contact sheet${outfit.visual_sheet_count === 1 ? "" : "s"}`
+        : isAiCurated
         ? `Picked directly by AI${outfit.ai_catalog_count ? ` from ${outfit.ai_catalog_count} closet pieces${outfit.ai_catalog_mode === "filtered_subset" ? " (filtered subset)" : ""}` : ""}`
         : "Matched by built-in rules (offline / fallback)";
-      const curationBadgeHtml = `<span class="outfit-source-badge ${isAiCurated ? "is-ai" : "is-rules"}" title="${esc(curationTitle)}">${isAiCurated ? "AI Curated" : "Rule Matched"}</span>`;
+      const curationBadgeHtml = `<span class="outfit-source-badge ${isAiCurated ? "is-ai" : "is-rules"}${isVisualAi ? " is-visual" : ""}" title="${esc(curationTitle)}">${isVisualAi ? "AI Curated · Visual" : isAiCurated ? "AI Curated" : "Rule Matched"}</span>`;
       return `
       <article class="outfit-card" data-outfit-idx="${oIdx}">
         <div class="outfit-collage-plate${hasManyPieces ? " has-many-pieces" : ""}">

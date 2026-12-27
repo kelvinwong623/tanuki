@@ -42,6 +42,7 @@ export {
   generateWeeklyExploreLooks,
   normalizeAboutMe,
   recommendOutfits,
+  shortlistOutfitItems,
   validatePersonPhoto,
 } from "./stylist/outfits.js";
 

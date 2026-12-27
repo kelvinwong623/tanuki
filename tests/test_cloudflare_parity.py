@@ -1570,6 +1570,200 @@ console.log("CF_FORMALITY_RESTYLE_PARITY_OK");
         self.assertEqual(proc.returncode, 0, msg=f"CF formality/restyle parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("CF_FORMALITY_RESTYLE_PARITY_OK", proc.stdout)
 
+    def test_cf_multi_turn_shortlist_visual_sheets_and_hoodie_parity(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        ai_url = (ROOT / "functions" / "_lib" / "ai_stylist.js").as_uri()
+        router_url = (ROOT / "functions" / "api" / "[[path]].js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ recommendOutfits, shortlistOutfitItems }} from {json.dumps(ai_url)};
+import {{ onRequest }} from {json.dumps(router_url)};
+
+const TINY_B64 = {json.dumps(TINY_PNG_B64)};
+const TINY_URL = {json.dumps(TINY_DATA_URL)};
+const wardrobe = [
+  {{ id: "ls-1", category: "tops", name: "Charcoal Long-Sleeve T-Shirt", subcategory: "T-Shirt", layer_role: "base", primary_color: "Charcoal", primary_hex: "#3F3F46", fabric: "Cotton", fit: "Regular", formality: 2, seasons: ["spring", "fall", "winter"], temp_min_f: 45, temp_max_f: 78, style_tags: ["casual"] }},
+  {{ id: "t-2", category: "tops", name: "Ivory Tee", subcategory: "T-Shirt", layer_role: "base", primary_color: "Ivory", primary_hex: "#F5F0E6", fabric: "Cotton", fit: "Regular", formality: 2, seasons: ["spring", "fall", "winter"], temp_min_f: 45, temp_max_f: 88, style_tags: ["minimal"] }},
+  {{ id: "hd-1", category: "tops", name: "Olive Heavyweight Hoodie", subcategory: "Hoodie / Sweatshirt", layer_role: "midlayer", primary_color: "Olive", primary_hex: "#556B2F", fabric: "Fleece", fit: "Relaxed", formality: 1, seasons: ["fall", "winter"], temp_min_f: 38, temp_max_f: 68, style_tags: ["casual", "layered"] }},
+  {{ id: "b-1", category: "bottoms", name: "Charcoal Chinos", subcategory: "Chinos", primary_color: "Charcoal", primary_hex: "#3F3F46", fabric: "Cotton", fit: "Straight", formality: 2, seasons: ["spring", "fall", "winter"], temp_min_f: 32, temp_max_f: 78, style_tags: ["casual"] }},
+  {{ id: "b-2", category: "bottoms", name: "Indigo Straight Jeans", subcategory: "Straight Jeans", primary_color: "Navy", primary_hex: "#1E3A5F", fabric: "Denim", fit: "Straight", formality: 2, seasons: ["spring", "fall", "winter"], temp_min_f: 32, temp_max_f: 78, style_tags: ["casual"] }},
+  {{ id: "out-zip", category: "outerwear", name: "Black High-Neck Full-Zip Jacket", subcategory: "Field / Utility Jacket", primary_color: "Black", primary_hex: "#18181B", fabric: "Nylon", fit: "Slim", formality: 2, seasons: ["fall", "winter"], temp_min_f: 38, temp_max_f: 64, style_tags: ["street"] }},
+  {{ id: "out-coat", category: "outerwear", name: "Camel Wool Overcoat", subcategory: "Overcoat", primary_color: "Camel", primary_hex: "#C19A6B", fabric: "Wool", fit: "Relaxed", formality: 3, seasons: ["fall", "winter"], temp_min_f: 28, temp_max_f: 60, style_tags: ["classic", "layered"] }},
+  {{ id: "s-1", category: "shoes", name: "Espresso Boots", subcategory: "Chelsea Boots", primary_color: "Espresso", primary_hex: "#3D2B1F", fabric: "Leather", fit: "", formality: 2, seasons: ["fall", "winter"], temp_min_f: 28, temp_max_f: 75, style_tags: ["casual"] }},
+];
+
+// 1) Hoodie + high-neck full-zip collar clash parity (dry 52F cloudy)
+const zipOnlyRules = await recommendOutfits({{
+  wardrobe: wardrobe.filter((i) => i.id !== "out-coat"),
+  occasion: "Casual Coffee",
+  tempF: 52,
+  condition: "cloudy",
+  limit: 3,
+}});
+assert.equal(zipOnlyRules.outfits[0].selection_source, "rules");
+const soloHoodieIdx = zipOnlyRules.outfits.findIndex(
+  (o) => o.item_ids.includes("hd-1") && !o.item_ids.includes("out-zip")
+);
+assert.ok(soloHoodieIdx >= 0);
+const clashIdx = zipOnlyRules.outfits.findIndex(
+  (o) => o.item_ids.includes("hd-1") && o.item_ids.includes("out-zip")
+);
+assert.ok(clashIdx === -1 || soloHoodieIdx < clashIdx);
+
+const anchoredHoodie = await recommendOutfits({{
+  wardrobe: wardrobe.filter((i) => i.id !== "out-coat"),
+  occasion: "Casual Coffee",
+  tempF: 52,
+  condition: "cloudy",
+  anchorItemId: "hd-1",
+  limit: 2,
+}});
+assert.ok(anchoredHoodie.outfits[0].item_ids.includes("hd-1"));
+assert.ok(!anchoredHoodie.outfits[0].item_ids.includes("out-zip"));
+
+// 2) Auth gate on POST /api/recommend-shortlist
+const mockMap = new Map();
+const mockKv = {{
+  async get(k, type) {{
+    if (!mockMap.has(k)) return null;
+    const v = mockMap.get(k);
+    return type === "json" ? JSON.parse(v) : v;
+  }},
+  async put(k, v) {{ mockMap.set(k, String(v)); }},
+  async delete(k) {{ mockMap.delete(k); }},
+  async list() {{ return {{ keys: [...mockMap.keys()].map((name) => ({{ name }})), list_complete: true }}; }},
+}};
+const env = {{
+  ADMIN_EMAILS: "admin@example.test",
+  PAID_TIER_EMAILS: "paid@example.test",
+  GEMINI_FREE_API_KEY: "CF-FREE-MULTI-TURN-KEY",
+  OWNER_WEEKLY_SCAN_LIMIT: "10",
+  USAGE_QUOTA_KV: mockKv,
+}};
+
+const rBlocked = await onRequest({{
+  request: new Request("https://example.test/api/recommend-shortlist", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Tanuki-User-Email": "stranger@example.com" }},
+    body: JSON.stringify({{ wardrobe }}),
+  }}),
+  env,
+}});
+assert.equal(rBlocked.status, 403);
+
+// 3) Full 2-turn KV flow: Turn 1 shortlist does NOT increment scans_used; Turn 2 increments to 1
+const origFetch = globalThis.fetch;
+const capturedParts = [];
+try {{
+  globalThis.fetch = async (_url, init = {{}}) => {{
+    const bodyObj = JSON.parse(String(init.body || "{{}}"));
+    const parts = bodyObj?.contents?.[0]?.parts || [];
+    capturedParts.push(parts);
+    const txt = String(parts[0]?.text || "");
+    if (txt.includes("Turn 1 of 2 — Candidate Shortlist")) {{
+      return new Response(JSON.stringify({{
+        candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{
+          item_ids: ["ghost-id", "hd-1", "ls-1"],
+          shortlist_note: "Picked olive hoodie and charcoal base.",
+        }}) }}] }} }}],
+      }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+    }}
+    return new Response(JSON.stringify({{
+      candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{
+        outfits: [{{
+          item_ids: ["ls-1", "hd-1", "b-1", "s-1"],
+          base_top_id: "ls-1",
+          midlayer_top_id: "hd-1",
+          stylist_note: "Skipped high-neck full-zip after inspecting contact sheet.",
+        }}],
+      }}) }}] }} }}],
+    }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+  }};
+
+  const r1 = await onRequest({{
+    request: new Request("https://example.test/api/recommend-shortlist", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Tanuki-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ wardrobe, occasion: "Casual Coffee", temp_f: 52, condition: "cloudy", max_items: 8 }}),
+    }}),
+    env,
+  }});
+  assert.equal(r1.status, 200);
+  const j1 = await r1.json();
+  assert.equal(j1.quota.scans_used, 0);
+  assert.ok(j1.shortlist_item_ids.includes("hd-1"));
+  assert.ok(!j1.shortlist_item_ids.includes("ghost-id"));
+  assert.ok(j1.shortlist_item_ids.includes("s-1"));
+  assert.equal(j1.shortlist_item_ids.length, 8);
+
+  const sheetMap = [{{ tag: "#01", id: "ls-1" }}, {{ tag: "#02", id: "hd-1" }}, {{ tag: "#03", id: "out-zip" }}];
+  const r2 = await onRequest({{
+    request: new Request("https://example.test/api/recommend", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Tanuki-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{
+        wardrobe,
+        occasion: "Casual Coffee",
+        temp_f: 52,
+        condition: "cloudy",
+        limit: 1,
+        shortlist_item_ids: j1.shortlist_item_ids,
+        visual_sheets: [TINY_URL, TINY_URL],
+        visual_item_map: sheetMap,
+      }}),
+    }}),
+    env,
+  }});
+  assert.equal(r2.status, 200);
+  const j2 = await r2.json();
+  assert.equal(j2.used_garment_vision, true);
+  assert.equal(j2.visual_item_count, 3);
+  assert.equal(j2.visual_sheet_count, 2);
+  assert.equal(j2.ai_visual_mode, "multi_turn_sheets");
+  assert.equal(j2.ai_catalog_mode, "shortlist");
+  assert.equal(j2.quota.scans_used, 1);
+  assert.equal(capturedParts[1].length, 3); // text + 2 sheets
+  assert.equal(capturedParts[1][1].inline_data.data, TINY_B64);
+  assert.ok(capturedParts[1][0].text.includes("img=#01 |"));
+  assert.ok(capturedParts[1][0].text.includes("COLLAR, HOOD & SILHOUETTE COMPATIBILITY"));
+
+  // Turn 2 with user_photo_data + visual_sheets sends photo + sheet as inline_data parts
+  capturedParts.length = 0;
+  const rBoth = await recommendOutfits({{
+    wardrobe,
+    occasion: "Casual Coffee",
+    tempF: 52,
+    condition: "cloudy",
+    limit: 1,
+    geminiApiKey: "direct-key",
+    aboutMe: {{ use_photo_for_stylist: true }},
+    userPhotoData: TINY_URL,
+    shortlistItemIds: ["ls-1", "hd-1", "b-1", "s-1"],
+    visualSheets: [TINY_URL],
+    visualItemMap: sheetMap,
+  }});
+  assert.equal(rBoth.used_profile_photo_vision, true);
+  assert.equal(rBoth.used_garment_vision, true);
+  assert.equal(capturedParts[0].length, 3); // text + user photo + 1 sheet
+  assert.ok(capturedParts[0][0].text.includes("Image 1 is the user's optional reference photo"));
+}} finally {{
+  globalThis.fetch = origFetch;
+}}
+console.log("CF_MULTI_TURN_VISUAL_PARITY_OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"CF multi-turn visual parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("CF_MULTI_TURN_VISUAL_PARITY_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

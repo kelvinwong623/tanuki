@@ -25,6 +25,7 @@ from app.ai_stylist import (
     plan_trip_packing,
     recommend_outfits,
     shop_fit_check,
+    shortlist_outfit_items,
     suggest_wardrobe_additions,
     validate_person_photo,
     verify_ai_api_key,
@@ -113,6 +114,7 @@ def handle_post_request(handler: Any) -> None:
             "/api/match-outfit-photo",
             "/api/shop-fit-check",
             "/api/studio-photo",
+            "/api/recommend-shortlist",
             "/api/recommend",
             "/api/trip-plan",
             "/api/suggest-pieces",
@@ -720,6 +722,88 @@ def handle_post_request(handler: Any) -> None:
             handler._send_json(200, payload)
             return
 
+        if path == "/api/recommend-shortlist":
+            wardrobe = body.get("wardrobe") or []
+            if not isinstance(wardrobe, list):
+                handler._send_json(400, {"error": "Wardrobe must be a list of items."})
+                return
+            eff_keys = _resolve_effective_ai_keys(body, access, handler.headers, purpose="vision")
+            email = str(access.get("email") or "")
+            if eff_keys.get("quota_exceeded"):
+                handler._send_json(
+                    200,
+                    {
+                        "shortlist_item_ids": [],
+                        "shortlist_note": "",
+                        "ai_source": None,
+                        "ai_catalog_count": 0,
+                        "ai_catalog_mode": "",
+                        "quota_exceeded": True,
+                        "ai_warning": eff_keys.get("quota_warning"),
+                        "quota": get_user_usage(email, access),
+                    },
+                )
+                return
+            shortlist_fn = _resolve_server_attr("shortlist_outfit_items", shortlist_outfit_items)
+            raw_temp = body.get("temp_f", 68)
+            try:
+                safe_temp_f = int(round(float(raw_temp))) if raw_temp not in (None, "") else 68
+            except (TypeError, ValueError):
+                safe_temp_f = 68
+            raw_limit = body.get("limit", 3)
+            try:
+                safe_limit = max(1, min(10, int(round(float(raw_limit))))) if raw_limit not in (None, "") else 3
+            except (TypeError, ValueError):
+                safe_limit = 3
+            raw_max = body.get("max_items", 18)
+            try:
+                safe_max_items = max(6, min(24, int(round(float(raw_max))))) if raw_max not in (None, "") else 18
+            except (TypeError, ValueError):
+                safe_max_items = 18
+            raw_excl = body.get("exclude_signatures")
+            exclude_signatures = [str(s) for s in raw_excl] if isinstance(raw_excl, list) else []
+            raw_tf = body.get("target_formality")
+            target_formality: Optional[float] = None
+            if raw_tf not in (None, "") and not isinstance(raw_tf, bool):
+                try:
+                    parsed_tf = float(raw_tf)
+                    if parsed_tf == parsed_tf and parsed_tf not in (float("inf"), float("-inf")) and parsed_tf >= 1.0:
+                        target_formality = max(1.0, min(5.0, parsed_tf))
+                except (TypeError, ValueError):
+                    target_formality = None
+            refinement_feedback = str(body.get("refinement_feedback") or "").strip()[:280]
+            result = shortlist_fn(
+                wardrobe=wardrobe,
+                occasion=str(body.get("occasion", "")),
+                temp_f=safe_temp_f,
+                condition=str(body.get("condition", "mild")),
+                trend=str(body.get("trend", "balanced")),
+                anchor_item_id=body.get("anchor_item_id") or None,
+                limit=safe_limit,
+                gemini_api_key=eff_keys["gemini_api_key"],
+                time_of_day=str(body.get("time_of_day", "all_day")),
+                ai_provider=str(body.get("ai_provider", "")),
+                openai_api_key=eff_keys["openai_api_key"],
+                claude_api_key=eff_keys["claude_api_key"],
+                about_me=body.get("about_me") if isinstance(body.get("about_me"), dict) else None,
+                exclude_signatures=exclude_signatures,
+                target_formality=target_formality,
+                refinement_feedback=refinement_feedback,
+                max_items=safe_max_items,
+            )
+            if eff_keys["using_owner_key"]:
+                result = _redact_secrets(result, server_secret_list)
+            warn = str(result.get("ai_warning") or "")
+            if eff_keys.get("used_owner_free_vision") and warn and FREE_TIER_EXHAUSTED_RE.search(warn):
+                result["free_tier_exhausted"] = True
+                result["ai_warning"] = FREE_TIER_EXHAUSTED_MSG
+                result["quota"] = record_user_usage(email, access, free_tier_hits_delta=1)
+            else:
+                # Turn 2 (/api/recommend) charges the single weekly scan counter to avoid double charging.
+                result["quota"] = get_user_usage(email, access)
+            handler._send_json(200, result)
+            return
+
         if path == "/api/recommend":
             wardrobe = body.get("wardrobe") or []
             if not isinstance(wardrobe, list):
@@ -749,6 +833,12 @@ def handle_post_request(handler: Any) -> None:
                 except (TypeError, ValueError):
                     target_formality = None
             refinement_feedback = str(body.get("refinement_feedback") or "").strip()[:280]
+            raw_shortlist = body.get("shortlist_item_ids")
+            shortlist_item_ids = [str(s) for s in raw_shortlist] if isinstance(raw_shortlist, list) else None
+            raw_sheets = body.get("visual_sheets")
+            visual_sheets = raw_sheets if isinstance(raw_sheets, list) else None
+            raw_map = body.get("visual_item_map")
+            visual_item_map = raw_map if isinstance(raw_map, (list, dict)) else None
             result = rec_fn(
                 wardrobe=wardrobe,
                 occasion=str(body.get("occasion", "")),
@@ -767,6 +857,9 @@ def handle_post_request(handler: Any) -> None:
                 exclude_signatures=exclude_signatures,
                 target_formality=target_formality,
                 refinement_feedback=refinement_feedback,
+                shortlist_item_ids=shortlist_item_ids,
+                visual_sheets=visual_sheets,
+                visual_item_map=visual_item_map,
             )
             if eff_keys["using_owner_key"]:
                 result = _redact_secrets(result, server_secret_list)

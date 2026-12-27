@@ -19,6 +19,7 @@ import {
   planTripPacking,
   recommendOutfits,
   shopFitCheck,
+  shortlistOutfitItems,
   suggestWardrobeAdditions,
   validatePersonPhoto,
   verifyAiApiKey,
@@ -49,6 +50,7 @@ const PROTECTED_AI_POST_PATHS = new Set([
   "/api/match-outfit-photo",
   "/api/shop-fit-check",
   "/api/studio-photo",
+  "/api/recommend-shortlist",
   "/api/recommend",
   "/api/trip-plan",
   "/api/suggest-pieces",
@@ -696,6 +698,82 @@ export async function handlePostRequest({ path, request, env }) {
     return await handleShopFitCheckRoute({ body, access, request, env, serverKeyList });
   }
 
+  if (path === "/api/recommend-shortlist") {
+    const wardrobe = body.wardrobe || [];
+    if (!Array.isArray(wardrobe)) {
+      return jsonResponse(400, { error: "Wardrobe must be a list of items." });
+    }
+    const effKeys = await resolveEffectiveAiKeys(body, access, request, env, "vision");
+    if (effKeys.quota_exceeded) {
+      return jsonResponse(200, {
+        shortlist_item_ids: [],
+        shortlist_note: "",
+        ai_source: null,
+        ai_catalog_count: 0,
+        ai_catalog_mode: "",
+        quota_exceeded: true,
+        ai_warning: effKeys.quota_warning,
+        quota: await getUserUsage(access.email, access, env),
+      });
+    }
+    const rawTemp = Number(body.temp_f ?? 68);
+    const safeTempF = Number.isFinite(rawTemp) && body.temp_f !== "" && body.temp_f !== null ? Math.round(rawTemp) : 68;
+    const rawLimit = Number(body.limit ?? 3);
+    const safeLimit =
+      Number.isFinite(rawLimit) && body.limit !== "" && body.limit !== null
+        ? Math.max(1, Math.min(10, Math.round(rawLimit)))
+        : 3;
+    const rawMax = Number(body.max_items ?? 18);
+    const safeMaxItems =
+      Number.isFinite(rawMax) && body.max_items !== "" && body.max_items !== null
+        ? Math.max(6, Math.min(24, Math.round(rawMax)))
+        : 18;
+    const excludeSignatures = Array.isArray(body.exclude_signatures)
+      ? body.exclude_signatures.map((s) => String(s || ""))
+      : [];
+    const rawTf = body.target_formality;
+    const parsedTf =
+      rawTf !== null && rawTf !== undefined && rawTf !== "" && typeof rawTf !== "boolean"
+        ? Number(rawTf)
+        : NaN;
+    const targetFormality =
+      Number.isFinite(parsedTf) && parsedTf >= 1 ? Math.max(1, Math.min(5, parsedTf)) : null;
+    const refinementFeedback = String(body.refinement_feedback || "").trim().slice(0, 280);
+    let result = await shortlistOutfitItems({
+      wardrobe,
+      occasion: String(body.occasion || ""),
+      tempF: safeTempF,
+      condition: String(body.condition || "mild"),
+      trend: String(body.trend || "balanced"),
+      anchorItemId: body.anchor_item_id || null,
+      limit: safeLimit,
+      geminiApiKey: effKeys.gemini_api_key,
+      aiProvider: String(body.ai_provider || ""),
+      openaiApiKey: effKeys.openai_api_key,
+      claudeApiKey: effKeys.claude_api_key,
+      timeOfDay: String(body.time_of_day || "all_day"),
+      aboutMe:
+        body.about_me && typeof body.about_me === "object" && !Array.isArray(body.about_me)
+          ? body.about_me
+          : null,
+      excludeSignatures,
+      targetFormality,
+      refinementFeedback,
+      maxItems: safeMaxItems,
+    });
+    if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
+    const warn = String(result.ai_warning || "");
+    if (effKeys.used_owner_free_vision && warn && FREE_TIER_EXHAUSTED_RE.test(warn)) {
+      result.free_tier_exhausted = true;
+      result.ai_warning = FREE_TIER_EXHAUSTED_MSG;
+      result.quota = await recordUserUsage(access.email, access, { freeTierHitsDelta: 1 }, env);
+    } else {
+      // Turn 2 (/api/recommend) charges the single weekly scan counter to avoid double charging.
+      result.quota = await getUserUsage(access.email, access, env);
+    }
+    return jsonResponse(200, result);
+  }
+
   if (path === "/api/recommend") {
     const wardrobe = body.wardrobe || [];
     if (!Array.isArray(wardrobe)) {
@@ -720,6 +798,14 @@ export async function handlePostRequest({ path, request, env }) {
     const targetFormality =
       Number.isFinite(parsedTf) && parsedTf >= 1 ? Math.max(1, Math.min(5, parsedTf)) : null;
     const refinementFeedback = String(body.refinement_feedback || "").trim().slice(0, 280);
+    const shortlistItemIds = Array.isArray(body.shortlist_item_ids)
+      ? body.shortlist_item_ids.map((s) => String(s || ""))
+      : null;
+    const visualSheets = Array.isArray(body.visual_sheets) ? body.visual_sheets : null;
+    const visualItemMap =
+      body.visual_item_map && (Array.isArray(body.visual_item_map) || typeof body.visual_item_map === "object")
+        ? body.visual_item_map
+        : null;
     let result = await recommendOutfits({
       wardrobe,
       occasion: String(body.occasion || ""),
@@ -741,6 +827,9 @@ export async function handlePostRequest({ path, request, env }) {
       excludeSignatures,
       targetFormality,
       refinementFeedback,
+      shortlistItemIds,
+      visualSheets,
+      visualItemMap,
       env,
     });
     if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);

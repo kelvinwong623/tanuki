@@ -50,6 +50,7 @@ from app.ai_stylist import (  # noqa: E402, F401
     plan_trip_packing,
     recommend_outfits,
     shop_fit_check,
+    shortlist_outfit_items,
     suggest_wardrobe_additions,
     validate_person_photo,
     verify_ai_api_key,

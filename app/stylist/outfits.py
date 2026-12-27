@@ -93,6 +93,73 @@ def _is_sleeveless_top(item: Dict[str, Any]) -> bool:
     return bool(re.search(r"\b(tank|camisole|sleeveless|halter|tube\s+top)\b", text))
 
 
+def _is_hooded_garment(item: Dict[str, Any]) -> bool:
+    """Return whether a wardrobe item is a hoodie or hooded garment.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        ``True`` when the garment's name or subcategory indicates a hoodie or hood.
+    """
+    text = f"{item.get('name', '')} {item.get('subcategory', '')}".lower()
+    return bool(re.search(r"\b(hoodies?|hooded)\b", text))
+
+
+def _is_high_neck_or_zip_collar_outer(item: Dict[str, Any]) -> bool:
+    """Return whether an outerwear piece has a high/stand or fitted full-zip collar likely to clash with a hood.
+
+    Roomy coats (overcoats, trench coats, parkas, puffers, and oversized fits) are generally
+    compatible over hoodies, whereas fitted high-neck, funnel-neck, mock-neck, stand-collar,
+    track-jacket, quarter-zip, half-zip, and non-roomy full-zip jackets clash with hoods.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        ``True`` when the outerwear piece is likely to bunch or clash over a hooded garment.
+    """
+    if item.get("category") != "outerwear":
+        return False
+    tags_str = " ".join(str(t) for t in (item.get("style_tags") or []))
+    fit_low = str(item.get("fit") or "").strip().lower()
+    text = f"{item.get('name', '')} {item.get('subcategory', '')} {tags_str} {fit_low}".lower()
+    is_roomy_coat = (
+        bool(re.search(r"\b(overcoat|trench|parka|puffer)\b", text))
+        or fit_low == "oversized"
+        or "oversized" in text
+    )
+    if re.search(
+        r"\b(high[\s-]?neck|funnel[\s-]?neck|mock[\s-]?neck|stand[\s-]?collar|turtleneck|track\s+jacket|quarter[\s-]?zip|half[\s-]?zip)\b",
+        text,
+    ):
+        return not bool(re.search(r"\b(overcoat|trench)\b", text))
+    if re.search(r"\b(full[\s-]?zip|zip[\s-]?up)\b", text):
+        return not is_roomy_coat
+    return False
+
+
+def _has_warm_layered_tops(items: List[Dict[str, Any]]) -> bool:
+    """Return whether an outfit has a valid two-top pairing including a hoodie or warm midlayer.
+
+    Args:
+        items: List of garment dictionaries forming a candidate outfit.
+
+    Returns:
+        ``True`` when two compatible layered tops include a hoodie, sweatshirt, fleece,
+        sweater, wool, cashmere, or knit piece.
+    """
+    tops = [i for i in items if i.get("category") == "tops"]
+    if len(tops) < 2 or not _is_valid_top_layer_pair(tops[0], tops[1]):
+        return False
+    warm_kws = ("hoodie", "sweatshirt", "fleece", "sweater", "wool", "cashmere", "knit")
+    return any(
+        _is_hooded_garment(t)
+        or any(k in f"{t.get('name', '')} {t.get('subcategory', '')} {t.get('fabric', '')}".lower() for k in warm_kws)
+        for t in tops
+    )
+
+
 _MIDLAYER_KEYWORDS = (
     "jacket",
     "coat",
@@ -818,10 +885,16 @@ def _score_weather_fit(
         if any(_is_sleeveless_top(i) for i in items):
             score -= 3.0 if has_outer else 8.0
 
+    is_wet_or_windy = any(k in cond for k in ("rain", "snow", "wind"))
     if eff_temp <= 58:
         if has_outer:
             score += 3.5
             tips.append(f"Thermal Layering: Outerwear included for {temp_f}°F temperatures.")
+        elif _has_warm_layered_tops(items) and eff_temp >= 46 and not is_wet_or_windy:
+            score += 1.5
+            tips.append(
+                "Hoodie / Midlayer Warmth: Layered base and warm top handle cool dry weather without forcing an extra jacket."
+            )
         else:
             score -= 5.0
         if eff_temp <= 55 and any(
@@ -959,7 +1032,10 @@ def _score_proportion_texture(items: List[Dict[str, Any]]) -> Tuple[float, List[
         score += 2.0
         tips.append("Texture Contrast: Mixing materials (e.g., denim, knit, leather, cotton) adds visual richness.")
 
-    return (round(min(10.0, score), 1), tips)
+    if outer and any(_is_hooded_garment(t) for t in tops) and _is_high_neck_or_zip_collar_outer(outer):
+        score -= 6.5
+
+    return (round(max(0.0, min(10.0, score)), 1), tips)
 
 
 def _score_trend_fit(items: List[Dict[str, Any]], trend_key: str) -> Tuple[float, List[str]]:
@@ -1397,8 +1473,23 @@ def _build_scored_outfit_candidates(
     # Stage 2: Attach top outer/shoe/accessory layers without truncating tops.
     candidates: List[List[Dict[str, Any]]] = []
     if selected_cores:
+        is_rain_or_snow = "rain" in cond_low or "snow" in cond_low
+        is_windy = "wind" in cond_low
         for core in selected_cores:
-            for outer, shoe, acc in itertools.product(outer_choices[:4], shoe_choices[:3], acc_choices[:2]):
+            core_outer_choices = list(outer_choices[:4])
+            if (
+                (not anchor_item or anchor_item.get("category") != "outerwear")
+                and None not in core_outer_choices
+                and any(_is_hooded_garment(i) for i in core)
+                and eff_temp >= 46
+            ):
+                non_none_outers = [o for o in core_outer_choices if o is not None]
+                all_clashing = bool(non_none_outers) and all(
+                    _is_high_neck_or_zip_collar_outer(o) for o in non_none_outers
+                )
+                if (not is_rain_or_snow and not is_windy) or (not is_rain_or_snow and all_clashing):
+                    core_outer_choices = [None] + list(outer_choices[:3])
+            for outer, shoe, acc in itertools.product(core_outer_choices, shoe_choices[:3], acc_choices[:2]):
                 combo = list(core)
                 if outer:
                     combo.append(outer)
@@ -1578,6 +1669,86 @@ def _parse_data_url(data_url: str) -> Optional[Tuple[str, str]]:
 
 
 AI_CATALOG_FULL_LIMIT = 220
+AI_SHORTLIST_DEFAULT_MAX = 18
+MAX_VISUAL_SHEETS = 4
+MAX_VISUAL_SHEET_B64_CHARS = 1_400_000
+
+
+def _sanitize_visual_sheets(raw_sheets: Any) -> List[Tuple[str, str]]:
+    """Validate and normalize compressed garment contact sheet data URLs for AI vision calls.
+
+    Rejects empty strings, SVGs, malformed data URLs, and oversized base64 blobs exceeding
+    ``MAX_VISUAL_SHEET_B64_CHARS``, capping the returned list at ``MAX_VISUAL_SHEETS``.
+
+    Args:
+        raw_sheets: Sequence of data URL strings or dicts containing an ``image_data`` field.
+
+    Returns:
+        List of ``(base64_payload, mime_type)`` tuples ready for provider ``extra_images``.
+    """
+    if not isinstance(raw_sheets, list):
+        return []
+    cleaned: List[Tuple[str, str]] = []
+    for entry in raw_sheets:
+        if len(cleaned) >= MAX_VISUAL_SHEETS:
+            break
+        raw_url = entry.get("image_data") if isinstance(entry, dict) else entry
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            continue
+        parsed = _parse_data_url(raw_url)
+        if not parsed:
+            continue
+        mime, b64 = parsed
+        if not b64 or "svg" in (mime or "").lower():
+            continue
+        if len(b64) > MAX_VISUAL_SHEET_B64_CHARS:
+            continue
+        cleaned.append((b64, mime))
+    return cleaned
+
+
+def _sanitize_visual_item_map(raw_map: Any, valid_ids: set) -> Dict[str, str]:
+    """Validate contact-sheet tile tag mappings (``#01``..``#999``) against real wardrobe IDs.
+
+    Args:
+        raw_map: List of ``{"tag", "id"}`` objects or dict mapping ``{item_id: tag}``.
+        valid_ids: Set of valid wardrobe item ID strings.
+
+    Returns:
+        Dictionary mapping verified ``item_id`` strings to normalized ``"#NN"`` tags.
+    """
+    out: Dict[str, str] = {}
+
+    def _norm_tag(val: Any) -> Optional[str]:
+        """Normalize a contact-sheet tile index string (e.g. ``'1'`` or ``'#01'``) to ``'#NN'``.
+
+        Args:
+            val: Raw tile tag string or number.
+
+        Returns:
+            Normalized tag string with leading ``#``, or ``None`` if invalid.
+        """
+        s = str(val or "").strip()
+        m = re.match(r"^#?(\d{1,3})$", s)
+        if not m:
+            return None
+        return f"#{m.group(1).zfill(2)}"
+
+    if isinstance(raw_map, list):
+        for entry in raw_map:
+            if not isinstance(entry, dict):
+                continue
+            iid = str(entry.get("id") or "").strip()
+            tag = _norm_tag(entry.get("tag"))
+            if iid and tag and iid in valid_ids:
+                out[iid] = tag
+    elif isinstance(raw_map, dict):
+        for raw_id, raw_tag in raw_map.items():
+            iid = str(raw_id or "").strip()
+            tag = _norm_tag(raw_tag)
+            if iid and tag and iid in valid_ids:
+                out[iid] = tag
+    return out
 
 
 def _build_ai_wardrobe_catalog(
@@ -1585,34 +1756,61 @@ def _build_ai_wardrobe_catalog(
     ranked_by_cat: Dict[str, List[Dict[str, Any]]],
     anchor_id: Optional[str] = None,
     max_items: int = AI_CATALOG_FULL_LIMIT,
+    restrict_ids: Optional[set] = None,
+    item_tag_map: Optional[Dict[str, str]] = None,
 ) -> Tuple[List[str], str]:
     """Build a compact text-only closet catalog for Direct AI Outfit Selection.
 
     Sends 100% of the user's wardrobe (zero images) when ``len(valid_items) <= max_items``.
     For very large closets exceeding ``max_items``, selects an anchored, weather/occasion-ranked
     subset across every category so context stays compact while keeping full choice across slots.
+    When ``restrict_ids`` is supplied (Turn 2 visual shortlist), narrows the catalog to those
+    IDs (preserving ``anchor_id`` when present) and labels mode ``"shortlist"``. When
+    ``item_tag_map`` maps item IDs to contact-sheet tags (e.g. ``"#01"``), prepends
+    ``"img=#01 | "`` to each tagged line.
 
     Args:
         wardrobe: Full list of wardrobe garment dictionaries.
         ranked_by_cat: Weather/occasion-ranked garment lists keyed by category.
         anchor_id: Optional pinned garment ID that must always appear in the catalog.
         max_items: Maximum number of items included before subsetting.
+        restrict_ids: Optional set of shortlisted garment IDs to restrict Turn 2 selection.
+        item_tag_map: Optional dict mapping ``item_id`` to contact-sheet tag (e.g. ``"#01"``).
 
     Returns:
-        A ``(catalog_lines, catalog_mode)`` tuple where ``catalog_mode`` is ``"full"``
-        or ``"filtered_subset"``.
+        A ``(catalog_lines, catalog_mode)`` tuple where ``catalog_mode`` is ``"full"``,
+        ``"filtered_subset"``, or ``"shortlist"``.
     """
     valid_items = [it for it in wardrobe if isinstance(it, dict) and str(it.get("id") or "").strip()]
     if not valid_items:
         return [], "full"
 
-    if len(valid_items) <= max_items:
+    tag_map = item_tag_map if isinstance(item_tag_map, dict) else {}
+    if restrict_ids:
+        restrict_set = {str(x).strip() for x in restrict_ids if str(x).strip()}
+        if anchor_id:
+            restrict_set.add(str(anchor_id).strip())
+        filtered = [it for it in valid_items if str(it.get("id") or "").strip() in restrict_set]
+        if filtered:
+            tagged_items = [it for it in filtered if str(it.get("id") or "").strip() in tag_map]
+            untagged_items = [it for it in filtered if str(it.get("id") or "").strip() not in tag_map]
+            selected = tagged_items + untagged_items
+            mode = "shortlist"
+        elif len(valid_items) <= max_items:
+            selected = valid_items
+            mode = "full"
+        else:
+            selected = []
+            mode = "filtered_subset"
+    elif len(valid_items) <= max_items:
         selected = valid_items
         mode = "full"
     else:
         mode = "filtered_subset"
+        selected = []
+
+    if mode == "filtered_subset":
         selected_ids = set()
-        selected: List[Dict[str, Any]] = []
         if anchor_id:
             anchor_it = next((it for it in valid_items if str(it.get("id")) == str(anchor_id)), None)
             if anchor_it:
@@ -1658,8 +1856,9 @@ def _build_ai_wardrobe_catalog(
         seasons = ",".join(str(s) for s in (it.get("seasons") or [])) or "-"
         wtags = ",".join(str(w) for w in (it.get("weather_tags") or [])) or "-"
         stags = ",".join(str(t) for t in (it.get("style_tags") or [])[:5]) or "-"
+        tag_prefix = f"img={tag_map[iid]} | " if iid in tag_map else ""
         lines.append(
-            f"id={iid} | {cat} | {subcat} | {name} | role={role_str} | colors={colors_str} "
+            f"{tag_prefix}id={iid} | {cat} | {subcat} | {name} | role={role_str} | colors={colors_str} "
             f"| fabric={fabric} | fit={fit} | form={form} | temp={tmin}-{tmax}F "
             f"| seasons={seasons} | wx={wtags} | tags={stags}"
         )
@@ -1932,6 +2131,267 @@ def _validate_and_score_ai_outfits(
     return validated
 
 
+def shortlist_outfit_items(
+    wardrobe: List[Dict[str, Any]],
+    occasion: str = "",
+    temp_f: int = 68,
+    condition: str = "mild",
+    trend: str = "balanced",
+    anchor_item_id: Optional[str] = None,
+    limit: int = 3,
+    gemini_api_key: str = "",
+    time_of_day: str = "all_day",
+    ai_provider: str = "",
+    openai_api_key: str = "",
+    claude_api_key: str = "",
+    about_me: Optional[Dict[str, Any]] = None,
+    exclude_signatures: Optional[List[str]] = None,
+    target_formality: Optional[float] = None,
+    refinement_feedback: str = "",
+    max_items: int = AI_SHORTLIST_DEFAULT_MAX,
+) -> Dict[str, Any]:
+    """Turn 1 of Multi-Turn Visual Selection: ask AI to shortlist candidate garment IDs from JSON metadata.
+
+    Validates every returned ID against the real wardrobe, pins ``anchor_item_id`` at index 0,
+    and pads minimal wearable slot coverage from ``ranked_by_cat`` (without exceeding ``max_items``)
+    when the AI returns at least one valid ID.
+
+    Args:
+        wardrobe: Full list of wardrobe garment dictionaries.
+        occasion: Optional occasion text.
+        temp_f: Ambient temperature in degrees Fahrenheit.
+        condition: Weather condition label.
+        trend: Selected trend profile key.
+        anchor_item_id: Optional garment ID to pin in the shortlist.
+        limit: Number of final outfits Turn 2 will curate.
+        gemini_api_key: Optional Gemini API key.
+        time_of_day: Time-of-day selector.
+        ai_provider: Optional preferred AI provider.
+        openai_api_key: Optional OpenAI API key.
+        claude_api_key: Optional Anthropic Claude API key.
+        about_me: Optional user About Me profile dictionary.
+        exclude_signatures: Optional previously shown outfit core signatures to rotate past.
+        target_formality: Optional explicit formality slider target (1.0-5.0).
+        refinement_feedback: Optional free-text restyle feedback string.
+        max_items: Maximum number of shortlisted item IDs to return (clamped to 6..24).
+
+    Returns:
+        Dictionary with ``shortlist_item_ids``, ``shortlist_note``, ``ai_source``,
+        ``ai_catalog_count``, ``ai_catalog_mode``, and ``ai_warning``.
+    """
+    provider, api_key = _resolve_text_provider(
+        ai_provider=ai_provider,
+        gemini_api_key=gemini_api_key,
+        openai_api_key=openai_api_key,
+        claude_api_key=claude_api_key,
+    )
+    valid_items = [it for it in (wardrobe or []) if isinstance(it, dict) and str(it.get("id") or "").strip()]
+    if not api_key or not valid_items:
+        return {
+            "shortlist_item_ids": [],
+            "shortlist_note": "",
+            "ai_source": None,
+            "ai_catalog_count": 0,
+            "ai_catalog_mode": "",
+            "ai_warning": None,
+        }
+
+    tod_labels = {
+        "all_day": "All Day",
+        "day": "Daytime",
+        "night": "Nighttime",
+        "morning": "Morning",
+        "afternoon": "Afternoon",
+        "evening": "Evening",
+    }
+    tod_key = (time_of_day or "all_day").strip().lower()
+    tod_label = tod_labels.get(tod_key, "All Day")
+    effective_occasion = occasion
+    if not effective_occasion and tod_key in ("night", "evening"):
+        effective_occasion = "Evening / Night Out"
+
+    safe_temp = _safe_int(temp_f, 68)
+    safe_limit = max(1, min(10, _safe_int(limit, 3)))
+    safe_max = max(6, min(24, _safe_int(max_items, AI_SHORTLIST_DEFAULT_MAX)))
+    cond_low = (condition or "mild").lower()
+    eff_temp = _effective_temp_f(safe_temp, cond_low, tod_key)
+    is_winter_holiday = _is_winter_holiday_occasion(effective_occasion)
+    inferred_form, _occ_label, occ_tags = _infer_occasion_target(effective_occasion)
+    norm_tf = _normalize_target_formality(target_formality)
+    parsed_fb = _parse_refinement_feedback(refinement_feedback)
+    effective_target_form = max(
+        1.0,
+        min(5.0, (norm_tf if norm_tf is not None else inferred_form) + parsed_fb["formality_delta"]),
+    )
+    eff_form_rounded = round(effective_target_form, 1)
+    excluded_sigs = {str(s).strip() for s in (exclude_signatures or []) if str(s).strip()}
+    excluded_item_ids = {
+        part.strip()
+        for sig in excluded_sigs
+        for part in sig.split(",")
+        if part.strip()
+    }
+
+    by_cat: Dict[str, List[Dict[str, Any]]] = {c: [] for c in CATEGORIES}
+    for it in valid_items:
+        cat = str(it.get("category") or "tops")
+        if cat in by_cat:
+            by_cat[cat].append(it)
+    by_id = {str(it["id"]).strip(): it for it in valid_items}
+    anchor_clean = str(anchor_item_id).strip() if anchor_item_id and str(anchor_item_id).strip() in by_id else None
+
+    ranked_by_cat: Dict[str, List[Dict[str, Any]]] = {
+        c: _rank_category_pool(
+            by_cat[c],
+            c,
+            eff_temp=eff_temp,
+            condition=cond_low,
+            target_form=effective_target_form,
+            occ_tags=occ_tags,
+            trend_key=trend,
+            anchor_id=anchor_clean,
+            exclude_item_ids=excluded_item_ids,
+            is_winter_holiday=is_winter_holiday,
+            refinement=parsed_fb,
+        )
+        for c in CATEGORIES
+    }
+
+    catalog_lines, ai_catalog_mode = _build_ai_wardrobe_catalog(
+        valid_items,
+        ranked_by_cat,
+        anchor_id=anchor_clean,
+        max_items=AI_CATALOG_FULL_LIMIT,
+    )
+    ai_catalog_count = len(catalog_lines)
+    target_count = min(ai_catalog_count, safe_max)
+    trend_obj = TREND_PROFILES.get(trend, TREND_PROFILES["balanced"])
+    temp_prompt_str = (
+        f"{safe_temp}F (feels ~{eff_temp}F with wind/nighttime chill)"
+        if eff_temp < safe_temp
+        else f"{safe_temp}F"
+    )
+    formality_clause = (
+        f"FormalityTarget={eff_form_rounded:.1f}/5 (user slider: {norm_tf:.1f}/5)"
+        if norm_tf is not None
+        else f"FormalityTarget={eff_form_rounded:.1f}/5"
+    )
+    anchor_clause = (
+        f"AnchorItemID='{anchor_clean}' (MUST be included first).\n"
+        if anchor_clean
+        else ""
+    )
+    exclude_clause = (
+        f"PreviouslyShownCoreSignatures={json.dumps(sorted(excluded_sigs)[:15])} (favor fresh alternatives).\n"
+        if excluded_sigs
+        else ""
+    )
+    about_me_text = _format_about_me_prompt_block(about_me)
+    prompt = (
+        f"Turn 1 of 2 — Candidate Shortlist: Review the user's wardrobe catalog below and select up to "
+        f"{target_count} versatile candidate piece IDs so Turn 2 can visually inspect their actual photos "
+        f"and style {safe_limit} distinct outfits.\n"
+        f"Context: Occasion='{effective_occasion or 'Everyday'}', {formality_clause}, TimeOfDay='{tod_label}', "
+        f"Temp={temp_prompt_str}, Weather={condition}, StyleVibe='{trend_obj['label']} — {trend_obj['description']}'.\n"
+        f"StyleVibeDirective: TargetColors=[{', '.join(trend_obj['preferred_colors'])}]; "
+        f"TargetFits=[{', '.join(trend_obj['preferred_fits'])}]; TargetTags=[{', '.join(trend_obj['preferred_tags'])}].\n"
+        + (f"UserRestyleRequest='{parsed_fb['raw']}'.\n" if parsed_fb["raw"] else "")
+        + anchor_clause
+        + exclude_clause
+        + (f"{about_me_text}\n" if about_me_text else "")
+        + "Shortlist rules:\n"
+        + "1. ONLY return exact `id` strings present in WardrobeCatalog.\n"
+        + f"2. Target 12-{safe_max} diverse pieces (never exceed {safe_max}): base-capable tops (role=base/both/solo), optional midlayers (hoodies/sweaters/overshirts), bottoms, outerwear (especially if <=62F, rainy, or windy), shoes, and optional accessories or dresses.\n"
+        + "3. Respect weather, formality, StyleVibeDirective, and restyle feedback. Avoid shorts, sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday contexts when better options exist.\n"
+        + f"WardrobeCatalog ({ai_catalog_count} items, mode={ai_catalog_mode}):\n"
+        + "\n".join(catalog_lines)
+        + '\nReturn ONLY valid JSON: {"item_ids":["exact-id-1","exact-id-2"],"shortlist_note":"1 short sentence describing the shortlisted capsule."}'
+    )
+
+    ai_res, ai_err = _dispatch.call_ai_with_error(provider, api_key, prompt, timeout=18)
+    raw_ids = ai_res.get("item_ids") if isinstance(ai_res, dict) else None
+    shortlist_ids: List[str] = []
+    seen = set()
+
+    if anchor_clean:
+        shortlist_ids.append(anchor_clean)
+        seen.add(anchor_clean)
+
+    ai_valid_count = 0
+    if isinstance(raw_ids, list):
+        for rid in raw_ids:
+            key = str(rid or "").strip()
+            if not key or key not in by_id:
+                continue
+            ai_valid_count += 1
+            if key not in seen and len(shortlist_ids) < safe_max:
+                shortlist_ids.append(key)
+                seen.add(key)
+
+    if ai_valid_count == 0:
+        return {
+            "shortlist_item_ids": [],
+            "shortlist_note": "",
+            "ai_source": None,
+            "ai_catalog_count": ai_catalog_count,
+            "ai_catalog_mode": ai_catalog_mode,
+            "ai_warning": ai_err or "AI did not return valid shortlisted garment IDs.",
+        }
+
+    # Auto-pad minimal wearable coverage strictly within safe_max so Turn 2 always has complete choices.
+    def _ensure_min_from(pool: List[Dict[str, Any]], current_count: int, target_min: int) -> None:
+        """Append ranked fallback items from ``pool`` until ``target_min`` or ``safe_max`` is met.
+
+        Args:
+            pool: Ranked wardrobe items for a category or layer role.
+            current_count: Number of matching items already in ``shortlist_ids``.
+            target_min: Minimum desired count for that slot.
+
+        Returns:
+            None. Mutates ``shortlist_ids`` and ``seen`` in place.
+        """
+        needed = max(0, target_min - current_count)
+        if needed <= 0 or len(shortlist_ids) >= safe_max:
+            return
+        added = 0
+        for cand in pool:
+            cid = str(cand.get("id") or "").strip()
+            if not cid or cid in seen:
+                continue
+            shortlist_ids.append(cid)
+            seen.add(cid)
+            added += 1
+            if added >= needed or len(shortlist_ids) >= safe_max:
+                break
+
+    base_tops_ranked = [t for t in ranked_by_cat["tops"] if _is_base_capable_top(t)]
+    cur_base = sum(1 for i in shortlist_ids if _is_base_capable_top(by_id[i]))
+    if base_tops_ranked:
+        _ensure_min_from(base_tops_ranked, cur_base, 2)
+
+    cur_bottoms = sum(1 for i in shortlist_ids if by_id[i].get("category") == "bottoms")
+    if ranked_by_cat["bottoms"]:
+        _ensure_min_from(ranked_by_cat["bottoms"], cur_bottoms, 2)
+
+    cur_shoes = sum(1 for i in shortlist_ids if by_id[i].get("category") == "shoes")
+    if ranked_by_cat["shoes"]:
+        _ensure_min_from(ranked_by_cat["shoes"], cur_shoes, 1)
+
+    need_outer = eff_temp <= 62 or any(k in cond_low for k in ("rain", "snow", "wind"))
+    cur_outer = sum(1 for i in shortlist_ids if by_id[i].get("category") == "outerwear")
+    if need_outer and ranked_by_cat["outerwear"]:
+        _ensure_min_from(ranked_by_cat["outerwear"], cur_outer, 2)
+
+    return {
+        "shortlist_item_ids": shortlist_ids[:safe_max],
+        "shortlist_note": str((ai_res or {}).get("shortlist_note") or "").strip()[:240],
+        "ai_source": provider,
+        "ai_catalog_count": ai_catalog_count,
+        "ai_catalog_mode": ai_catalog_mode,
+        "ai_warning": None,
+    }
+
+
 def recommend_outfits(
     wardrobe: List[Dict[str, Any]],
     occasion: str = "",
@@ -1950,15 +2410,20 @@ def recommend_outfits(
     exclude_signatures: Optional[List[str]] = None,
     target_formality: Optional[float] = None,
     refinement_feedback: str = "",
+    shortlist_item_ids: Optional[List[str]] = None,
+    visual_sheets: Optional[List[Any]] = None,
+    visual_item_map: Any = None,
 ) -> Dict[str, Any]:
     """Generate ranked outfit recommendations with Direct AI Outfit Selection when AI is connected.
 
     When an AI provider key is configured, sends a compact text-only catalog of the user's
-    wardrobe (full closet up to 220 items, or a weather/occasion-ranked subset when larger)
-    so Gemini/OpenAI/Claude directly selects the outfit combinations, ``base``/``midlayer``
-    top pairings, and styling notes. Validates every returned ID against the real closet and
-    computes transparent 0–100 breakdown scores afterward. Falls back to the deterministic
-    scoring engine strictly when offline, without a key, or to fill any missing slots.
+    wardrobe (full closet up to 220 items, a ranked subset when larger, or the Turn 1
+    ``shortlist_item_ids`` during multi-turn visual styling) plus optional compressed labeled
+    garment contact sheets so Gemini/OpenAI/Claude directly selects the outfit combinations,
+    ``base``/``midlayer`` top pairings, collar/hood checks, and styling notes. Validates every
+    returned ID against the real closet and computes transparent 0–100 breakdown scores afterward.
+    Falls back to the deterministic scoring engine strictly when offline, without a key, or to
+    fill any missing slots.
 
     Args:
         wardrobe: List of wardrobe garment dictionaries.
@@ -1978,10 +2443,14 @@ def recommend_outfits(
         exclude_signatures: Optional list of previously shown outfit core signatures to skip.
         target_formality: Optional explicit formality slider target (1.0-5.0).
         refinement_feedback: Optional free-text restyle feedback string.
+        shortlist_item_ids: Optional Turn 1 shortlisted item IDs to focus Turn 2 catalog selection.
+        visual_sheets: Optional list of compressed JPEG contact-sheet data URLs (max 4).
+        visual_item_map: Optional mapping of contact-sheet tile tags (``#01``..``#NN``) to item IDs.
 
     Returns:
         Dictionary containing ``outfits``, ``missing_categories``, ``trend_info``,
-        ``about_me_applied``, ``used_profile_photo_vision``, ``cycled_all``,
+        ``about_me_applied``, ``used_profile_photo_vision``, ``used_garment_vision``,
+        ``visual_item_count``, ``visual_sheet_count``, ``ai_visual_mode``, ``cycled_all``,
         ``effective_formality``, ``applied_feedback``, ``selection_mode``,
         ``ai_catalog_count``, ``ai_catalog_mode``, and optional ``ai_source``/``ai_warning``.
     """
@@ -2015,6 +2484,10 @@ def recommend_outfits(
             "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
             "about_me_applied": False,
             "used_profile_photo_vision": False,
+            "used_garment_vision": False,
+            "visual_item_count": 0,
+            "visual_sheet_count": 0,
+            "ai_visual_mode": "",
             "cycled_all": False,
             "effective_formality": eff_form_rounded,
             "applied_feedback": parsed_fb["summary"],
@@ -2082,12 +2555,42 @@ def recommend_outfits(
     ai_catalog_count = 0
     ai_catalog_mode = ""
 
+    valid_ids = {str(it.get("id") or "").strip() for it in wardrobe if isinstance(it, dict) and str(it.get("id") or "").strip()}
+    parsed_sheets = _sanitize_visual_sheets(visual_sheets)
+    tag_map = _sanitize_visual_item_map(visual_item_map, valid_ids)
+    has_garment_vision = bool(api_key and wardrobe and parsed_sheets)
+
     if api_key:
+        restrict_candidates = set()
+        if isinstance(shortlist_item_ids, list):
+            for sid in shortlist_item_ids:
+                s = str(sid or "").strip()
+                if s in valid_ids:
+                    restrict_candidates.add(s)
+        for tid in tag_map.keys():
+            if tid in valid_ids:
+                restrict_candidates.add(tid)
+        if anchor_item_id and str(anchor_item_id).strip() in valid_ids:
+            restrict_candidates.add(str(anchor_item_id).strip())
+
+        restrict_ids_to_use: Optional[set] = None
+        if restrict_candidates:
+            by_id_check = {str(it.get("id") or "").strip(): it for it in wardrobe if isinstance(it, dict)}
+            r_items = [by_id_check[rid] for rid in restrict_candidates if rid in by_id_check]
+            can_complete = any(it.get("category") == "dresses" for it in r_items) or (
+                any(_is_base_capable_top(it) for it in r_items)
+                and any(it.get("category") == "bottoms" for it in r_items)
+            )
+            if can_complete:
+                restrict_ids_to_use = restrict_candidates
+
         catalog_lines, ai_catalog_mode = _build_ai_wardrobe_catalog(
             wardrobe,
             ranked_by_cat,
             anchor_id=anchor_item_id,
             max_items=AI_CATALOG_FULL_LIMIT,
+            restrict_ids=restrict_ids_to_use,
+            item_tag_map=tag_map if has_garment_vision else None,
         )
         ai_catalog_count = len(catalog_lines)
         trend_obj = TREND_PROFILES.get(trend, TREND_PROFILES["balanced"])
@@ -2106,6 +2609,33 @@ def recommend_outfits(
             if excluded_sigs
             else ""
         )
+        if has_garment_vision and has_photo_vision:
+            image_mapping_block = (
+                f"Attached images: Image 1 is the user's optional reference photo (use strictly for constructive "
+                f"skin-tone harmony, neckline balance, and drape — never comment negatively on appearance). "
+                f"Images 2-{1 + len(parsed_sheets)} are labeled garment contact sheets showing actual photos "
+                f"for WardrobeCatalog items tagged img=#01..#NN.\n"
+            )
+        elif has_garment_vision:
+            image_mapping_block = (
+                f"Attached images: Images 1-{len(parsed_sheets)} are labeled garment contact sheets showing "
+                f"actual photos for WardrobeCatalog items tagged img=#01..#NN.\n"
+            )
+        elif has_photo_vision:
+            image_mapping_block = (
+                "An optional reference photo of the user is attached — use it strictly as constructive visual context "
+                "for flattering skin-tone harmony, collar/neckline balance, and silhouette/drape choices "
+                "(never comment negatively on appearance).\n"
+            )
+        else:
+            image_mapping_block = ""
+
+        rule_6_visual = (
+            "Inspect the attached labeled garment contact sheet photos (#01..#NN matching each catalog row's img=#XX tag) "
+            "for actual collar/neck height, full-zip stand collars, hoods, bulk, drape, prints, and true colors before pairing pieces. "
+            if has_garment_vision
+            else ""
+        )
         prompt = (
             f"You are a personal fashion stylist curating {safe_limit} distinct, complete, wearable outfits "
             "DIRECTLY from the user's real wardrobe catalog below.\n"
@@ -2120,25 +2650,44 @@ def recommend_outfits(
             + anchor_clause
             + exclude_clause
             + (f"{about_me_text}\n" if about_me_text else "")
-            + (
-                "An optional reference photo of the user is attached — use it strictly as constructive visual context "
-                "for flattering skin-tone harmony, collar/neckline balance, and silhouette/drape choices "
-                "(never comment negatively on appearance).\n"
-                if has_photo_vision
-                else ""
-            )
+            + image_mapping_block
             + "Strict selection rules:\n"
             + "1. ONLY use exact `id` values present in WardrobeCatalog below. Never invent or modify IDs.\n"
-            + "2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (strongly recommended <=58F or rainy/windy; avoid >=78F), and optional 1 accessory.\n"
+            + "2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (recommended <=58F or rainy/windy unless a warm Base + Hoodie/Fleece already covers dry 46-62F weather; avoid >=78F), and optional 1 accessory.\n"
             + "3. BASE LAYER REQUIRED, LAYER OPTIONAL: Every non-dress outfit MUST include a base-capable top (role=base, role=both, or role=solo). A role=midlayer top (sweater, hoodie, fleece, cardigan, overshirt, jacket, vest) is OPTIONAL and may ONLY be added as midlayer_top_id layered over a role=base or role=both base_top_id — NEVER as the sole top. Two-top layering is encouraged when Temp<=62F or for layered vibes (Outdoor & Earth-Tone Layers, Classic Smart & Layered). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a midlayer/jacket/coat as base_top_id.\n"
             + "4. Respect weather & formality: avoid shorts, open sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday (formality>=3) settings when better pieces exist. Avoid stiff collared dress shirts when formality<=2.5 or requested.\n"
             + f"5. HONOR StyleVibeDirective & DIVERSIFY PALETTES: Actively prioritize WardrobeCatalog pieces matching StyleVibeDirective's TargetColors, TargetFits, TargetTags, and layering cues whenever available. Do NOT default to plain black/white/grey basics across all outfits unless Minimalist & Polished is selected or the closet lacks matching pieces. Vary color palettes and distinct pieces across the {safe_limit} outfits, and explain in each stylist_note how the outfit delivers the weather, occasion, and chosen StyleVibe.\n"
+            + f"6. COLLAR, HOOD & SILHOUETTE COMPATIBILITY: {rule_6_visual}"
+            + "A Base + Hoodie (or warm sweater/fleece) may stand alone WITHOUT an extra jacket in dry 46-62F weather. "
+            + "Roomy/open coats or relaxed jackets (overcoats, chore/field jackets, denim jackets, parkas) MAY layer over hoodies when the neckline sits cleanly, "
+            + "but NEVER stack a fitted high-neck, stand-collar, funnel-neck, or tight full-zip jacket over a hoodie when the collar and hood clash.\n"
             + f"WardrobeCatalog ({ai_catalog_count} items, mode={ai_catalog_mode}):\n"
             + "\n".join(catalog_lines)
             + "\nReturn ONLY valid JSON:\n"
             + '{"outfits":[{"item_ids":["exact-id-1","exact-id-2"],"base_top_id":"","midlayer_top_id":"","stylist_note":"2 crisp practical sentences explaining why these exact pieces work together for the weather, occasion, and vibe."}]}'
         )
-        if has_photo_vision and parsed_user_photo is not None:
+        if has_photo_vision and parsed_user_photo is not None and has_garment_vision:
+            photo_mime, photo_b64 = parsed_user_photo
+            ai_res, ai_err = _dispatch.call_ai_with_error(
+                provider,
+                api_key,
+                prompt,
+                image_b64=photo_b64,
+                mime_type=photo_mime,
+                extra_images=parsed_sheets,
+                timeout=28,
+            )
+        elif has_garment_vision:
+            ai_res, ai_err = _dispatch.call_ai_with_error(
+                provider,
+                api_key,
+                prompt,
+                image_b64=parsed_sheets[0][0],
+                mime_type=parsed_sheets[0][1],
+                extra_images=parsed_sheets[1:] or None,
+                timeout=28,
+            )
+        elif has_photo_vision and parsed_user_photo is not None:
             photo_mime, photo_b64 = parsed_user_photo
             ai_res, ai_err = _dispatch.call_ai_with_error(
                 provider,
@@ -2321,6 +2870,10 @@ def recommend_outfits(
         "trend_info": TREND_PROFILES.get(trend, TREND_PROFILES["balanced"]),
         "about_me_applied": bool(about_me_text or has_photo_vision),
         "used_profile_photo_vision": bool(has_photo_vision and ai_source_used),
+        "used_garment_vision": bool(has_garment_vision and ai_source_used),
+        "visual_item_count": len(tag_map) if has_garment_vision else 0,
+        "visual_sheet_count": len(parsed_sheets) if has_garment_vision else 0,
+        "ai_visual_mode": "multi_turn_sheets" if (has_garment_vision and ai_source_used) else "",
         "cycled_all": cycled_all,
         "effective_formality": eff_form_rounded,
         "applied_feedback": parsed_fb["summary"],

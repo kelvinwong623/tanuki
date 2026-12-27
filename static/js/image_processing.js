@@ -945,3 +945,232 @@ export function compressModelPhotoFile(file) {
     reader.readAsDataURL(file);
   });
 }
+
+/**
+ * Computes a deterministic multi-sheet grid layout for labeled garment contact sheets.
+ * Filters to items with a valid `id` and non-empty `image_data`, caps at `maxPerSheet * maxSheets`,
+ * and assigns sequential `#01`..`#NN` tile tags aligned with canvas coordinates.
+ * @param {Array<Record<string, any>>} items - Shortlisted garment items.
+ * @param {object} [options={}] - Grid layout dimensions and sheet limits.
+ * @param {number} [options.maxPerSheet=9] - Maximum tiles per contact sheet image.
+ * @param {number} [options.maxSheets=4] - Maximum number of contact sheets to produce.
+ * @param {number} [options.cols=3] - Number of columns per sheet.
+ * @param {number} [options.tileSize=240] - Square garment image well width/height in pixels.
+ * @param {number} [options.labelHeight=28] - Height of the dark tag header strip above each tile.
+ * @param {number} [options.padding=10] - Outer and inter-tile gap in pixels.
+ * @returns {{ sheets: Array<{ sheetIndex: number, width: number, height: number, cols: number, rows: number, tiles: Array<Record<string, any>> }>, itemMap: Array<{ tag: string, id: string }> }} Computed sheet layouts and item tag map.
+ */
+export function planGarmentContactSheetLayout(
+  items,
+  {
+    maxPerSheet = 9,
+    maxSheets = 4,
+    cols = 3,
+    tileSize = 240,
+    labelHeight = 28,
+    padding = 10,
+  } = {}
+) {
+  const safeMaxPerSheet = Math.max(1, Math.floor(Number(maxPerSheet) || 9));
+  const safeMaxSheets = Math.max(1, Math.floor(Number(maxSheets) || 4));
+  const safeCols = Math.max(1, Math.floor(Number(cols) || 3));
+  const safeTileSize = Math.max(64, Math.floor(Number(tileSize) || 240));
+  const safeLabelHeight = Math.max(16, Math.floor(Number(labelHeight) || 28));
+  const safePadding = Math.max(0, Math.floor(Number(padding) || 10));
+  const maxTotal = safeMaxPerSheet * safeMaxSheets;
+
+  const isRenderableSrc = (val) => {
+    const s = String(val || "").trim();
+    return Boolean(
+      s && (s.startsWith("data:image/") || s.startsWith("http://") || s.startsWith("https://") || s.startsWith("/"))
+    );
+  };
+
+  const eligible = (Array.isArray(items) ? items : [])
+    .filter((it) => it && typeof it === "object" && String(it.id || "").trim() && isRenderableSrc(it.image_data))
+    .slice(0, maxTotal);
+
+  const sheets = [];
+  const itemMap = [];
+  let globalIdx = 0;
+
+  for (let start = 0; start < eligible.length; start += safeMaxPerSheet) {
+    const chunk = eligible.slice(start, start + safeMaxPerSheet);
+    const sheetCols = Math.min(safeCols, chunk.length);
+    const rows = Math.ceil(chunk.length / safeCols);
+    const width = safePadding + sheetCols * (safeTileSize + safePadding);
+    const height = safePadding + rows * (safeTileSize + safeLabelHeight + safePadding);
+    const tiles = chunk.map((it, idx) => {
+      globalIdx += 1;
+      const tag = `#${String(globalIdx).padStart(2, "0")}`;
+      const id = String(it.id).trim();
+      const rawName = String(it.name || it.subcategory || it.category || "Piece").trim();
+      const label = rawName.length > 22 ? rawName.slice(0, 22).trim() : rawName;
+      const col = idx % safeCols;
+      const row = Math.floor(idx / safeCols);
+      const x = safePadding + col * (safeTileSize + safePadding);
+      const y = safePadding + row * (safeTileSize + safeLabelHeight + safePadding);
+      itemMap.push({ tag, id });
+      return {
+        tag,
+        id,
+        label,
+        image_data: String(it.image_data).trim(),
+        x,
+        y,
+        tileSize: safeTileSize,
+        labelHeight: safeLabelHeight,
+      };
+    });
+    sheets.push({
+      sheetIndex: sheets.length,
+      width,
+      height,
+      cols: sheetCols,
+      rows,
+      tiles,
+    });
+  }
+
+  return { sheets, itemMap };
+}
+
+/**
+ * Loads a garment image source into an `HTMLImageElement` with timeout and error guards.
+ * @param {string} src - Image data URL or path.
+ * @param {number} [timeoutMs=4500] - Per-image load timeout in milliseconds.
+ * @returns {Promise<HTMLImageElement|null>} Loaded image element, or `null` if unavailable.
+ */
+function loadContactSheetImage(src, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (img) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(img);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    const img = new Image();
+    if (src.startsWith("http://") || src.startsWith("https://")) {
+      img.crossOrigin = "anonymous";
+    }
+    img.onload = () => finish(img);
+    img.onerror = () => finish(null);
+    img.src = src;
+  });
+}
+
+/**
+ * Renders shortlisted wardrobe items into compressed labeled JPEG contact sheets on offscreen canvases.
+ * Fits every garment with `contain` scaling inside `#F4F4F4` wells (preventing collar/hood cropping)
+ * and stamps a `#111111` tag header bar (`#01 · Short Name`) above each tile.
+ * @param {Array<Record<string, any>>} items - Shortlisted garment items containing `id`, `name`, and `image_data`.
+ * @param {object} [options={}] - Optional layout and JPEG quality overrides.
+ * @returns {Promise<{ sheets: string[], itemMap: Array<{ tag: string, id: string }>, renderedCount: number }>} Encoded JPEG data URLs and tag map.
+ */
+export async function buildGarmentContactSheets(items, options = {}) {
+  if (typeof document === "undefined" || typeof Image === "undefined") {
+    return { sheets: [], itemMap: [], renderedCount: 0 };
+  }
+  const plan = planGarmentContactSheetLayout(items, options);
+  if (!plan.sheets.length) {
+    return { sheets: [], itemMap: [], renderedCount: 0 };
+  }
+
+  const candidateById = new Map();
+  for (const sheet of plan.sheets) {
+    for (const tile of sheet.tiles) {
+      if (!candidateById.has(tile.id)) candidateById.set(tile.id, tile);
+    }
+  }
+  const itemById = new Map(
+    (Array.isArray(items) ? items : [])
+      .filter((it) => it && it.id)
+      .map((it) => [String(it.id).trim(), it])
+  );
+  const loadedEntries = await Promise.all(
+    [...candidateById.values()].map(async (tile) => {
+      const img = await loadContactSheetImage(tile.image_data);
+      return img ? { item: itemById.get(tile.id) || tile, img } : null;
+    })
+  );
+  const okEntries = loadedEntries.filter(Boolean);
+  if (!okEntries.length) {
+    return { sheets: [], itemMap: [], renderedCount: 0 };
+  }
+
+  const imgById = new Map(okEntries.map((entry) => [String(entry.item.id).trim(), entry.img]));
+  const finalPlan = planGarmentContactSheetLayout(
+    okEntries.map((entry) => entry.item),
+    options
+  );
+  const jpegQuality =
+    typeof options.quality === "number" && options.quality > 0.2 && options.quality <= 1
+      ? options.quality
+      : 0.76;
+  const sheetDataUrls = [];
+  const emittedMap = [];
+
+  for (const sheet of finalPlan.sheets) {
+    const canvas = document.createElement("canvas");
+    canvas.width = sheet.width;
+    canvas.height = sheet.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) continue;
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, sheet.width, sheet.height);
+
+    let drewAny = false;
+    for (const tile of sheet.tiles) {
+      const img = imgById.get(tile.id);
+      if (!img) continue;
+      drewAny = true;
+
+      // Label header bar
+      ctx.fillStyle = "#111111";
+      ctx.fillRect(tile.x, tile.y, tile.tileSize, tile.labelHeight);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = "bold 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+      ctx.textBaseline = "middle";
+      const headerText = `${tile.tag} · ${tile.label}`;
+      ctx.fillText(headerText, tile.x + 8, tile.y + tile.labelHeight / 2, tile.tileSize - 16);
+
+      // Neutral garment well with contain scaling so collars, hoods, and silhouettes stay uncropped
+      const wellY = tile.y + tile.labelHeight;
+      ctx.fillStyle = "#F4F4F4";
+      ctx.fillRect(tile.x, wellY, tile.tileSize, tile.tileSize);
+      ctx.strokeStyle = "#D4D4D8";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tile.x + 0.5, wellY + 0.5, tile.tileSize - 1, tile.tileSize - 1);
+
+      const pad = 6;
+      const avail = tile.tileSize - pad * 2;
+      const iw = img.naturalWidth || img.width || avail;
+      const ih = img.naturalHeight || img.height || avail;
+      const scale = Math.min(avail / Math.max(1, iw), avail / Math.max(1, ih));
+      const dw = Math.max(1, Math.round(iw * scale));
+      const dh = Math.max(1, Math.round(ih * scale));
+      const dx = tile.x + pad + Math.round((avail - dw) / 2);
+      const dy = wellY + pad + Math.round((avail - dh) / 2);
+      ctx.drawImage(img, dx, dy, dw, dh);
+
+      emittedMap.push({ tag: tile.tag, id: tile.id });
+    }
+
+    if (drewAny) {
+      try {
+        sheetDataUrls.push(canvas.toDataURL("image/jpeg", jpegQuality));
+      } catch {
+        // Ignore tainted canvas export errors gracefully
+      }
+    }
+  }
+
+  return {
+    sheets: sheetDataUrls,
+    itemMap: sheetDataUrls.length ? emittedMap : [],
+    renderedCount: sheetDataUrls.length ? emittedMap.length : 0,
+  };
+}

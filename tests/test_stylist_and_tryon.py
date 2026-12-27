@@ -1242,6 +1242,376 @@ console.log("LIGHT_WARDROBE_OK");
         for sel in (".outfit-tile-inspect-btn", ".outfit-tile-caption", ".pdp-nav-controls", ".pdp-save-bar", ".pdp-details-list", ".pdp-rescan-box"):
             self.assertIn(sel, css_text)
 
+    def test_hoodie_high_neck_collar_layering_and_dry_cool_standalone(self) -> None:
+        from app.stylist.outfits import (
+            _is_high_neck_or_zip_collar_outer,
+            _is_hooded_garment,
+            _score_proportion_texture,
+            _score_weather_fit,
+            recommend_outfits,
+        )
+
+        long_sleeve = {
+            "id": "ls-1",
+            "category": "tops",
+            "name": "Charcoal Long-Sleeve T-Shirt",
+            "subcategory": "T-Shirt",
+            "layer_role": "base",
+            "primary_color": "Charcoal",
+            "primary_hex": "#3F3F46",
+            "fabric": "Cotton",
+            "fit": "Regular",
+            "formality": 2,
+            "seasons": ["spring", "fall", "winter"],
+            "temp_min_f": 45,
+            "temp_max_f": 78,
+            "style_tags": ["casual", "minimal"],
+        }
+        hoodie = {
+            "id": "hd-1",
+            "category": "tops",
+            "name": "Olive Heavyweight Hoodie",
+            "subcategory": "Hoodie / Sweatshirt",
+            "layer_role": "midlayer",
+            "primary_color": "Olive",
+            "primary_hex": "#556B2F",
+            "fabric": "Fleece",
+            "fit": "Relaxed",
+            "formality": 1,
+            "seasons": ["fall", "winter"],
+            "temp_min_f": 38,
+            "temp_max_f": 68,
+            "style_tags": ["casual", "layered"],
+        }
+        zip_clash = {
+            "id": "out-zip",
+            "category": "outerwear",
+            "name": "Black High-Neck Full-Zip Jacket",
+            "subcategory": "Field / Utility Jacket",
+            "primary_color": "Black",
+            "primary_hex": "#18181B",
+            "fabric": "Nylon",
+            "fit": "Slim",
+            "formality": 2,
+            "seasons": ["fall", "winter"],
+            "temp_min_f": 38,
+            "temp_max_f": 64,
+            "style_tags": ["street"],
+        }
+        track_clash = {
+            **zip_clash,
+            "id": "out-track",
+            "name": "Stand-Collar Track Jacket",
+        }
+        overcoat = {
+            "id": "out-coat",
+            "category": "outerwear",
+            "name": "Camel Wool Overcoat",
+            "subcategory": "Overcoat",
+            "primary_color": "Camel",
+            "primary_hex": "#C19A6B",
+            "fabric": "Wool",
+            "fit": "Relaxed",
+            "formality": 3,
+            "seasons": ["fall", "winter"],
+            "temp_min_f": 28,
+            "temp_max_f": 60,
+            "style_tags": ["classic", "layered"],
+        }
+        trench = {**overcoat, "id": "out-trench", "name": "Sand Trench Coat", "subcategory": "Trench Coat"}
+        oversized_field = {
+            **zip_clash,
+            "id": "out-ovf",
+            "name": "Olive Oversized Full-Zip Field Jacket",
+            "fit": "Oversized",
+        }
+        pants = {
+            "id": "pant-1",
+            "category": "bottoms",
+            "name": "Dark Charcoal Chinos",
+            "subcategory": "Chinos",
+            "primary_color": "Charcoal",
+            "primary_hex": "#3F3F46",
+            "fabric": "Cotton",
+            "fit": "Straight",
+            "formality": 2,
+            "seasons": ["spring", "fall", "winter"],
+            "temp_min_f": 32,
+            "temp_max_f": 78,
+            "style_tags": ["casual"],
+        }
+        boots = {
+            "id": "shoe-1",
+            "category": "shoes",
+            "name": "Espresso Leather Boots",
+            "subcategory": "Chelsea Boots",
+            "primary_color": "Espresso",
+            "primary_hex": "#3D2B1F",
+            "fabric": "Leather",
+            "fit": "",
+            "formality": 2,
+            "seasons": ["fall", "winter"],
+            "temp_min_f": 28,
+            "temp_max_f": 75,
+            "style_tags": ["casual"],
+        }
+
+        self.assertTrue(_is_hooded_garment(hoodie))
+        self.assertFalse(_is_hooded_garment(long_sleeve))
+        self.assertTrue(_is_high_neck_or_zip_collar_outer(zip_clash))
+        self.assertTrue(_is_high_neck_or_zip_collar_outer(track_clash))
+        self.assertFalse(_is_high_neck_or_zip_collar_outer(overcoat))
+        self.assertFalse(_is_high_neck_or_zip_collar_outer(trench))
+        self.assertFalse(_is_high_neck_or_zip_collar_outer(oversized_field))
+
+        # Dry 52F cloudy: standalone Base + Hoodie gets no -5 outerwear penalty
+        solo_wx, solo_tips = _score_weather_fit([long_sleeve, hoodie, pants, boots], 52, "cloudy")
+        clash_wx, _ = _score_weather_fit([long_sleeve, hoodie, pants, zip_clash, boots], 52, "cloudy")
+        solo_prop, _ = _score_proportion_texture([long_sleeve, hoodie, pants, boots])
+        coat_prop, _ = _score_proportion_texture([long_sleeve, hoodie, pants, overcoat, boots])
+        clash_prop, _ = _score_proportion_texture([long_sleeve, hoodie, pants, zip_clash, boots])
+
+        self.assertTrue(any("Hoodie / Midlayer Warmth" in t for t in solo_tips))
+        self.assertGreaterEqual(solo_wx, clash_wx - 2.5)
+        self.assertGreater(solo_prop, clash_prop)
+        self.assertGreater(coat_prop, clash_prop)
+        self.assertGreaterEqual(solo_wx + solo_prop, clash_wx + clash_prop)
+
+        # Standalone hoodie beats high-neck full-zip when anchored on the hoodie, and unanchored includes standalone hoodie ahead of clashing combo
+        only_zip_res = recommend_outfits(
+            wardrobe=[long_sleeve, hoodie, pants, zip_clash, boots],
+            occasion="Casual Coffee",
+            temp_f=52,
+            condition="cloudy",
+            limit=3,
+        )
+        self.assertEqual(only_zip_res["outfits"][0]["selection_source"], "rules")
+        solo_idx = next(
+            idx
+            for idx, o in enumerate(only_zip_res["outfits"])
+            if "hd-1" in o["item_ids"] and "out-zip" not in o["item_ids"]
+        )
+        clash_indices = [
+            idx for idx, o in enumerate(only_zip_res["outfits"]) if {"hd-1", "out-zip"}.issubset(o["item_ids"])
+        ]
+        self.assertTrue(all(solo_idx < ci for ci in clash_indices))
+
+        anchored_hd_res = recommend_outfits(
+            wardrobe=[long_sleeve, hoodie, pants, zip_clash, boots],
+            occasion="Casual Coffee",
+            temp_f=52,
+            condition="cloudy",
+            anchor_item_id="hd-1",
+            limit=2,
+        )
+        self.assertIn("hd-1", anchored_hd_res["outfits"][0]["item_ids"])
+        self.assertNotIn("out-zip", anchored_hd_res["outfits"][0]["item_ids"])
+
+        # With both high-neck full-zip and roomy overcoat, high-neck zip is never paired over hoodie on top rank
+        both_res = recommend_outfits(
+            wardrobe=[long_sleeve, hoodie, pants, zip_clash, overcoat, boots],
+            occasion="Casual Coffee",
+            temp_f=52,
+            condition="cloudy",
+            limit=3,
+        )
+        top_combo_ids = set(both_res["outfits"][0]["item_ids"])
+        self.assertFalse({"hd-1", "out-zip"}.issubset(top_combo_ids))
+
+    def test_multi_turn_shortlist_and_visual_sheet_selection(self) -> None:
+        from app.quota import get_user_usage, reset_quota_store
+        from app.stylist.outfits import (
+            _sanitize_visual_item_map,
+            _sanitize_visual_sheets,
+            recommend_outfits,
+            shortlist_outfit_items,
+        )
+
+        reset_quota_store()
+        wardrobe = [
+            {"id": "t1", "category": "tops", "name": "Ivory Tee", "subcategory": "T-Shirt", "layer_role": "base", "primary_color": "Ivory", "primary_hex": "#F5F0E6", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 45, "temp_max_f": 90, "style_tags": ["minimal"]},
+            {"id": "t2", "category": "tops", "name": "Black Long-Sleeve Tee", "subcategory": "T-Shirt", "layer_role": "base", "primary_color": "Black", "primary_hex": "#18181B", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 42, "temp_max_f": 80, "style_tags": ["minimal"]},
+            {"id": "h1", "category": "tops", "name": "Olive Hoodie", "subcategory": "Hoodie / Sweatshirt", "layer_role": "midlayer", "primary_color": "Olive", "primary_hex": "#556B2F", "formality": 1, "seasons": ["fall", "winter"], "temp_min_f": 38, "temp_max_f": 68, "style_tags": ["layered"]},
+            {"id": "b1", "category": "bottoms", "name": "Charcoal Chinos", "subcategory": "Chinos", "primary_color": "Charcoal", "primary_hex": "#3F3F46", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 35, "temp_max_f": 78, "style_tags": ["casual"]},
+            {"id": "b2", "category": "bottoms", "name": "Indigo Jeans", "subcategory": "Straight Jeans", "primary_color": "Navy", "primary_hex": "#1E3A5F", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 35, "temp_max_f": 78, "style_tags": ["casual"]},
+            {"id": "o1", "category": "outerwear", "name": "Camel Overcoat", "subcategory": "Overcoat", "primary_color": "Camel", "primary_hex": "#C19A6B", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 60, "style_tags": ["layered"]},
+            {"id": "o2", "category": "outerwear", "name": "High-Neck Full-Zip Jacket", "subcategory": "Field / Utility Jacket", "primary_color": "Black", "primary_hex": "#18181B", "formality": 2, "seasons": ["fall", "winter"], "temp_min_f": 38, "temp_max_f": 64, "style_tags": ["street"]},
+            {"id": "s1", "category": "shoes", "name": "Espresso Boots", "subcategory": "Chelsea Boots", "primary_color": "Espresso", "primary_hex": "#3D2B1F", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 75, "style_tags": ["classic"]},
+        ]
+
+        # 1) Sanitizers reject SVG/oversized sheets and normalize tags
+        svg_url = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="
+        huge_url = "data:image/jpeg;base64," + "A" * 1_500_000
+        self.assertEqual(len(_sanitize_visual_sheets([TINY_DATA_URL, svg_url, huge_url, TINY_DATA_URL, TINY_DATA_URL, TINY_DATA_URL, TINY_DATA_URL])), 4)
+        self.assertEqual(
+            _sanitize_visual_item_map([{"tag": "1", "id": "t1"}, {"tag": "#12", "id": "ghost"}], {"t1", "h1"}),
+            {"t1": "#01"},
+        )
+
+        # 2) Direct Turn 1 shortlist strips hallucinations, pins anchor, and auto-pads wearable coverage
+        with mock.patch(
+            "app.ai_stylist._call_ai_with_error",
+            return_value=({"item_ids": ["ghost-999", "h1"], "shortlist_note": "Picked olive hoodie base."}, None),
+        ):
+            sl = shortlist_outfit_items(
+                wardrobe=wardrobe,
+                occasion="Casual Walk",
+                temp_f=52,
+                condition="cloudy",
+                anchor_item_id="b2",
+                max_items=8,
+                gemini_api_key="test-key",
+            )
+        self.assertEqual(sl["shortlist_item_ids"][0], "b2")
+        self.assertIn("h1", sl["shortlist_item_ids"])
+        self.assertNotIn("ghost-999", sl["shortlist_item_ids"])
+        self.assertLessEqual(len(sl["shortlist_item_ids"]), 8)
+        self.assertEqual(sl["ai_source"], "gemini")
+        self.assertGreaterEqual(sum(1 for i in sl["shortlist_item_ids"] if i in {"t1", "t2"}), 2)
+        self.assertGreaterEqual(sum(1 for i in sl["shortlist_item_ids"] if i in {"b1", "b2"}), 2)
+        self.assertIn("s1", sl["shortlist_item_ids"])
+        self.assertGreaterEqual(sum(1 for i in sl["shortlist_item_ids"] if i in {"o1", "o2"}), 2)
+
+        # 3) Direct Turn 2 with visual_sheets alone AND alongside user_photo_data
+        ai_out = {
+            "outfits": [
+                {
+                    "item_ids": ["t2", "h1", "b1", "s1"],
+                    "base_top_id": "t2",
+                    "midlayer_top_id": "h1",
+                    "stylist_note": "Base tee under olive hoodie skips the clashing high-neck zip.",
+                }
+            ]
+        }
+        sheet_map = [{"tag": "#01", "id": "t2"}, {"tag": "#02", "id": "h1"}, {"tag": "#03", "id": "o2"}]
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(ai_out, None)) as m_vis:
+            r_sheets_only = recommend_outfits(
+                wardrobe=wardrobe,
+                occasion="Casual Walk",
+                temp_f=52,
+                condition="cloudy",
+                limit=1,
+                gemini_api_key="test-key",
+                shortlist_item_ids=["t2", "h1", "b1", "o2", "s1"],
+                visual_sheets=[TINY_DATA_URL, TINY_DATA_URL],
+                visual_item_map=sheet_map,
+            )
+        self.assertTrue(r_sheets_only["used_garment_vision"])
+        self.assertEqual(r_sheets_only["visual_item_count"], 3)
+        self.assertEqual(r_sheets_only["visual_sheet_count"], 2)
+        self.assertEqual(r_sheets_only["ai_visual_mode"], "multi_turn_sheets")
+        self.assertEqual(r_sheets_only["ai_catalog_mode"], "shortlist")
+        self.assertEqual(r_sheets_only["outfits"][0]["selection_source"], "ai")
+        # Full-closet swap options remain intact despite Turn 2 shortlist
+        self.assertIn("b2", [x["id"] for x in r_sheets_only["outfits"][0]["swap_options"]["bottoms"]])
+        self.assertEqual(m_vis.call_args.kwargs["image_b64"], TINY_PNG_B64)
+        self.assertEqual(len(m_vis.call_args.kwargs["extra_images"]), 1)
+        self.assertEqual(m_vis.call_args.kwargs["timeout"], 28)
+        vis_prompt = m_vis.call_args.args[2]
+        self.assertIn("img=#01 |", vis_prompt)
+        self.assertIn("COLLAR, HOOD & SILHOUETTE COMPATIBILITY", vis_prompt)
+        self.assertIn("Images 1-2 are labeled garment contact sheets", vis_prompt)
+
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(ai_out, None)) as m_both:
+            r_both = recommend_outfits(
+                wardrobe=wardrobe,
+                occasion="Casual Walk",
+                temp_f=52,
+                condition="cloudy",
+                limit=1,
+                gemini_api_key="test-key",
+                about_me={"use_photo_for_stylist": True},
+                user_photo_data=TINY_DATA_URL,
+                shortlist_item_ids=["t2", "h1", "b1", "s1"],
+                visual_sheets=[TINY_DATA_URL],
+                visual_item_map=sheet_map,
+            )
+        self.assertTrue(r_both["used_profile_photo_vision"])
+        self.assertTrue(r_both["used_garment_vision"])
+        self.assertEqual(len(m_both.call_args.kwargs["extra_images"]), 1)
+        self.assertEqual(m_both.call_args.kwargs["timeout"], 28)
+        self.assertIn("Image 1 is the user's optional reference photo", m_both.call_args.args[2])
+
+        # 4) HTTP POST /api/recommend-shortlist + /api/recommend charges EXACTLY 1 scan total on Paid tier
+        paid_headers = {"X-Tanuki-User-Email": "paid@example.test"}
+        with mock.patch.dict(os.environ, {"GEMINI_FREE_API_KEY": "FREE-TEST-KEY"}, clear=False):
+            with mock.patch(
+                "server.shortlist_outfit_items",
+                return_value={
+                    "shortlist_item_ids": ["t2", "h1", "b1", "s1"],
+                    "shortlist_note": "Shortlisted.",
+                    "ai_source": "gemini",
+                    "ai_catalog_count": len(wardrobe),
+                    "ai_catalog_mode": "full",
+                    "ai_warning": None,
+                },
+            ):
+                st1, b1 = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/recommend-shortlist",
+                    {"wardrobe": wardrobe, "occasion": "Casual", "temp_f": 52, "max_items": 18},
+                    extra_headers=paid_headers,
+                )
+            self.assertEqual(st1, 200)
+            self.assertEqual(b1["quota"]["scans_used"], 0)
+            with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(ai_out, None)):
+                st2, b2 = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/recommend",
+                    {
+                        "wardrobe": wardrobe,
+                        "occasion": "Casual",
+                        "temp_f": 52,
+                        "limit": 1,
+                        "shortlist_item_ids": b1["shortlist_item_ids"],
+                        "visual_sheets": [TINY_DATA_URL],
+                        "visual_item_map": sheet_map,
+                    },
+                    extra_headers=paid_headers,
+                )
+            self.assertEqual(st2, 200)
+            self.assertTrue(b2["used_garment_vision"])
+            self.assertEqual(b2["quota"]["scans_used"], 1)
+
+        # 5) Node ESM test for planGarmentContactSheetLayout in static/js/image_processing.js
+        node_bin = shutil.which("node")
+        if node_bin:
+            img_proc_url = (ROOT / "static" / "js" / "image_processing.js").as_uri()
+            shim = f"""
+globalThis.localStorage = {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }};
+globalThis.window = {{ matchMedia: () => ({{ matches: false, addEventListener() {{}} }}) }};
+globalThis.document = {{ documentElement: {{ setAttribute() {{}}, style: {{ setProperty() {{}} }} }}, querySelector: () => null, querySelectorAll: () => [] }};
+const assert = (await import("node:assert/strict")).default;
+const {{ planGarmentContactSheetLayout }} = await import({json.dumps(img_proc_url)});
+const items = Array.from({{ length: 20 }}, (_, i) => ({{
+  id: `item-${{i + 1}}`,
+  name: `Garment Piece Number ${{i + 1}}`,
+  image_data: i === 2 ? "" : "{TINY_DATA_URL}",
+}}));
+const plan = planGarmentContactSheetLayout(items, {{ maxPerSheet: 9, maxSheets: 2, cols: 3 }});
+assert.equal(plan.sheets.length, 2);
+assert.equal(plan.sheets[0].tiles.length, 9);
+assert.equal(plan.sheets[1].tiles.length, 9);
+assert.equal(plan.itemMap.length, 18);
+assert.equal(plan.itemMap[0].tag, "#01");
+assert.equal(plan.itemMap[17].tag, "#18");
+assert.equal(plan.itemMap.some((x) => x.id === "item-3"), false);
+console.log("CONTACT_SHEET_LAYOUT_OK");
+"""
+            proc = subprocess.run([node_bin, "--input-type=module"], input=shim, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, msg=f"contact sheet layout test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+            self.assertIn("CONTACT_SHEET_LAYOUT_OK", proc.stdout)
+
+        # 6) Frontend UI hook checks
+        stylist_js = (ROOT / "static" / "js" / "stylist_and_explore.js").read_text(encoding="utf-8")
+        css_text = (ROOT / "static" / "css" / "08-views-pdp-calendar-stats.css").read_text(encoding="utf-8")
+        self.assertIn("/api/recommend-shortlist", stylist_js)
+        self.assertIn("buildGarmentContactSheets", stylist_js)
+        self.assertIn("AI Curated · Visual", stylist_js)
+        self.assertIn(".outfit-source-badge.is-ai.is-visual", css_text)
+
 
 if __name__ == "__main__":
     unittest.main()
