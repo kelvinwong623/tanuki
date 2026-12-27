@@ -6,6 +6,8 @@ import {
   $,
   $$,
   AI_PROVIDER_META,
+  DEFAULT_COMFORT_TEMP_MAX_F,
+  DEFAULT_COMFORT_TEMP_MIN_F,
   actions,
   esc,
   getLegacyPref,
@@ -21,6 +23,7 @@ import {
   isItemOutdated,
   normalizeAboutMe,
   renderStylistAboutMeBar,
+  syncComfortRangeUI,
   updateSkinDepthSwatch,
 } from "./color_and_items.js";
 import { applyAppearanceSettings, shrinkDataUrlForScan } from "./image_processing.js";
@@ -1343,6 +1346,13 @@ export function syncUserUI() {
   if ($("#set-height")) $("#set-height").value = am.height;
   if ($("#set-weight")) $("#set-weight").value = am.weight;
   if ($("#set-silhouette-goal")) $("#set-silhouette-goal").value = am.silhouette_goal;
+  if ($("#set-comfort-temp-min")) {
+    $("#set-comfort-temp-min").value = String(am.comfort_temp_min_f ?? DEFAULT_COMFORT_TEMP_MIN_F);
+  }
+  if ($("#set-comfort-temp-max")) {
+    $("#set-comfort-temp-max").value = String(am.comfort_temp_max_f ?? DEFAULT_COMFORT_TEMP_MAX_F);
+  }
+  syncComfortRangeUI();
   if ($("#set-style-notes")) $("#set-style-notes").value = am.style_notes;
   if ($("#set-use-photo-for-stylist")) {
     $("#set-use-photo-for-stylist").checked = am.use_photo_for_stylist !== false;

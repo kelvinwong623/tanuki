@@ -20,6 +20,8 @@ import {
   $$,
   AI_PROVIDER_META,
   DEFAULT_ABOUT_ME,
+  DEFAULT_COMFORT_TEMP_MAX_F,
+  DEFAULT_COMFORT_TEMP_MIN_F,
   DRIVE_RENAME_DEFERRED_KEY,
   WARDROBE_PLACEHOLDER_IMG,
   actions,
@@ -91,7 +93,9 @@ import {
   getAboutMePayload,
   nearestFashionColor,
   normalizeAboutMe,
+  normalizeComfortRange,
   renderStylistAboutMeBar,
+  syncComfortRangeUI,
   syncOutdatedWardrobeItems,
   updateSkinDepthSwatch,
   upgradeWardrobeItem,
@@ -146,6 +150,19 @@ const SETTINGS_DIRTY_FIELDS = [
   { id: "set-height", label: "Height", getSaved: () => normalizeAboutMe(state.settings.about_me).height, isText: true },
   { id: "set-weight", label: "Weight", getSaved: () => normalizeAboutMe(state.settings.about_me).weight, isText: true },
   { id: "set-silhouette-goal", label: "Silhouette Goal", getSaved: () => normalizeAboutMe(state.settings.about_me).silhouette_goal },
+  {
+    id: "comfort-range-field",
+    label: "Temperature Comfort Range",
+    getLive: () => {
+      const minVal = $("#set-comfort-temp-min")?.value ?? DEFAULT_COMFORT_TEMP_MIN_F;
+      const maxVal = $("#set-comfort-temp-max")?.value ?? DEFAULT_COMFORT_TEMP_MAX_F;
+      return `${minVal}-${maxVal}`;
+    },
+    getSaved: () => {
+      const am = normalizeAboutMe(state.settings.about_me);
+      return `${am.comfort_temp_min_f ?? DEFAULT_COMFORT_TEMP_MIN_F}-${am.comfort_temp_max_f ?? DEFAULT_COMFORT_TEMP_MAX_F}`;
+    },
+  },
   { id: "set-style-notes", label: "Style Notes", getSaved: () => normalizeAboutMe(state.settings.about_me).style_notes, isText: true },
   { id: "set-ai-provider", label: "Text & Vision Provider", getSaved: () => state.settings.ai_provider || "auto" },
   { id: "set-image-provider", label: "Image Gen Provider", getSaved: () => state.settings.image_provider || "auto" },
@@ -167,8 +184,11 @@ export function refreshSettingsDirtyState({ justSaved = false } = {}) {
   for (const field of SETTINGS_DIRTY_FIELDS) {
     const el = document.getElementById(field.id);
     if (!el) continue;
-    const rawLive = el.value ?? "";
-    const liveVal = field.isText ? String(rawLive).trim() : String(rawLive);
+    const liveVal = field.getLive
+      ? String(field.getLive())
+      : field.isText
+      ? String(el.value ?? "").trim()
+      : String(el.value ?? "");
     const savedVal = String(field.getSaved() ?? "");
     const isDirty = liveVal !== savedVal;
     if (isDirty) dirtyLabels.push(field.label);
@@ -2516,6 +2536,28 @@ function renderStylistWeatherWidget() {
     updateSkinDepthSwatch(e.target.value);
   });
 
+  $("#set-comfort-temp-min")?.addEventListener("input", () => {
+    syncComfortRangeUI("min");
+    refreshSettingsDirtyState();
+  });
+  $("#set-comfort-temp-max")?.addEventListener("input", () => {
+    syncComfortRangeUI("max");
+    refreshSettingsDirtyState();
+  });
+  $("#set-unit")?.addEventListener("change", () => {
+    syncComfortRangeUI();
+  });
+  $("#comfort-temp-presets")?.addEventListener("click", (e) => {
+    const pill = e.target.closest(".pill[data-min][data-max]");
+    if (!pill) return;
+    const minEl = $("#set-comfort-temp-min");
+    const maxEl = $("#set-comfort-temp-max");
+    if (minEl) minEl.value = String(pill.dataset.min);
+    if (maxEl) maxEl.value = String(pill.dataset.max);
+    syncComfortRangeUI();
+    refreshSettingsDirtyState();
+  });
+
   $("#set-use-photo-for-stylist")?.addEventListener("change", async (e) => {
     state.settings.about_me = normalizeAboutMe({
       ...(state.settings.about_me || {}),
@@ -2559,6 +2601,12 @@ function renderStylistWeatherWidget() {
     state.settings.default_city = $("#set-city").value.trim();
     if ($("#set-ai-provider")) state.settings.ai_provider = $("#set-ai-provider").value;
     if ($("#set-image-provider")) state.settings.image_provider = $("#set-image-provider").value;
+    const rawMin = $("#set-comfort-temp-min")?.value;
+    const rawMax = $("#set-comfort-temp-max")?.value;
+    const comfortBounds = normalizeComfortRange(rawMin, rawMax);
+    const isDefaultComfort =
+      comfortBounds.comfort_temp_min_f === DEFAULT_COMFORT_TEMP_MIN_F &&
+      comfortBounds.comfort_temp_max_f === DEFAULT_COMFORT_TEMP_MAX_F;
     state.settings.about_me = normalizeAboutMe({
       skin_depth: $("#set-skin-depth")?.value || "",
       skin_undertone: $("#set-skin-undertone")?.value || "",
@@ -2567,6 +2615,8 @@ function renderStylistWeatherWidget() {
       height: $("#set-height")?.value || "",
       weight: $("#set-weight")?.value || "",
       silhouette_goal: $("#set-silhouette-goal")?.value || "",
+      comfort_temp_min_f: isDefaultComfort ? null : comfortBounds.comfort_temp_min_f,
+      comfort_temp_max_f: isDefaultComfort ? null : comfortBounds.comfort_temp_max_f,
       style_notes: $("#set-style-notes")?.value || "",
       use_photo_for_stylist: $("#set-use-photo-for-stylist")
         ? Boolean($("#set-use-photo-for-stylist").checked)

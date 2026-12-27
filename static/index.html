@@ -919,13 +919,13 @@
           <div id="stylist-cta-bar" class="stylist-cta-bar">
             <div class="stylist-cta-copy">
               <span class="stylist-cta-eyebrow">Ready to Style</span>
-              <span class="stylist-cta-hint">Uses your wardrobe and current weather above</span>
+              <span class="stylist-cta-hint">Starts a fresh session using your wardrobe &amp; weather · Use Restyle below to iterate</span>
             </div>
             <div class="stylist-cta-actions">
               <button type="button" id="generate-outfits-btn" class="btn btn-primary stylist-cta-primary">
                 Style My Outfits
               </button>
-              <button type="button" id="surprise-me-btn" class="btn btn-secondary stylist-cta-secondary" title="Random style and occasion — respects your current weather">
+              <button type="button" id="surprise-me-btn" class="btn btn-secondary stylist-cta-secondary" title="Starts a fresh random style &amp; occasion session — respects your current weather">
                 Surprise Me
               </button>
               <button type="button" id="stylist-clear-session-btn" class="btn btn-ghost btn-sm stylist-cta-reset" title="Reset occasion, formality, nudge, outfit history, and displayed looks for a fresh session">
@@ -1967,6 +1967,38 @@
                         <option value="relaxed">Relaxed / Oversized</option>
                       </select>
                     </label>
+                    <div id="comfort-range-field" class="field comfort-range-field">
+                      <span>Temperature Comfort Range <small class="muted">(optional · drag handles or pick a preset)</small></span>
+                      <div id="comfort-temp-presets" class="quick-pills comfort-temp-presets" role="group" aria-label="Temperature sensitivity presets">
+                        <button type="button" class="pill" data-min="62" data-max="80" aria-pressed="false">Runs Cold</button>
+                        <button type="button" class="pill active" data-min="58" data-max="76" aria-pressed="true">Average (Default)</button>
+                        <button type="button" class="pill" data-min="50" data-max="72" aria-pressed="false">Runs Warm</button>
+                      </div>
+                      <div class="comfort-range-wrap">
+                        <div class="comfort-range-track" aria-hidden="true">
+                          <div id="comfort-zone-cold" class="comfort-zone comfort-zone-cold"></div>
+                          <div id="comfort-zone-mid" class="comfort-zone comfort-zone-mid"></div>
+                          <div id="comfort-zone-hot" class="comfort-zone comfort-zone-hot"></div>
+                        </div>
+                        <input type="range" id="set-comfort-temp-min" class="comfort-range-input comfort-range-min" min="30" max="100" step="1" value="58" aria-label="Feels cold below temperature" />
+                        <input type="range" id="set-comfort-temp-max" class="comfort-range-input comfort-range-max" min="30" max="100" step="1" value="76" aria-label="Feels warm above temperature" />
+                      </div>
+                      <div class="comfort-range-legend" aria-live="polite">
+                        <div class="comfort-legend-item is-cold">
+                          <span class="comfort-legend-title">Add Warm Layers</span>
+                          <strong id="comfort-readout-cold">Below 58°F</strong>
+                        </div>
+                        <div class="comfort-legend-item is-mid">
+                          <span class="comfort-legend-title">Comfortable Middle</span>
+                          <strong id="comfort-readout-mid">58°F – 76°F</strong>
+                        </div>
+                        <div class="comfort-legend-item is-hot">
+                          <span class="comfort-legend-title">Drop Extra Layers</span>
+                          <strong id="comfort-readout-hot">Above 76°F</strong>
+                        </div>
+                      </div>
+                      <small class="field-hint">Below your left handle, the stylist prioritizes warm midlayers and insulated coats over thin unlined shells. Above your right handle, it drops outerwear for breathable single layers.</small>
+                    </div>
                     <label class="field">
                       <span>Personal Fit &amp; Style Notes <small class="muted">(optional)</small></span>
                       <input type="text" id="set-style-notes" maxlength="160" placeholder="e.g. Prefer mid-rise pants, avoid stiff collars, love earthy layers" />

@@ -2238,3 +2238,207 @@
   color: #F4F4F5;
 }
 
+/* ---------- About Me Dual-Thumb Temperature Comfort Range ---------- */
+
+.comfort-range-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface-alt);
+  box-shadow: none;
+  min-width: 0;
+}
+
+.comfort-temp-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.comfort-range-wrap {
+  position: relative;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  margin: 2px 0;
+}
+
+.comfort-range-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.comfort-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-shadow: none;
+}
+
+.comfort-zone-cold {
+  left: 0;
+  background: #93C5FD;
+}
+
+.comfort-zone-mid {
+  background: var(--sage);
+}
+
+.comfort-zone-hot {
+  background: #FDBA74;
+}
+
+[data-theme="dark"] .comfort-zone-cold {
+  background: #2563EB;
+}
+
+[data-theme="dark"] .comfort-zone-hot {
+  background: #D97706;
+}
+
+.comfort-range-input {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  pointer-events: none;
+  -webkit-appearance: none;
+  appearance: none;
+  box-shadow: none;
+  border: 0;
+}
+
+.comfort-range-input:focus {
+  outline: none;
+}
+
+.comfort-range-input::-webkit-slider-runnable-track {
+  background: transparent;
+  border: 0;
+  height: 10px;
+}
+
+.comfort-range-input::-moz-range-track {
+  background: transparent;
+  border: 0;
+  height: 10px;
+}
+
+.comfort-range-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -4px;
+  border-radius: 0;
+  border: 2px solid var(--ink);
+  background: var(--surface);
+  box-shadow: none;
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.comfort-range-input::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 0;
+  border: 2px solid var(--ink);
+  background: var(--surface);
+  box-shadow: none;
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.comfort-range-input:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--cta-bg);
+  outline-offset: 2px;
+}
+
+.comfort-range-input:focus-visible::-moz-range-thumb {
+  outline: 2px solid var(--cta-bg);
+  outline-offset: 2px;
+}
+
+.comfort-range-input:active::-webkit-slider-thumb {
+  cursor: grabbing;
+  background: var(--cta-bg);
+  border-color: var(--cta-bg);
+}
+
+.comfort-range-input:active::-moz-range-thumb {
+  cursor: grabbing;
+  background: var(--cta-bg);
+  border-color: var(--cta-bg);
+}
+
+.comfort-range-legend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.comfort-legend-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: 0;
+  background: var(--surface);
+  min-width: 0;
+}
+
+.comfort-legend-item.is-cold {
+  border-left-color: #2563EB;
+}
+
+.comfort-legend-item.is-mid {
+  border-left-color: var(--sage);
+}
+
+.comfort-legend-item.is-hot {
+  border-left-color: #D97706;
+}
+
+.comfort-legend-title {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  line-height: 1.2;
+}
+
+.comfort-legend-item strong {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 600px) {
+  .comfort-range-legend {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .comfort-legend-item {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+

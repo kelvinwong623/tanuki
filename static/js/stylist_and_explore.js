@@ -925,16 +925,41 @@ async function requestStylistRecommendations({ payloadBase, progress = null, onP
 }
 
 /**
+ * Clears transient Stylist session rotation history, restyle nudges, and inspiration banner
+ * while preserving the user's current Occasion, Weather, Formality, Style Vibe, and Anchor inputs.
+ * Called when starting a brand-new session via `Style My Outfits` or `Surprise Me`.
+ * @returns {void}
+ */
+function clearTransientStylistSession() {
+  state.activeInspiration = null;
+  state.seenStylistSignatures = [];
+  state.lastStylistQueryKey = "";
+  state.activeRefinementFeedback = "";
+  state.effectiveStylistFormality = null;
+  try {
+    sessionStorage.removeItem(STYLIST_ROTATION_KEY);
+  } catch {
+    // sessionStorage may be unavailable in private or restricted browsing contexts
+  }
+  const refineInput = $("#stylist-refine-input");
+  if (refineInput) refineInput.value = "";
+  const activePill = $("#stylist-refine-active-pill");
+  if (activePill) {
+    activePill.textContent = "";
+    activePill.classList.add("hidden");
+  }
+  $("#stylist-refine-clear-btn")?.classList.add("hidden");
+  $("#stylist-inspiration-banner")?.classList.add("hidden");
+}
+
+/**
  * Requests AI or algorithmic outfit recommendations from `/api/recommend` using the current Stylist controls and wardrobe.
- * Clears existing cards immediately while loading and rotates past previously shown outfits on repeat clicks.
+ * Always starts a fresh session when `isRestyle` is `false`; only `Restyle` preserves the active session and rotates past shown outfits.
  * @param {Object} [options] - Generation options.
- * @param {boolean} [options.isRestyle=false] - When true, preserves currently displayed outfit signatures in `exclude_signatures` so nudges return fresh outfits.
+ * @param {boolean} [options.isRestyle=false] - When true, preserves the active session and nudges from the currently displayed outfits.
  * @returns {Promise<void>}
  */
 export async function generateOutfits({ isRestyle = false } = {}) {
-  if (!state.activeInspiration) {
-    $("#stylist-inspiration-banner")?.classList.add("hidden");
-  }
   const btn = $("#generate-outfits-btn");
   btn.disabled = true;
   btn.textContent = "Styling...";
@@ -961,17 +986,27 @@ export async function generateOutfits({ isRestyle = false } = {}) {
     const anchorItemId = $("#anchor-select").value || null;
     const rawFormality = Number($("#stylist-formality-slider")?.value || 0);
     const targetFormality = rawFormality >= 1 && rawFormality <= 5 ? rawFormality : null;
-    const refinementFeedback = ($("#stylist-refine-input")?.value || "").trim();
-    if (
-      !state.lastStylistQueryKey &&
-      (!Array.isArray(state.seenStylistSignatures) || !state.seenStylistSignatures.length)
-    ) {
-      const savedRotation = loadStylistRotation();
-      if (savedRotation.queryKey) {
-        state.lastStylistQueryKey = savedRotation.queryKey;
-        state.seenStylistSignatures = savedRotation.seen;
+    let refinementFeedback = "";
+
+    if (!isRestyle) {
+      clearTransientStylistSession();
+    } else {
+      if (!state.activeInspiration) {
+        $("#stylist-inspiration-banner")?.classList.add("hidden");
+      }
+      refinementFeedback = ($("#stylist-refine-input")?.value || "").trim();
+      if (
+        !state.lastStylistQueryKey &&
+        (!Array.isArray(state.seenStylistSignatures) || !state.seenStylistSignatures.length)
+      ) {
+        const savedRotation = loadStylistRotation();
+        if (savedRotation.queryKey) {
+          state.lastStylistQueryKey = savedRotation.queryKey;
+          state.seenStylistSignatures = savedRotation.seen;
+        }
       }
     }
+
     const queryKey = JSON.stringify([
       occasion.toLowerCase(),
       tempF,
@@ -982,6 +1017,7 @@ export async function generateOutfits({ isRestyle = false } = {}) {
       targetFormality,
       refinementFeedback.toLowerCase(),
     ]);
+
     if (isRestyle) {
       const mergedExclude = Array.isArray(state.seenStylistSignatures)
         ? [...state.seenStylistSignatures]
@@ -990,13 +1026,11 @@ export async function generateOutfits({ isRestyle = false } = {}) {
         if (!mergedExclude.includes(sig)) mergedExclude.push(sig);
       }
       state.seenStylistSignatures = mergedExclude.slice(-30);
-      state.lastStylistQueryKey = queryKey;
-      saveStylistRotation();
-    } else if (queryKey !== state.lastStylistQueryKey) {
-      state.lastStylistQueryKey = queryKey;
+    } else {
       state.seenStylistSignatures = [];
-      saveStylistRotation();
     }
+    state.lastStylistQueryKey = queryKey;
+    saveStylistRotation();
     const lightWardrobe = buildLightWardrobe(state.wardrobe);
     const data = await requestStylistRecommendations({
       payloadBase: {
@@ -1136,7 +1170,7 @@ export async function generateSurpriseOutfit() {
     return;
   }
   const btn = $("#surprise-me-btn");
-  state.activeInspiration = null;
+  clearTransientStylistSession();
   btn.disabled = true;
   btn.textContent = "Surprising...";
   const hasAi = hasEffectiveTextAi();
@@ -1197,6 +1231,8 @@ export async function generateSurpriseOutfit() {
         trend: randTrend.key,
         anchor_item_id: randAnchor,
         limit: 3,
+        exclude_signatures: [],
+        refinement_feedback: "",
         ...getAiPayload(),
         ...getAboutMeAiFields({ includePhoto: true }),
       },
@@ -1233,6 +1269,17 @@ export async function generateSurpriseOutfit() {
     } else {
       state.recommendations = mapped;
     }
+
+    state.seenStylistSignatures = state.recommendations.map(getOutfitCoreSig).filter(Boolean).slice(-30);
+    state.lastStylistQueryKey = JSON.stringify([
+      "surprise",
+      randOcc.toLowerCase(),
+      tempF,
+      condition,
+      timeOfDay,
+      randTrend.key,
+    ]);
+    saveStylistRotation();
 
     const banner = $("#stylist-inspiration-banner");
     const bannerText = $("#stylist-inspiration-text");

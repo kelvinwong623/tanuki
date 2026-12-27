@@ -6,6 +6,8 @@ import {
   $,
   ABOUT_ME_LABELS,
   DEFAULT_ABOUT_ME,
+  DEFAULT_COMFORT_TEMP_MAX_F,
+  DEFAULT_COMFORT_TEMP_MIN_F,
   FALLBACK_FASHION_COLORS,
   FALLBACK_SUBCATEGORIES,
   SKIN_DEPTH_HEX,
@@ -13,6 +15,7 @@ import {
   getLegacyPref,
   resolveSettingsAppearance,
   state,
+  toDisplayTemp,
   toast,
 } from "./state.js";
 import { hasEffectiveTextAi } from "./api_and_quota.js";
@@ -204,6 +207,121 @@ export function upgradeOutfit(outfit) {
 }
 
 /**
+ * Sanitizes and clamps a personalized temperature comfort range (`°F`).
+ * Returns `null` for both bounds when both inputs are unset or non-finite.
+ * @param {number|string|null|undefined} minRaw - Lower comfort bound ("feels cold below", °F).
+ * @param {number|string|null|undefined} maxRaw - Upper comfort bound ("feels warm above", °F).
+ * @returns {{comfort_temp_min_f: number|null, comfort_temp_max_f: number|null}} Clamped comfort bounds with at least a 6°F gap.
+ */
+export function normalizeComfortRange(minRaw, maxRaw) {
+  const isEmpty = (v) => v === null || v === undefined || v === "" || typeof v === "boolean";
+  if (isEmpty(minRaw) && isEmpty(maxRaw)) {
+    return { comfort_temp_min_f: null, comfort_temp_max_f: null };
+  }
+  const minNum = isEmpty(minRaw) ? NaN : Number(minRaw);
+  const maxNum = isEmpty(maxRaw) ? NaN : Number(maxRaw);
+  if (!Number.isFinite(minNum) && !Number.isFinite(maxNum)) {
+    return { comfort_temp_min_f: null, comfort_temp_max_f: null };
+  }
+  let minF = Number.isFinite(minNum) ? Math.round(minNum) : DEFAULT_COMFORT_TEMP_MIN_F;
+  let maxF = Number.isFinite(maxNum) ? Math.round(maxNum) : DEFAULT_COMFORT_TEMP_MAX_F;
+  minF = Math.max(35, Math.min(80, minF));
+  maxF = Math.max(50, Math.min(95, maxF));
+  if (maxF < minF + 6) {
+    maxF = Math.min(95, minF + 6);
+    if (maxF < minF + 6) minF = Math.max(35, maxF - 6);
+  }
+  return { comfort_temp_min_f: minF, comfort_temp_max_f: maxF };
+}
+
+/**
+ * Formats a Fahrenheit temperature using an explicit unit (`"F"` or `"C"`).
+ * @param {number} tempF - Temperature in degrees Fahrenheit.
+ * @param {string} unit - Target display unit (`"C"` or `"F"`).
+ * @returns {string} Formatted temperature string (e.g., `58°F` or `14°C`).
+ */
+function formatComfortTemp(tempF, unit) {
+  if (unit === "C") {
+    return `${Math.round(((tempF - 32) * 5) / 9)}°C`;
+  }
+  return `${Math.round(tempF)}°F`;
+}
+
+/**
+ * Synchronizes the dual-thumb Temperature Comfort Range bar, colored track zones,
+ * live `°F`/`°C` readouts, thumb stacking order, and active quick preset pill.
+ * @param {"min"|"max"|null} [activeHandle=null] - Handle currently being dragged, used to preserve minimum gap and z-order.
+ * @returns {{min: number, max: number}|null} Normalized comfort bounds, or `null` if slider elements are absent.
+ */
+export function syncComfortRangeUI(activeHandle = null) {
+  const minEl = $("#set-comfort-temp-min");
+  const maxEl = $("#set-comfort-temp-max");
+  if (!minEl || !maxEl) return null;
+
+  let minF = Math.round(Number(minEl.value));
+  let maxF = Math.round(Number(maxEl.value));
+  if (!Number.isFinite(minF)) minF = DEFAULT_COMFORT_TEMP_MIN_F;
+  if (!Number.isFinite(maxF)) maxF = DEFAULT_COMFORT_TEMP_MAX_F;
+
+  if (activeHandle === "min") {
+    minF = Math.max(35, Math.min(80, minF));
+    if (minF > maxF - 6) minF = Math.max(35, maxF - 6);
+  } else if (activeHandle === "max") {
+    maxF = Math.max(50, Math.min(95, maxF));
+    if (maxF < minF + 6) maxF = Math.min(95, minF + 6);
+  } else {
+    const norm = normalizeComfortRange(minF, maxF);
+    minF = norm.comfort_temp_min_f ?? DEFAULT_COMFORT_TEMP_MIN_F;
+    maxF = norm.comfort_temp_max_f ?? DEFAULT_COMFORT_TEMP_MAX_F;
+  }
+
+  minEl.value = String(minF);
+  maxEl.value = String(maxF);
+  minEl.style.zIndex = activeHandle === "min" || minF >= 72 ? "4" : "2";
+  maxEl.style.zIndex = activeHandle === "max" ? "4" : "3";
+
+  const span = 70; // 30°F..100°F track scale
+  const minPct = Math.max(0, Math.min(100, ((minF - 30) / span) * 100));
+  const maxPct = Math.max(0, Math.min(100, ((maxF - 30) / span) * 100));
+
+  const coldZone = $("#comfort-zone-cold");
+  const midZone = $("#comfort-zone-mid");
+  const hotZone = $("#comfort-zone-hot");
+  if (coldZone) coldZone.style.width = `${minPct}%`;
+  if (midZone) {
+    midZone.style.left = `${minPct}%`;
+    midZone.style.width = `${Math.max(0, maxPct - minPct)}%`;
+  }
+  if (hotZone) {
+    hotZone.style.left = `${maxPct}%`;
+    hotZone.style.width = `${Math.max(0, 100 - maxPct)}%`;
+  }
+
+  const unit = $("#set-unit")?.value || state.settings?.preferred_unit || "F";
+  const minStr = formatComfortTemp(minF, unit);
+  const maxStr = formatComfortTemp(maxF, unit);
+  minEl.setAttribute("aria-valuetext", `Feels cold below ${minStr}`);
+  maxEl.setAttribute("aria-valuetext", `Feels warm above ${maxStr}`);
+
+  const coldReadout = $("#comfort-readout-cold");
+  const midReadout = $("#comfort-readout-mid");
+  const hotReadout = $("#comfort-readout-hot");
+  if (coldReadout) coldReadout.textContent = `Below ${minStr}`;
+  if (midReadout) midReadout.textContent = `${minStr} – ${maxStr}`;
+  if (hotReadout) hotReadout.textContent = `Above ${maxStr}`;
+
+  document.querySelectorAll("#comfort-temp-presets .pill").forEach((pill) => {
+    const pMin = Number(pill.dataset.min);
+    const pMax = Number(pill.dataset.max);
+    const matches = pMin === minF && pMax === maxF;
+    pill.classList.toggle("active", matches);
+    pill.setAttribute("aria-pressed", String(matches));
+  });
+
+  return { min: minF, max: maxF };
+}
+
+/**
  * Sanitizes and normalizes the user's "About Me" styling profile fields with safe defaults.
  * @param {Object|null} [raw=null] - Raw `about_me` settings object.
  * @returns {Object} Normalized `about_me` profile object.
@@ -214,6 +332,7 @@ export function normalizeAboutMe(raw = null) {
     const clean = String(val || "").trim().toLowerCase();
     return Object.prototype.hasOwnProperty.call(map, clean) ? clean : "";
   };
+  const comfort = normalizeComfortRange(r.comfort_temp_min_f, r.comfort_temp_max_f);
   return {
     skin_depth: pickEnum(r.skin_depth, ABOUT_ME_LABELS.skin_depth),
     skin_undertone: pickEnum(r.skin_undertone, ABOUT_ME_LABELS.skin_undertone),
@@ -223,6 +342,8 @@ export function normalizeAboutMe(raw = null) {
     body_build: pickEnum(r.body_build, ABOUT_ME_LABELS.body_build),
     silhouette_goal: pickEnum(r.silhouette_goal, ABOUT_ME_LABELS.silhouette_goal),
     style_notes: String(r.style_notes || "").trim().slice(0, 160),
+    comfort_temp_min_f: comfort.comfort_temp_min_f,
+    comfort_temp_max_f: comfort.comfort_temp_max_f,
     use_photo_for_stylist: r.use_photo_for_stylist !== false,
   };
 }
@@ -242,7 +363,9 @@ export function hasAboutMeDetails(am) {
       a.weight ||
       a.body_build ||
       a.silhouette_goal ||
-      a.style_notes
+      a.style_notes ||
+      (a.comfort_temp_min_f !== null && a.comfort_temp_min_f !== undefined) ||
+      (a.comfort_temp_max_f !== null && a.comfort_temp_max_f !== undefined)
   );
 }
 
@@ -349,6 +472,11 @@ export function renderStylistAboutMeBar() {
   if (am.weight) tags.push(`<span class="stat-pill">${esc(am.weight)}</span>`);
   if (am.silhouette_goal) {
     tags.push(`<span class="stat-pill">${esc(ABOUT_ME_LABELS.silhouette_goal[am.silhouette_goal])}</span>`);
+  }
+  if (am.comfort_temp_min_f !== null && am.comfort_temp_max_f !== null) {
+    tags.push(
+      `<span class="stat-pill">${esc(`Comfort: ${toDisplayTemp(am.comfort_temp_min_f)}–${toDisplayTemp(am.comfort_temp_max_f)}`)}</span>`
+    );
   }
   if (am.style_notes) {
     const shortNote = am.style_notes.length > 36 ? `${am.style_notes.slice(0, 35)}…` : am.style_notes;

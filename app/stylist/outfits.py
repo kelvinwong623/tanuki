@@ -139,6 +139,153 @@ def _is_high_neck_or_zip_collar_outer(item: Dict[str, Any]) -> bool:
     return False
 
 
+_INSULATED_OUTER_RE = re.compile(
+    r"\b(puffer|parka|down|overcoat|peacoat|duffle|shearling|sherpa|quilted|padded|insulated|thermal|fleece[\s-]?lined|wool|cashmere|heavy(?:weight)?|winter\s+coat|lined\s+coat|lined\s+jacket|fleece)\b"
+)
+
+_LIGHT_SHELL_OUTER_RE = re.compile(
+    r"\b(utility|chore|denim|windbreaker|bomber|track|shell|rain|anorak|shacket|overshirt|lightweight|unlined|coach|harrington|field)\b"
+)
+
+_WARM_MIDLAYER_TOP_RE = re.compile(
+    r"\b(sweater|knit|hoodie|sweatshirt|fleece|flannel|thermal|wool|cashmere|merino|cardigan|pullover)\b"
+)
+
+DEFAULT_COMFORT_TEMP_MIN_F = 58
+DEFAULT_COMFORT_TEMP_MAX_F = 76
+
+
+def _normalize_comfort_range(min_raw: Any, max_raw: Any) -> Tuple[Optional[int], Optional[int]]:
+    """Clamp personalized About Me comfort temperature bounds (°F) with a minimum 6°F span.
+
+    Returns ``(None, None)`` when both bounds are absent, empty, boolean, or unparseable.
+
+    Args:
+        min_raw: Lower comfort bound ("feels cold below", °F).
+        max_raw: Upper comfort bound ("feels warm above", °F).
+
+    Returns:
+        Tuple ``(comfort_temp_min_f, comfort_temp_max_f)`` or ``(None, None)``.
+    """
+    def _is_empty(v: Any) -> bool:
+        """Return whether a raw temperature input should be treated as unset."""
+        return v is None or v == "" or isinstance(v, bool)
+
+    def _to_float(v: Any) -> Optional[float]:
+        """Parse a numeric temperature value, returning ``None`` when invalid."""
+        if _is_empty(v):
+            return None
+        try:
+            num = float(v)
+        except (TypeError, ValueError):
+            return None
+        if num != num or num in (float("inf"), float("-inf")):
+            return None
+        return num
+
+    if _is_empty(min_raw) and _is_empty(max_raw):
+        return (None, None)
+    min_num = _to_float(min_raw)
+    max_num = _to_float(max_raw)
+    if min_num is None and max_num is None:
+        return (None, None)
+    min_f = int(round(min_num)) if min_num is not None else DEFAULT_COMFORT_TEMP_MIN_F
+    max_f = int(round(max_num)) if max_num is not None else DEFAULT_COMFORT_TEMP_MAX_F
+    min_f = max(35, min(80, min_f))
+    max_f = max(50, min(95, max_f))
+    if max_f < min_f + 6:
+        max_f = min(95, min_f + 6)
+        if max_f < min_f + 6:
+            min_f = max(35, max_f - 6)
+    return (min_f, max_f)
+
+
+def _resolve_comfort_thresholds(about_me: Any = None) -> Dict[str, int]:
+    """Derive personalized temperature cutoffs from About Me comfort bounds.
+
+    Falls back to ``58–76°F`` when unset so existing defaults stay consistent.
+
+    Args:
+        about_me: Optional raw or normalized About Me styling profile dictionary.
+
+    Returns:
+        Dictionary of derived integer thresholds in degrees Fahrenheit.
+    """
+    norm = _normalize_about_me(about_me)
+    cmin = norm["comfort_temp_min_f"] if norm["comfort_temp_min_f"] is not None else DEFAULT_COMFORT_TEMP_MIN_F
+    cmax = norm["comfort_temp_max_f"] if norm["comfort_temp_max_f"] is not None else DEFAULT_COMFORT_TEMP_MAX_F
+    return {
+        "comfort_min_f": cmin,
+        "comfort_max_f": cmax,
+        "cold_layer_cut": cmin,
+        "deep_cold_cut": cmin - 8,
+        "warm_fabric_cut": cmin - 3,
+        "shorts_cut": cmin + 4,
+        "disqualify_shorts_cut": cmin + 2,
+        "allow_two_tops_cut": cmin + 8,
+        "allow_two_tops_ceil": cmax - 2,
+        "hot_two_tops_pen": cmax,
+        "hot_cut": cmax,
+    }
+
+
+def _is_insulated_or_heavy_outer(item: Dict[str, Any]) -> bool:
+    """Return whether an outerwear piece offers real thermal insulation for cold weather.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        ``True`` for insulated/heavy coats (puffer, parka, down, wool, fleece-lined,
+        quilted, shearling, ``"insulated"`` weather tag, or ``temp_min_f <= 35``).
+    """
+    if item.get("category") != "outerwear":
+        return False
+    wtags = {str(t).lower() for t in (item.get("weather_tags") or [])}
+    if "insulated" in wtags:
+        return True
+    if _safe_int(item.get("temp_min_f", 45), 45) <= 35:
+        return True
+    tags_str = " ".join(str(t) for t in (item.get("style_tags") or []))
+    raw_text = f"{item.get('name', '')} {item.get('subcategory', '')} {item.get('fabric', '')} {tags_str}".lower()
+    cleaned = re.sub(r"\b(unlined|non[\s-]?insulated|not\s+insulated)\b", " ", raw_text)
+    return bool(_INSULATED_OUTER_RE.search(cleaned))
+
+
+def _is_light_shell_outer(item: Dict[str, Any]) -> bool:
+    """Return whether an outerwear piece is a thin unlined shell, utility, or windbreaker jacket.
+
+    Args:
+        item: Wardrobe garment dictionary.
+
+    Returns:
+        ``True`` when the piece is outerwear matching light shell terms and not insulated/heavy.
+    """
+    if item.get("category") != "outerwear":
+        return False
+    if _is_insulated_or_heavy_outer(item):
+        return False
+    tags_str = " ".join(str(t) for t in (item.get("style_tags") or []))
+    text = f"{item.get('name', '')} {item.get('subcategory', '')} {item.get('fabric', '')} {tags_str}".lower()
+    return bool(_LIGHT_SHELL_OUTER_RE.search(text))
+
+
+def _has_warm_midlayer_top(tops: List[Dict[str, Any]]) -> bool:
+    """Return whether any top in ``tops`` is a warm knit, hoodie, fleece, flannel, or thermal.
+
+    Args:
+        tops: List of top garment dictionaries in a candidate outfit.
+
+    Returns:
+        ``True`` when at least one top provides genuine midlayer warmth.
+    """
+    for t in tops:
+        txt = f"{t.get('name', '')} {t.get('subcategory', '')} {t.get('fabric', '')}".lower()
+        if _is_hooded_garment(t) or _WARM_MIDLAYER_TOP_RE.search(txt):
+            return True
+    return False
+
+
 def _has_warm_layered_tops(items: List[Dict[str, Any]]) -> bool:
     """Return whether an outfit has a valid two-top pairing including a hoodie or warm midlayer.
 
@@ -831,17 +978,20 @@ def _score_weather_fit(
     temp_f: int,
     condition: str,
     time_of_day: str = "all_day",
+    comfort_thresholds: Optional[Dict[str, int]] = None,
 ) -> Tuple[float, List[str]]:
     """Score how well an outfit candidate handles temperature, wind/rain, and time of day (0-24).
 
-    Applies strong penalties for warm-weather garments (shorts, open sandals, sleeveless tops,
-    and summer-only items) in cold or breezy evening conditions while rewarding thermal layers.
+    Uses personalized ``comfort_thresholds`` (default ``58–76°F``) to penalize warm-weather
+    garments in cold weather, separate windproofing from thermal insulation, and penalize a
+    bare tee paired only with a thin unlined utility/windbreaker shell below ``deep_cold_cut``.
 
     Args:
         items: List of garment dictionaries forming a candidate outfit.
         temp_f: Ambient temperature in degrees Fahrenheit.
         condition: Weather condition label (e.g. ``"mild"``, ``"rainy"``, ``"windy"``).
         time_of_day: Time-of-day selector used for evening/night cooling adjustments.
+        comfort_thresholds: Optional derived thresholds from ``_resolve_comfort_thresholds``.
 
     Returns:
         A ``(weather_score, applied_tips)`` tuple.
@@ -850,8 +1000,17 @@ def _score_weather_fit(
     tips: List[str] = []
     cond = (condition or "mild").lower()
     eff_temp = _effective_temp_f(temp_f, cond, time_of_day)
+    ct = comfort_thresholds or _resolve_comfort_thresholds(None)
+    cold_cut = ct["cold_layer_cut"]
+    deep_cold_cut = ct["deep_cold_cut"]
+    warm_fabric_cut = ct["warm_fabric_cut"]
+    shorts_cut = ct["shorts_cut"]
+    hot_cut = ct["hot_cut"]
+    hot_two_tops_pen = ct["hot_two_tops_pen"]
 
-    has_outer = any(i.get("category") == "outerwear" for i in items)
+    outers = [i for i in items if i.get("category") == "outerwear"]
+    tops = [i for i in items if i.get("category") == "tops"]
+    has_outer = bool(outers)
     all_weather_tags = {str(tag).lower() for i in items for tag in (i.get("weather_tags") or [])}
     all_text = " ".join(
         f"{i.get('name','')} {i.get('subcategory','')} {i.get('fabric','')}".lower()
@@ -872,37 +1031,47 @@ def _score_weather_fit(
             score -= 4.0
 
         seasons = {str(s).lower() for s in (it.get("seasons") or [])}
-        if eff_temp <= 55 and seasons == {"summer"}:
+        if eff_temp <= warm_fabric_cut and seasons == {"summer"}:
             score -= 5.0
     if items:
         score += (in_range_count / len(items)) * 4.0
 
-    if eff_temp <= 62:
+    if eff_temp <= shorts_cut:
         if any(_is_shorts_bottom(i) for i in items):
-            score -= 18.0 if eff_temp <= 55 else 14.0
+            score -= 18.0 if eff_temp <= warm_fabric_cut else 14.0
         if any(_is_open_sandal(i) for i in items):
             score -= 10.0
         if any(_is_sleeveless_top(i) for i in items):
             score -= 3.0 if has_outer else 8.0
 
     is_wet_or_windy = any(k in cond for k in ("rain", "snow", "wind"))
-    if eff_temp <= 58:
+    standalone_hoodie_floor = max(42, deep_cold_cut - 4)
+    if eff_temp <= cold_cut:
         if has_outer:
             score += 3.5
             tips.append(f"Thermal Layering: Outerwear included for {temp_f}°F temperatures.")
-        elif _has_warm_layered_tops(items) and eff_temp >= 46 and not is_wet_or_windy:
+        elif _has_warm_layered_tops(items) and eff_temp >= standalone_hoodie_floor and not is_wet_or_windy:
             score += 1.5
             tips.append(
                 "Hoodie / Midlayer Warmth: Layered base and warm top handle cool dry weather without forcing an extra jacket."
             )
         else:
             score -= 5.0
-        if eff_temp <= 55 and any(
+        if eff_temp <= warm_fabric_cut and any(
             k in all_text or k in all_weather_tags
-            for k in ("wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated", "windproof")
+            for k in ("wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated")
         ):
             score += 2.5
-    elif eff_temp >= 78:
+        if eff_temp <= deep_cold_cut:
+            has_insulated = any(_is_insulated_or_heavy_outer(o) for o in outers)
+            has_warm_mid = _has_warm_midlayer_top(tops)
+            has_only_light_shell = has_outer and not has_insulated and all(_is_light_shell_outer(o) for o in outers)
+            if has_insulated or (has_outer and (len(tops) >= 2 or has_warm_mid)):
+                score += 2.5
+                tips.append(f"Cold-Weather Insulation: Heavy coat or layered warmth selected for {temp_f}°F.")
+            elif has_only_light_shell and len(tops) < 2 and not has_warm_mid:
+                score -= 4.5
+    elif eff_temp >= hot_cut:
         if has_outer:
             score -= 5.5
         if "breathable" in all_weather_tags or any(f in all_text for f in ("linen", "cotton", "short")):
@@ -929,12 +1098,11 @@ def _score_weather_fit(
         elif "breathable" in all_weather_tags:
             score += 2.5
 
-    tops = [i for i in items if i.get("category") == "tops"]
     if len(tops) >= 2 and _is_valid_top_layer_pair(tops[0], tops[1]):
-        if eff_temp <= 62:
+        if eff_temp <= shorts_cut:
             score += 3.0
             tips.append("Smart Top Layering: Base layer paired under midlayer for comfortable warmth.")
-        elif eff_temp >= 76:
+        elif eff_temp >= hot_two_tops_pen:
             score -= 5.0
 
     return (round(max(0.0, min(24.0, score)), 1), tips)
@@ -1076,12 +1244,13 @@ def _rank_category_pool(
     exclude_item_ids: Optional[set] = None,
     is_winter_holiday: bool = False,
     refinement: Optional[Dict[str, Any]] = None,
+    comfort_thresholds: Optional[Dict[str, int]] = None,
 ) -> List[Dict[str, Any]]:
     """Filter and rank every wardrobe item in one category by weather, occasion, and trend fit.
 
-    Inspects the full category pool (never slicing before filtering) and excludes shorts,
-    open sandals, or sleeveless tops in cold or elevated-occasion contexts when suitable
-    alternatives exist in the closet. Anchored items are always preserved at index 0.
+    Inspects the full category pool (never slicing before filtering), respects personalized
+    comfort temperature cutoffs, promotes insulated outerwear over thin unlined shells in
+    deep cold, and excludes shorts, open sandals, or sleeveless tops when alternatives exist.
 
     Args:
         items: Full list of wardrobe items belonging to ``category``.
@@ -1095,17 +1264,32 @@ def _rank_category_pool(
         exclude_item_ids: Optional set of item IDs to gently deprioritize for rotation.
         is_winter_holiday: Whether the occasion specifies a winter/holiday gathering.
         refinement: Optional parsed refinement feedback dictionary.
+        comfort_thresholds: Optional derived thresholds from ``_resolve_comfort_thresholds``.
 
     Returns:
         Sorted list of items starting with the best weather/occasion matches.
     """
     if not items:
         return []
+    ct = comfort_thresholds or _resolve_comfort_thresholds(None)
+    cold_cut = ct["cold_layer_cut"]
+    deep_cold_cut = ct["deep_cold_cut"]
+    warm_fabric_cut = ct["warm_fabric_cut"]
+    shorts_cut = ct["shorts_cut"]
+    disqualify_shorts_cut = ct["disqualify_shorts_cut"]
+    hot_cut = ct["hot_cut"]
+
     excluded_ids = exclude_item_ids or set()
     profile = TREND_PROFILES.get(trend_key, TREND_PROFILES["balanced"])
-    disqualify_shorts = eff_temp <= 60 or target_form >= 3.0 or is_winter_holiday
-    disqualify_sandals = eff_temp <= 60 or target_form >= 3.0 or is_winter_holiday or "rain" in condition or "snow" in condition
-    disqualify_sleeveless = eff_temp <= 58
+    disqualify_shorts = eff_temp <= disqualify_shorts_cut or target_form >= 3.0 or is_winter_holiday
+    disqualify_sandals = (
+        eff_temp <= disqualify_shorts_cut
+        or target_form >= 3.0
+        or is_winter_holiday
+        or "rain" in condition
+        or "snow" in condition
+    )
+    disqualify_sleeveless = eff_temp <= cold_cut
 
     def _is_disqualified(it: Dict[str, Any]) -> bool:
         """Return whether an item should be excluded when suitable alternatives exist."""
@@ -1139,14 +1323,14 @@ def _rank_category_pool(
             s -= 6.0
 
         seasons = {str(x).lower() for x in (it.get("seasons") or [])}
-        if (eff_temp <= 55 or is_winter_holiday) and seasons == {"summer"}:
+        if (eff_temp <= warm_fabric_cut or is_winter_holiday) and seasons == {"summer"}:
             s -= 8.0
-        elif eff_temp <= 55 and ("winter" in seasons or "fall" in seasons):
+        elif eff_temp <= warm_fabric_cut and ("winter" in seasons or "fall" in seasons):
             s += 3.0
-        elif eff_temp >= 78 and "summer" in seasons:
+        elif eff_temp >= hot_cut and "summer" in seasons:
             s += 3.0
 
-        if eff_temp <= 62 or is_winter_holiday:
+        if eff_temp <= shorts_cut or is_winter_holiday:
             if _is_shorts_bottom(it):
                 s -= 20.0
             if _is_open_sandal(it):
@@ -1175,8 +1359,13 @@ def _rank_category_pool(
             s += 4.0
         if "wind" in condition and "windproof" in wtags:
             s += 3.0
-        if eff_temp <= 55 and any(k in text for k in ("wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated")):
+        if eff_temp <= warm_fabric_cut and any(k in text for k in ("wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated")):
             s += 2.5
+        if category == "outerwear" and eff_temp <= deep_cold_cut:
+            if _is_insulated_or_heavy_outer(it):
+                s += 3.5
+            elif _is_light_shell_outer(it):
+                s -= 2.0
 
         s += _score_refinement_bias(it, refinement)
 
@@ -1248,6 +1437,7 @@ def _build_scored_outfit_candidates(
     ranked_out: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     target_formality: Optional[float] = None,
     refinement_feedback: str = "",
+    comfort_thresholds: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
     """Generate and rank outfit combinations using full-closet filtering and two-stage scoring.
 
@@ -1267,10 +1457,18 @@ def _build_scored_outfit_candidates(
         ranked_out: Optional dict populated in place with ranked category pools for swaps.
         target_formality: Optional explicit formality slider target (1.0-5.0).
         refinement_feedback: Optional free-text restyle feedback string.
+        comfort_thresholds: Optional derived thresholds from ``_resolve_comfort_thresholds``.
 
     Returns:
         A ``(scored_candidates, items_by_category)`` tuple sorted descending by score.
     """
+    ct = comfort_thresholds or _resolve_comfort_thresholds(None)
+    shorts_cut = ct["shorts_cut"]
+    hot_cut = ct["hot_cut"]
+    allow_two_tops_cut = ct["allow_two_tops_cut"]
+    allow_two_tops_ceil = ct["allow_two_tops_ceil"]
+    standalone_hoodie_floor = max(42, ct["deep_cold_cut"] - 4)
+
     by_cat: Dict[str, List[Dict[str, Any]]] = {c: [] for c in CATEGORIES}
     for item in wardrobe:
         if not isinstance(item, dict):
@@ -1305,16 +1503,17 @@ def _build_scored_outfit_candidates(
             exclude_item_ids=exclude_item_ids,
             is_winter_holiday=is_winter_holiday,
             refinement=parsed_fb,
+            comfort_thresholds=ct,
         )
         for c in CATEGORIES
     }
     if ranked_out is not None:
         ranked_out.update(ranked_by_cat)
 
-    need_outer = eff_temp <= 62 or any(k in cond_low for k in ("rain", "snow", "wind"))
+    need_outer = eff_temp <= shorts_cut or any(k in cond_low for k in ("rain", "snow", "wind"))
     if anchor_item and anchor_item.get("category") == "outerwear":
         outer_choices: List[Optional[Dict[str, Any]]] = [anchor_item]
-    elif eff_temp >= 78 and "rain" not in cond_low and "wind" not in cond_low:
+    elif eff_temp >= hot_cut and "rain" not in cond_low and "wind" not in cond_low:
         outer_choices = [None]
     elif need_outer and ranked_by_cat["outerwear"]:
         outer_choices = ranked_by_cat["outerwear"][:5]
@@ -1338,8 +1537,8 @@ def _build_scored_outfit_candidates(
         anchor_item and anchor_item.get("category") == "tops" and _infer_top_layer_role(anchor_item) == "midlayer"
     )
     allow_two_tops = (anchor_is_midlayer and has_layerable_base) or (
-        eff_temp < 74 and (
-            eff_temp <= 66
+        eff_temp < allow_two_tops_ceil and (
+            eff_temp <= allow_two_tops_cut
             or trend in ("preppy-layered", "90s-relaxed", "utility-earth")
             or is_winter_holiday
         )
@@ -1357,7 +1556,7 @@ def _build_scored_outfit_candidates(
             for top, bottom in itertools.product(tops, bottoms):
                 core = [top, bottom]
                 c_score = evaluate_palette_harmony(core)["score"]
-                wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
+                wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct)
                 occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
                 prop_s, _ = _score_proportion_texture(core)
                 fb_s = _score_combo_refinement_bias(core, parsed_fb)
@@ -1392,7 +1591,7 @@ def _build_scored_outfit_candidates(
                     continue
                 core = [base_top, mid_top, bottom]
                 c_score = evaluate_palette_harmony(core)["score"]
-                wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
+                wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct)
                 occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
                 prop_s, _ = _score_proportion_texture(core)
                 fb_s = _score_combo_refinement_bias(core, parsed_fb)
@@ -1403,7 +1602,7 @@ def _build_scored_outfit_candidates(
         for dress in dresses:
             core = [dress]
             c_score = evaluate_palette_harmony(core)["score"]
-            wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day)
+            wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct)
             occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
             fb_s = _score_combo_refinement_bias(core, parsed_fb)
             core_scored.append((c_score + wx_s + occ_s + 5.0 + fb_s, core, False))
@@ -1481,7 +1680,7 @@ def _build_scored_outfit_candidates(
                 (not anchor_item or anchor_item.get("category") != "outerwear")
                 and None not in core_outer_choices
                 and any(_is_hooded_garment(i) for i in core)
-                and eff_temp >= 46
+                and eff_temp >= standalone_hoodie_floor
             ):
                 non_none_outers = [o for o in core_outer_choices if o is not None]
                 all_clashing = bool(non_none_outers) and all(
@@ -1513,7 +1712,7 @@ def _build_scored_outfit_candidates(
     scored: List[Dict[str, Any]] = []
     for combo in candidates:
         color_res = evaluate_palette_harmony(combo)
-        wx_score, wx_tips = _score_weather_fit(combo, temp_f, condition, time_of_day=time_of_day)
+        wx_score, wx_tips = _score_weather_fit(combo, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct)
         occ_score, occ_tips = _score_occasion_fit(combo, occasion, target_formality=norm_tf, refinement=parsed_fb)
         prop_score, prop_tips = _score_proportion_texture(combo)
         trend_score, trend_tips = _score_trend_fit(combo, trend)
@@ -1572,6 +1771,8 @@ def _normalize_about_me(raw: Any) -> Dict[str, Any]:
             "body_build": "",
             "silhouette_goal": "",
             "style_notes": "",
+            "comfort_temp_min_f": None,
+            "comfort_temp_max_f": None,
             "use_photo_for_stylist": True,
         }
 
@@ -1586,6 +1787,7 @@ def _normalize_about_me(raw: Any) -> Dict[str, Any]:
 
     raw_use_photo = raw.get("use_photo_for_stylist")
     use_photo = True if raw_use_photo is None else bool(raw_use_photo)
+    cmin, cmax = _normalize_comfort_range(raw.get("comfort_temp_min_f"), raw.get("comfort_temp_max_f"))
     return {
         "skin_depth": _norm_enum(raw.get("skin_depth"), ABOUT_ME_SKIN_DEPTH_LABELS),
         "skin_undertone": _norm_enum(raw.get("skin_undertone"), ABOUT_ME_UNDERTONE_LABELS),
@@ -1595,6 +1797,8 @@ def _normalize_about_me(raw: Any) -> Dict[str, Any]:
         "body_build": _norm_enum(raw.get("body_build"), ABOUT_ME_BODY_BUILD_LABELS),
         "silhouette_goal": _norm_enum(raw.get("silhouette_goal"), ABOUT_ME_SILHOUETTE_LABELS),
         "style_notes": _norm_str(raw.get("style_notes"), 160),
+        "comfort_temp_min_f": cmin,
+        "comfort_temp_max_f": cmax,
         "use_photo_for_stylist": use_photo,
     }
 
@@ -1624,6 +1828,12 @@ def _about_me_profile_parts(raw: Any) -> List[str]:
         parts.append(f"Weight: {norm['weight']}")
     if norm["silhouette_goal"]:
         parts.append(f"Silhouette goal: {ABOUT_ME_SILHOUETTE_LABELS[norm['silhouette_goal']]}")
+    if norm["comfort_temp_min_f"] is not None and norm["comfort_temp_max_f"] is not None:
+        cmin = norm["comfort_temp_min_f"]
+        cmax = norm["comfort_temp_max_f"]
+        parts.append(
+            f"Temperature comfort zone: {cmin}–{cmax}°F (add warm layers below {cmin}°F; drop extra layers above {cmax}°F)"
+        )
     if norm["style_notes"]:
         parts.append(f"Style notes: {norm['style_notes']}")
     return parts
@@ -1880,6 +2090,7 @@ def _score_and_build_outfit_entry(
     selection_source: str = "rules",
     stylist_note: str = "",
     explicit_layer_roles: Optional[Dict[str, str]] = None,
+    comfort_thresholds: Optional[Dict[str, int]] = None,
 ) -> Dict[str, Any]:
     """Compute transparent breakdown scores and swap options for an outfit combination.
 
@@ -1902,7 +2113,9 @@ def _score_and_build_outfit_entry(
         Scored outfit dictionary ready for API responses.
     """
     color_res = evaluate_palette_harmony(combo)
-    wx_score, wx_tips = _score_weather_fit(combo, temp_f, condition, time_of_day=time_of_day)
+    wx_score, wx_tips = _score_weather_fit(
+        combo, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=comfort_thresholds
+    )
     occ_score, occ_tips = _score_occasion_fit(combo, occasion, target_formality=norm_tf, refinement=parsed_fb)
     prop_score, prop_tips = _score_proportion_texture(combo)
     trend_score, trend_tips = _score_trend_fit(combo, trend)
@@ -1962,6 +2175,7 @@ def _validate_and_score_ai_outfits(
     by_cat: Dict[str, List[Dict[str, Any]]],
     ranked_by_cat: Dict[str, List[Dict[str, Any]]],
     limit: int,
+    comfort_thresholds: Optional[Dict[str, int]] = None,
 ) -> List[Dict[str, Any]]:
     """Validate AI-selected garment IDs against the user's real closet and compute display scores.
 
@@ -1994,9 +2208,11 @@ def _validate_and_score_ai_outfits(
 
     by_id = {str(it["id"]): it for it in wardrobe if isinstance(it, dict) and str(it.get("id") or "").strip()}
     cond_low = (condition or "mild").lower()
-    disqualify_shorts = eff_temp <= 60 or effective_target_form >= 3.0 or is_winter_holiday
+    ct = comfort_thresholds or _resolve_comfort_thresholds(None)
+    disqualify_shorts_cut = ct["disqualify_shorts_cut"]
+    disqualify_shorts = eff_temp <= disqualify_shorts_cut or effective_target_form >= 3.0 or is_winter_holiday
     disqualify_sandals = (
-        eff_temp <= 60
+        eff_temp <= disqualify_shorts_cut
         or effective_target_form >= 3.0
         or is_winter_holiday
         or "rain" in cond_low
@@ -2123,6 +2339,7 @@ def _validate_and_score_ai_outfits(
                 selection_source="ai",
                 stylist_note=note_text,
                 explicit_layer_roles=layer_roles,
+                comfort_thresholds=ct,
             )
         )
         if len(validated) >= limit:
@@ -2218,6 +2435,7 @@ def shortlist_outfit_items(
     safe_max = max(6, min(36, _safe_int(max_items, AI_SHORTLIST_DEFAULT_MAX)))
     cond_low = (condition or "mild").lower()
     eff_temp = _effective_temp_f(safe_temp, cond_low, tod_key)
+    ct_shortlist = _resolve_comfort_thresholds(about_me)
     is_winter_holiday = _is_winter_holiday_occasion(effective_occasion)
     inferred_form, _occ_label, occ_tags = _infer_occasion_target(effective_occasion)
     norm_tf = _normalize_target_formality(target_formality)
@@ -2271,6 +2489,7 @@ def shortlist_outfit_items(
             exclude_item_ids=excluded_item_ids,
             is_winter_holiday=is_winter_holiday,
             refinement=parsed_fb,
+            comfort_thresholds=ct_shortlist,
         )
         for c in CATEGORIES
     }
@@ -2305,12 +2524,19 @@ def shortlist_outfit_items(
         else ""
     )
     about_me_text = _format_about_me_prompt_block(about_me)
+    sl_cold = ct_shortlist["cold_layer_cut"]
+    sl_deep_cold = ct_shortlist["deep_cold_cut"]
+    sl_hot = ct_shortlist["hot_cut"]
+    sl_shorts_cut = ct_shortlist["shorts_cut"]
+    sl_disq_shorts = ct_shortlist["disqualify_shorts_cut"]
     prompt = (
-        f"You are a personal fashion stylist beginning Turn 1 of a multi-turn outfit-building session. "
+        f"You are a world-class, editorial personal fashion stylist beginning Turn 1 of a multi-turn outfit-building session. "
+        f"Apply expert judgment in real-world thermal comfort, intentional silhouette and proportion balance, fabric weight, color harmony, and clean neckline pairing. "
         f"The shortlist you choose now will be used directly in the next turn — where we attach actual photos of these shortlisted pieces — "
         f"to build {safe_limit} distinct, complete, wearable outfits.\n"
         f"Context: Occasion='{effective_occasion or 'Everyday'}', {formality_clause}, TimeOfDay='{tod_label}', "
         f"Temp={temp_prompt_str}, Weather={condition}, StyleVibe='{trend_obj['label']} — {trend_obj['description']}'.\n"
+        f"ComfortRange: Feels cold below {sl_cold}F (add warm midlayers/insulated outerwear; deep cold <={sl_deep_cold}F requires real insulation or base+midlayer+shell — never a bare tee under a thin unlined utility/windbreaker jacket alone); feels warm above {sl_hot}F (drop extra layers).\n"
         f"StyleVibeDirective: TargetColors=[{', '.join(trend_obj['preferred_colors'])}]; "
         f"TargetFits=[{', '.join(trend_obj['preferred_fits'])}]; TargetTags=[{', '.join(trend_obj['preferred_tags'])}].\n"
         + (f"UserRestyleRequest='{parsed_fb['raw']}'.\n" if parsed_fb["raw"] else "")
@@ -2325,8 +2551,8 @@ def shortlist_outfit_items(
         + "Shortlist rules:\n"
         + "1. ONLY return exact `id` strings present in WardrobeCatalog.\n"
         + "2. Choose as many versatile outfit-building pieces as you genuinely need for the weather, occasion, and StyleVibe — there is no fixed minimum count (just stay within the visual payload cap of "
-        + f"{safe_max} pieces across up to {MAX_VISUAL_SHEETS} contact sheets). Include strong base-capable tops (role=base/both/solo), optional midlayers (hoodies/sweaters/overshirts), bottoms, outerwear (especially if <=62F, rainy, or windy), shoes, and optional accessories or dresses. If the first batch of photos falls short during visual review, you may request additional or different pieces in the next turn.\n"
-        + "3. Respect weather, formality, StyleVibeDirective, and restyle feedback. Avoid shorts, sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday contexts when better options exist.\n"
+        + f"{safe_max} pieces across up to {MAX_VISUAL_SHEETS} contact sheets). Include strong base-capable tops (role=base/both/solo), warm midlayers (hoodies/sweaters/fleece/flannels — essential when <={sl_deep_cold}F), bottoms, outerwear (include insulated coats when <={sl_deep_cold}F, and general outerwear when <={sl_shorts_cut}F, rainy, or windy), shoes, and optional accessories or dresses. If the first batch of photos falls short during visual review, you may request additional or different pieces in the next turn.\n"
+        + f"3. Respect weather, formality, ComfortRange, StyleVibeDirective, and restyle feedback. Avoid shorts, sandals, or sleeveless tops in cold (<={sl_disq_shorts}F), rainy/snowy, or formal/holiday contexts when better options exist.\n"
         + f"WardrobeCatalog ({ai_catalog_count} items, mode={ai_catalog_mode}):\n"
         + "\n".join(catalog_lines)
         + '\nReturn ONLY valid JSON: {"item_ids":["exact-id-1","exact-id-2"],"shortlist_note":"1 short sentence describing the shortlisted capsule."}'
@@ -2401,7 +2627,7 @@ def shortlist_outfit_items(
     if ranked_by_cat["shoes"]:
         _ensure_min_from(ranked_by_cat["shoes"], cur_shoes, 1)
 
-    need_outer = eff_temp <= 62 or any(k in cond_low for k in ("rain", "snow", "wind"))
+    need_outer = eff_temp <= ct_shortlist["shorts_cut"] or any(k in cond_low for k in ("rain", "snow", "wind"))
     cur_outer = sum(1 for i in shortlist_ids if by_id[i].get("category") == "outerwear")
     if need_outer and ranked_by_cat["outerwear"]:
         _ensure_min_from(ranked_by_cat["outerwear"], cur_outer, 2)
@@ -2537,6 +2763,7 @@ def recommend_outfits(
         if part.strip()
     }
     eff_temp = _effective_temp_f(safe_temp, condition, tod_key)
+    ct = _resolve_comfort_thresholds(about_me)
     is_winter_holiday = _is_winter_holiday_occasion(effective_occasion)
 
     ranked_by_cat: Dict[str, List[Dict[str, Any]]] = {}
@@ -2552,6 +2779,7 @@ def recommend_outfits(
         ranked_out=ranked_by_cat,
         target_formality=norm_tf,
         refinement_feedback=parsed_fb["raw"],
+        comfort_thresholds=ct,
     )
 
     temp_prompt_str = (
@@ -2687,11 +2915,18 @@ def recommend_outfits(
             else ""
         )
         opening_line = (
-            f"You are a personal fashion stylist completing visual curation (Turn {safe_round + 1}) of a multi-turn outfit-building session. "
+            f"You are a world-class, editorial personal fashion stylist completing visual curation (Turn {safe_round + 1}) of a multi-turn outfit-building session. "
+            f"Apply expert judgment in real-world thermal comfort, intentional silhouette and proportion balance, fabric weight, color harmony, and neckline pairing. "
             f"The WardrobeCatalog below is the shortlist prepared specifically for building {safe_limit} distinct, complete, wearable outfits from the user's real wardrobe.\n"
             if has_garment_vision
-            else f"You are a personal fashion stylist curating {safe_limit} distinct, complete, wearable outfits DIRECTLY from the user's real wardrobe catalog below.\n"
+            else f"You are a world-class, editorial personal fashion stylist curating {safe_limit} distinct, complete, wearable outfits DIRECTLY from the user's real wardrobe catalog below.\n"
         )
+        rec_cold = ct["cold_layer_cut"]
+        rec_deep_cold = ct["deep_cold_cut"]
+        rec_hot = ct["hot_cut"]
+        rec_shorts_cut = ct["shorts_cut"]
+        rec_disq_shorts = ct["disqualify_shorts_cut"]
+        standalone_hoodie_floor = max(42, rec_deep_cold - 4)
         more_items_rule = (
             "7. REQUEST MORE / DIFFERENT PIECES IF SHORTLIST FALLS SHORT: If after visually inspecting the attached photos some or ALL of the shortlisted pieces do NOT work well together (clashing collars/hoods, bulky silhouettes, wrong drape/vibe, or not enough strong matches), do NOT force weak outfits. Set need_more_items=true, list the weak or clashing IDs in reject_item_ids, optionally pick exact replacement IDs from OtherAvailableClosetIDs in requested_item_ids, and write 1 short sentence in request_reason explaining what didn't work and what you want instead.\n"
             if can_request_more
@@ -2713,6 +2948,7 @@ def recommend_outfits(
             opening_line
             + f"Context: Occasion='{effective_occasion or 'Everyday'}', {formality_clause}, TimeOfDay='{tod_label}', "
             f"Temp={temp_prompt_str}, Weather={condition}, StyleVibe='{trend_obj['label']} — {trend_obj['description']}'.\n"
+            + f"ComfortRange: Feels cold below {rec_cold}F (add warm midlayers/insulated outerwear; deep cold <={rec_deep_cold}F requires real insulation or base+midlayer+shell — never a bare tee under a thin unlined utility/windbreaker jacket alone); feels warm above {rec_hot}F (drop extra layers).\n"
             + f"StyleVibeDirective: '{trend_obj['label']}' — {trend_obj['description']} TargetColors=[{', '.join(trend_obj['preferred_colors'])}]; TargetFits=[{', '.join(trend_obj['preferred_fits'])}]; TargetTags=[{', '.join(trend_obj['preferred_tags'])}]; StylingCue='{trend_obj['tip']}'.\n"
             + (
                 f"UserRestyleRequest='{parsed_fb['raw']}' (HIGH PRIORITY: follow these exact preferences and acknowledge them clearly in each stylist_note).\n"
@@ -2725,14 +2961,15 @@ def recommend_outfits(
             + image_mapping_block
             + "Strict selection rules:\n"
             + "1. ONLY use exact `id` values present in WardrobeCatalog below. Never invent or modify IDs.\n"
-            + "2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (recommended <=58F or rainy/windy unless a warm Base + Hoodie/Fleece already covers dry 46-62F weather; avoid >=78F), and optional 1 accessory.\n"
-            + "3. BASE LAYER REQUIRED, LAYER OPTIONAL: Every non-dress outfit MUST include a base-capable top (role=base, role=both, or role=solo). A role=midlayer top (sweater, hoodie, fleece, cardigan, overshirt, jacket, vest) is OPTIONAL and may ONLY be added as midlayer_top_id layered over a role=base or role=both base_top_id — NEVER as the sole top. Two-top layering is encouraged when Temp<=62F or for layered vibes (Outdoor & Earth-Tone Layers, Classic Smart & Layered). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a midlayer/jacket/coat as base_top_id.\n"
-            + "4. Respect weather & formality: avoid shorts, open sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday (formality>=3) settings when better pieces exist. Avoid stiff collared dress shirts when formality<=2.5 or requested.\n"
+            + f"2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (recommended <={rec_cold}F or rainy/windy unless a warm Base + Hoodie/Fleece already covers dry {standalone_hoodie_floor}-{rec_shorts_cut}F weather; avoid >={rec_hot}F), and optional 1 accessory. At <={rec_deep_cold}F, pair either insulated outerwear (puffer, parka, wool/lined coat) OR a warm midlayer (sweater, hoodie, fleece, flannel) under a thin unlined shell/utility jacket — never a bare tee under a thin windbreaker/utility jacket alone.\n"
+            + f"3. BASE LAYER REQUIRED, LAYER OPTIONAL: Every non-dress outfit MUST include a base-capable top (role=base, role=both, or role=solo). A role=midlayer top (sweater, hoodie, fleece, cardigan, overshirt, jacket, vest) is OPTIONAL and may ONLY be added as midlayer_top_id layered over a role=base or role=both base_top_id — NEVER as the sole top. Two-top layering is encouraged when Temp<={rec_shorts_cut}F or for layered vibes (Outdoor & Earth-Tone Layers, Classic Smart & Layered). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a midlayer/jacket/coat as base_top_id.\n"
+            + f"4. Respect weather, ComfortRange & formality: avoid shorts, open sandals, or sleeveless tops in cold (<={rec_disq_shorts}F), rainy/snowy, or formal/holiday (formality>=3) settings when better pieces exist. Avoid stiff collared dress shirts when formality<=2.5 or requested.\n"
             + f"5. HONOR StyleVibeDirective & DIVERSIFY PALETTES: Actively prioritize WardrobeCatalog pieces matching StyleVibeDirective's TargetColors, TargetFits, TargetTags, and layering cues whenever available. Do NOT default to plain black/white/grey basics across all outfits unless Minimalist & Polished is selected or the closet lacks matching pieces. Vary color palettes and distinct pieces across the {safe_limit} outfits, and explain in each stylist_note how the outfit delivers the weather, occasion, and chosen StyleVibe.\n"
             + f"6. COLLAR, HOOD & SILHOUETTE COMPATIBILITY: {rule_6_visual}"
-            + "A Base + Hoodie (or warm sweater/fleece) may stand alone WITHOUT an extra jacket in dry 46-62F weather. "
+            + f"A Base + Hoodie (or warm sweater/fleece) may stand alone WITHOUT an extra jacket in dry {standalone_hoodie_floor}-{rec_shorts_cut}F weather. "
             + "Roomy/open coats or relaxed jackets (overcoats, chore/field jackets, denim jackets, parkas) MAY layer over hoodies when the neckline sits cleanly, "
-            + "but NEVER stack a fitted high-neck, stand-collar, funnel-neck, or tight full-zip jacket over a hoodie when the collar and hood clash.\n"
+            + "but NEVER stack a fitted high-neck, stand-collar, funnel-neck, or tight full-zip jacket over a hoodie when the collar and hood clash. "
+            + "Also aim for clean neckline/collar harmony — avoid awkwardly stacking two competing structured collars (such as a collared button-up under a high-neck, zip-collar, or bulky shawl-collar layer) unless the neckline visibly frames cleanly.\n"
             + more_items_rule
             + f"WardrobeCatalog ({ai_catalog_count} items, mode={ai_catalog_mode}):\n"
             + "\n".join(catalog_lines)
@@ -2835,6 +3072,7 @@ def recommend_outfits(
                 by_cat=by_cat,
                 ranked_by_cat=ranked_by_cat,
                 limit=safe_limit,
+                comfort_thresholds=ct,
             )
             if ai_picked:
                 ai_source_used = provider
@@ -2896,7 +3134,7 @@ def recommend_outfits(
                 if len(picked) >= safe_limit:
                     break
 
-        if not ai_source_used and eff_temp <= 62 and picked and not any(e.get("layer_roles") for e in picked):
+        if not ai_source_used and eff_temp <= ct["shorts_cut"] and picked and not any(e.get("layer_roles") for e in picked):
             top_single_score = max(
                 (p["score"] for p in picked if sum(1 for i in p["items"] if i.get("category") == "tops") == 1),
                 default=picked[0]["score"],

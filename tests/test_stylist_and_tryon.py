@@ -1792,7 +1792,7 @@ console.log("STYLIST_PROGRESS_HELPERS_OK");
                 gemini_api_key="test-key",
             )
         sl_prompt = m_sl.call_args.args[2]
-        self.assertIn("You are a personal fashion stylist", sl_prompt)
+        self.assertIn("You are a world-class, editorial personal fashion stylist", sl_prompt)
         self.assertIn("no fixed minimum count", sl_prompt)
         self.assertIn("36 pieces across up to 4 contact sheets", sl_prompt)
         self.assertNotIn("Target 12-", sl_prompt)
@@ -1823,7 +1823,7 @@ console.log("STYLIST_PROGRESS_HELPERS_OK");
                 allow_more_items=True,
             )
         r1_prompt = m_r1.call_args.args[2]
-        self.assertIn("You are a personal fashion stylist completing visual curation", r1_prompt)
+        self.assertIn("You are a world-class, editorial personal fashion stylist completing visual curation", r1_prompt)
         self.assertIn("OtherAvailableClosetIDs", r1_prompt)
         self.assertIn("REQUEST MORE / DIFFERENT PIECES", r1_prompt)
         self.assertTrue(r1["need_more_items"])
@@ -2037,6 +2037,242 @@ console.log("STYLIST_UX_AND_SESSION_RESET_OK");
         proc = subprocess.run([node_bin, "--input-type=module"], input=shim, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, msg=f"stylist UX/session test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("STYLIST_UX_AND_SESSION_RESET_OK", proc.stdout)
+
+    def test_comfort_range_thin_shell_cold_layering_and_session_reset(self) -> None:
+        from app.stylist.outfits import (
+            _about_me_profile_parts,
+            _build_scored_outfit_candidates,
+            _normalize_about_me,
+            _score_weather_fit,
+            recommend_outfits,
+            shortlist_outfit_items,
+        )
+
+        # 1) Normalization clamps bounds and enforces a >= 6°F gap; empty stays (None, None)
+        self.assertIsNone(_normalize_about_me({})["comfort_temp_min_f"])
+        self.assertIsNone(_normalize_about_me({"comfort_temp_min_f": "", "comfort_temp_max_f": None})["comfort_temp_max_f"])
+        clamped = _normalize_about_me({"comfort_temp_min_f": 20, "comfort_temp_max_f": 120})
+        self.assertEqual((clamped["comfort_temp_min_f"], clamped["comfort_temp_max_f"]), (35, 95))
+        gap_fixed = _normalize_about_me({"comfort_temp_min_f": 60, "comfort_temp_max_f": 62})
+        self.assertEqual((gap_fixed["comfort_temp_min_f"], gap_fixed["comfort_temp_max_f"]), (60, 66))
+        self.assertTrue(
+            any("Temperature comfort zone: 62–80°F" in p for p in _about_me_profile_parts({"comfort_temp_min_f": 62, "comfort_temp_max_f": 80}))
+        )
+
+        # 2) At 49°F, bare long-sleeve tee + unlined windproof utility jacket ranks strictly below insulated coat & layered sweater+shell
+        ls_tee = {"id": "t-ls", "name": "Cream Long-Sleeve T-Shirt", "category": "tops", "subcategory": "Long-Sleeve Tee", "layer_role": "base", "primary_color": "Cream", "primary_hex": "#F5F0E6", "fabric": "Cotton", "fit": "Regular", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 40, "temp_max_f": 72}
+        sweater = {"id": "t-sw", "name": "Oatmeal Merino Sweater", "category": "tops", "subcategory": "Sweater", "layer_role": "midlayer", "primary_color": "Oatmeal", "primary_hex": "#D6CBB8", "fabric": "Wool", "fit": "Relaxed", "formality": 2, "seasons": ["fall", "winter"], "temp_min_f": 35, "temp_max_f": 64}
+        jeans = {"id": "b-jn", "name": "Dark Indigo Straight Jeans", "category": "bottoms", "subcategory": "Jeans", "primary_color": "Classic Navy", "primary_hex": "#1E3A5F", "fabric": "Denim", "fit": "Straight", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 35, "temp_max_f": 78}
+        utility_shell = {"id": "o-ut", "name": "Olive Unlined Utility Jacket", "category": "outerwear", "subcategory": "Utility Jacket", "primary_color": "Olive", "primary_hex": "#556B2F", "fabric": "Cotton Twill", "fit": "Regular", "formality": 2, "seasons": ["spring", "fall"], "weather_tags": ["windproof"], "temp_min_f": 42, "temp_max_f": 70}
+        wool_coat = {"id": "o-wc", "name": "Charcoal Insulated Wool Coat", "category": "outerwear", "subcategory": "Overcoat", "primary_color": "Charcoal", "primary_hex": "#36454F", "fabric": "Wool", "fit": "Tailored", "formality": 2, "seasons": ["fall", "winter"], "weather_tags": ["insulated"], "temp_min_f": 25, "temp_max_f": 56}
+        boots = {"id": "s-bt", "name": "Espresso Leather Boots", "category": "shoes", "subcategory": "Boots", "primary_color": "Espresso", "primary_hex": "#3B2314", "fabric": "Leather", "fit": "Regular", "formality": 2, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 68}
+
+        wx_bare_shell, _ = _score_weather_fit([ls_tee, jeans, utility_shell, boots], 49, "cloudy")
+        wx_insulated, tips_ins = _score_weather_fit([ls_tee, jeans, wool_coat, boots], 49, "cloudy")
+        wx_layered, tips_lay = _score_weather_fit([ls_tee, sweater, jeans, utility_shell, boots], 49, "cloudy")
+        self.assertLess(wx_bare_shell, wx_insulated)
+        self.assertLess(wx_bare_shell, wx_layered)
+        self.assertTrue(any("Cold-Weather Insulation" in t for t in tips_ins))
+        self.assertTrue(any("Cold-Weather Insulation" in t for t in tips_lay))
+
+        wardrobe = [ls_tee, sweater, jeans, utility_shell, wool_coat, boots]
+        scored_49, _ = _build_scored_outfit_candidates(wardrobe, occasion="Casual Weekend", temp_f=49, condition="cloudy")
+        top_49_ids = set(scored_49[0]["item_ids"])
+        self.assertTrue("o-wc" in top_49_ids or "t-sw" in top_49_ids)
+
+        # 3) Personalized Runs Cold (62-80°F) treats 54°F as deep cold
+        runs_cold = {"comfort_temp_min_f": 62, "comfort_temp_max_f": 80}
+        ct_cold = {"comfort_min_f": 62, "comfort_max_f": 80, "cold_layer_cut": 62, "deep_cold_cut": 54, "warm_fabric_cut": 59, "shorts_cut": 66, "disqualify_shorts_cut": 64, "allow_two_tops_cut": 70, "allow_two_tops_ceil": 78, "hot_two_tops_pen": 80, "hot_cut": 80}
+        wx_54_bare, _ = _score_weather_fit([ls_tee, jeans, utility_shell, boots], 54, "cloudy", comfort_thresholds=ct_cold)
+        wx_54_ins, _ = _score_weather_fit([ls_tee, jeans, wool_coat, boots], 54, "cloudy", comfort_thresholds=ct_cold)
+        self.assertLess(wx_54_bare, wx_54_ins)
+
+        # 4) Personalized cool-preference (45-70°F) drops outerwear at 74°F
+        rec_hot = recommend_outfits(
+            wardrobe=wardrobe,
+            occasion="Casual Coffee",
+            temp_f=74,
+            condition="sunny",
+            about_me={"comfort_temp_min_f": 45, "comfort_temp_max_f": 70},
+            limit=2,
+        )
+        self.assertTrue(rec_hot["about_me_applied"])
+        self.assertFalse(any(it.get("category") == "outerwear" for it in rec_hot["outfits"][0]["items"]))
+
+        # 5) Turn 1 & Turn 2 prompts carry editorial persona, ComfortRange, and subtle collar-harmony cue
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=({"item_ids": ["t-ls", "t-sw", "b-jn", "o-wc", "s-bt"]}, None)) as m_t1:
+            shortlist_outfit_items(wardrobe=wardrobe, occasion="Casual", temp_f=49, condition="cloudy", about_me=runs_cold, gemini_api_key="test-key")
+        t1_prompt = m_t1.call_args.args[2]
+        self.assertIn("world-class, editorial personal fashion stylist", t1_prompt)
+        self.assertIn("ComfortRange: Feels cold below 62F", t1_prompt)
+        self.assertIn("deep cold <=54F", t1_prompt)
+        self.assertIn("Temperature comfort zone: 62–80°F", t1_prompt)
+
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=({"outfits": [{"item_ids": ["t-ls", "t-sw", "b-jn", "o-wc", "s-bt"], "base_top_id": "t-ls", "midlayer_top_id": "t-sw", "stylist_note": "Warm wool layers."}]}, None)) as m_t2:
+            recommend_outfits(wardrobe=wardrobe, occasion="Casual", temp_f=49, condition="cloudy", about_me=runs_cold, gemini_api_key="test-key")
+        t2_prompt = m_t2.call_args.args[2]
+        self.assertIn("world-class, editorial personal fashion stylist", t2_prompt)
+        self.assertIn("ComfortRange: Feels cold below 62F", t2_prompt)
+        self.assertIn("clean neckline/collar harmony", t2_prompt)
+
+        # 6) Frontend Node checks: normalizeComfortRange, hasAboutMeDetails, fresh session vs Restyle session
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "Node.js required for frontend session semantics check")
+        color_url = (ROOT / "static" / "js" / "color_and_items.js").as_uri()
+        state_url = (ROOT / "static" / "js" / "state.js").as_uri()
+        stylist_url = (ROOT / "static" / "js" / "stylist_and_explore.js").as_uri()
+        shim = f"""
+const storeMap = new Map();
+function makeEl(id, hidden = false) {{
+  const cls = new Set(hidden ? ["hidden"] : []);
+  const attrs = new Map();
+  return {{
+    id,
+    value: "",
+    textContent: "",
+    innerHTML: "",
+    title: "",
+    disabled: false,
+    options: [],
+    dataset: {{}},
+    style: {{}},
+    classList: {{
+      add: (c) => cls.add(c),
+      remove: (c) => cls.delete(c),
+      contains: (c) => cls.has(c),
+      toggle: (c, force) => {{
+        const next = force === undefined ? !cls.has(c) : Boolean(force);
+        if (next) cls.add(c); else cls.delete(c);
+        return next;
+      }},
+    }},
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    getAttribute: (k) => attrs.get(k) ?? null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    appendChild() {{}},
+    remove() {{}},
+    scrollIntoView() {{}},
+    dispatchEvent() {{}},
+  }};
+}}
+const els = {{
+  "#generate-outfits-btn": makeEl("generate-outfits-btn"),
+  "#surprise-me-btn": makeEl("surprise-me-btn"),
+  "#occ-input": makeEl("occ-input"),
+  "#trend-select": makeEl("trend-select"),
+  "#anchor-select": makeEl("anchor-select"),
+  "#wx-temp": makeEl("wx-temp"),
+  "#stylist-formality-slider": makeEl("stylist-formality-slider"),
+  "#stylist-refine-input": makeEl("stylist-refine-input"),
+  "#stylist-refine-active-pill": makeEl("stylist-refine-active-pill", true),
+  "#stylist-refine-clear-btn": makeEl("stylist-refine-clear-btn", true),
+  "#stylist-inspiration-banner": makeEl("stylist-inspiration-banner", true),
+  "#stylist-inspiration-text": makeEl("stylist-inspiration-text"),
+  "#stylist-refine-bar": makeEl("stylist-refine-bar", true),
+  "#stylist-results": makeEl("stylist-results"),
+  "#stylist-about-me-toggle-btn": makeEl("stylist-about-me-toggle-btn", true),
+  "#stylist-about-me-bar": makeEl("stylist-about-me-bar", true),
+  "#stylist-about-tags": makeEl("stylist-about-tags"),
+  "#stylist-edit-about-me-btn": makeEl("stylist-edit-about-me-btn"),
+}};
+els["#wx-temp"].value = "49";
+els["#trend-select"].value = "balanced";
+const sentPayloads = [];
+globalThis.fetch = async (url, init = {{}}) => {{
+  if (String(url).includes("/api/recommend")) {{
+    const body = JSON.parse(init.body || "{{}}");
+    sentPayloads.push(body);
+    return new Response(JSON.stringify({{
+      outfits: [{{
+        rank: 1,
+        score: 88,
+        items: [{{ id: "t1", name: "Tee", category: "tops" }}, {{ id: "b1", name: "Jeans", category: "bottoms" }}],
+        item_ids: ["t1", "b1"],
+        core_signature: "b1,t1",
+        harmony_type: "Tonal",
+        color_palette: [],
+        breakdown: {{ color: 30, weather: 22, occasion: 18, proportion: 9, trend: 9 }},
+        tips_applied: [],
+        swap_options: {{}},
+        selection_source: "rules",
+      }}],
+      selection_mode: "rules",
+    }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+  }}
+  return new Response("{{}}", {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+}};
+globalThis.localStorage = {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }};
+globalThis.sessionStorage = {{
+  getItem: (k) => storeMap.get(k) ?? null,
+  setItem: (k, v) => storeMap.set(k, String(v)),
+  removeItem: (k) => storeMap.delete(k),
+}};
+globalThis.window = {{
+  matchMedia: () => ({{ matches: false, addEventListener() {{}} }}),
+  innerWidth: 1280,
+  setInterval: () => 1,
+  clearInterval() {{}},
+}};
+globalThis.document = {{
+  documentElement: {{ setAttribute() {{}}, style: {{ setProperty() {{}} }} }},
+  querySelector: (sel) => els[sel] || null,
+  querySelectorAll: () => [],
+  getElementById: (id) => els[`#${{id}}`] || null,
+  createElement: (tag) => makeEl(tag),
+}};
+const assert = (await import("node:assert/strict")).default;
+const {{ state }} = await import({json.dumps(state_url)});
+const {{ normalizeComfortRange, hasAboutMeDetails, renderStylistAboutMeBar }} = await import({json.dumps(color_url)});
+const {{ generateOutfits, generateSurpriseOutfit }} = await import({json.dumps(stylist_url)});
+
+assert.deepEqual(normalizeComfortRange("", null), {{ comfort_temp_min_f: null, comfort_temp_max_f: null }});
+assert.deepEqual(normalizeComfortRange(10, 120), {{ comfort_temp_min_f: 35, comfort_temp_max_f: 95 }});
+assert.deepEqual(normalizeComfortRange(60, 62), {{ comfort_temp_min_f: 60, comfort_temp_max_f: 66 }});
+assert.equal(hasAboutMeDetails({{ comfort_temp_min_f: 62, comfort_temp_max_f: 80 }}), true);
+
+state.access = {{ is_guest: false }};
+state.settings.about_me = {{ comfort_temp_min_f: 62, comfort_temp_max_f: 80 }};
+renderStylistAboutMeBar();
+assert.ok(els["#stylist-about-tags"].innerHTML.includes("Comfort: 62°F–80°F"));
+
+state.wardrobe = [
+  {{ id: "t1", name: "Tee", category: "tops", primary_color: "Cream", primary_hex: "#F5F0E6" }},
+  {{ id: "b1", name: "Jeans", category: "bottoms", primary_color: "Navy", primary_hex: "#1E3A5F" }},
+];
+// Run 1: Style My Outfits starts fresh even with stale session state
+state.seenStylistSignatures = ["old,sig"];
+state.activeRefinementFeedback = "No collars";
+els["#stylist-refine-input"].value = "No collars";
+els["#stylist-refine-active-pill"].classList.remove("hidden");
+els["#stylist-refine-clear-btn"].classList.remove("hidden");
+await generateOutfits({{ isRestyle: false }});
+assert.deepEqual(sentPayloads[0].exclude_signatures, []);
+assert.equal(sentPayloads[0].refinement_feedback, "");
+assert.equal(els["#stylist-refine-input"].value, "");
+assert.equal(els["#stylist-refine-active-pill"].classList.contains("hidden"), true);
+assert.equal(els["#stylist-refine-clear-btn"].classList.contains("hidden"), true);
+assert.deepEqual(state.seenStylistSignatures, ["b1,t1"]);
+
+// Run 2: Restyle preserves active session & sends exclude_signatures + nudge
+els["#stylist-refine-input"].value = "Warmer layers";
+await generateOutfits({{ isRestyle: true }});
+assert.ok(sentPayloads[1].exclude_signatures.includes("b1,t1"));
+assert.equal(sentPayloads[1].refinement_feedback, "Warmer layers");
+
+// Run 3: Surprise Me starts fresh session again while respecting weather
+await generateSurpriseOutfit();
+assert.deepEqual(sentPayloads[2].exclude_signatures, []);
+assert.equal(sentPayloads[2].refinement_feedback, "");
+assert.equal(sentPayloads[2].temp_f, 49);
+assert.equal(els["#stylist-refine-input"].value, "");
+assert.deepEqual(state.seenStylistSignatures, ["b1,t1"]);
+
+console.log("COMFORT_AND_SESSION_SEMANTICS_OK");
+"""
+        proc = subprocess.run([node_bin, "--input-type=module"], input=shim, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=f"Comfort/session JS test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("COMFORT_AND_SESSION_SEMANTICS_OK", proc.stdout)
 
 
 if __name__ == "__main__":

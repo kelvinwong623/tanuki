@@ -1782,7 +1782,7 @@ try {{
     env,
   }});
   const jExcl = await rExcl.json();
-  assert.ok(capturedParts[0][0].text.includes("You are a personal fashion stylist"));
+  assert.ok(capturedParts[0][0].text.includes("You are a world-class, editorial personal fashion stylist"));
   assert.ok(capturedParts[0][0].text.includes("no fixed minimum count"));
   assert.ok(!capturedParts[0][0].text.includes("Target 12-"));
   assert.ok(!jExcl.shortlist_item_ids.includes("out-zip"));
@@ -1813,7 +1813,7 @@ try {{
   assert.deepEqual(jRetry.reject_item_ids, ["out-zip"]);
   assert.deepEqual(jRetry.requested_item_ids, ["out-coat"]);
   assert.equal(jRetry.quota.scans_used, preScans);
-  assert.ok(capturedParts[1][0].text.includes("You are a personal fashion stylist completing visual curation"));
+  assert.ok(capturedParts[1][0].text.includes("You are a world-class, editorial personal fashion stylist completing visual curation"));
   assert.ok(capturedParts[1][0].text.includes("OtherAvailableClosetIDs"));
   globalThis.fetch = origFetchRetry;
 }} finally {{
@@ -1830,6 +1830,74 @@ console.log("CF_MULTI_TURN_VISUAL_PARITY_OK");
         )
         self.assertEqual(proc.returncode, 0, msg=f"CF multi-turn visual parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("CF_MULTI_TURN_VISUAL_PARITY_OK", proc.stdout)
+
+    def test_cf_comfort_range_and_thin_shell_parity(self) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "Node.js required for Cloudflare comfort parity tests")
+        outfits_url = (ROOT / "functions" / "_lib" / "stylist" / "outfits.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{ aboutMeProfileParts, buildScoredOutfitCandidates, normalizeAboutMe, recommendOutfits, shortlistOutfitItems }} from {json.dumps(outfits_url)};
+
+assert.equal(normalizeAboutMe({{}}).comfort_temp_min_f, null);
+assert.equal(normalizeAboutMe({{ comfort_temp_min_f: 20, comfort_temp_max_f: 120 }}).comfort_temp_min_f, 35);
+assert.equal(normalizeAboutMe({{ comfort_temp_min_f: 60, comfort_temp_max_f: 62 }}).comfort_temp_max_f, 66);
+assert.ok(aboutMeProfileParts({{ comfort_temp_min_f: 62, comfort_temp_max_f: 80 }}).some((p) => p.includes("62–80°F")));
+
+const lsTee = {{ id: "t-ls", name: "Cream Long-Sleeve T-Shirt", category: "tops", subcategory: "Long-Sleeve Tee", layer_role: "base", primary_color: "Cream", primary_hex: "#F5F0E6", fabric: "Cotton", fit: "Regular", formality: 2, seasons: ["spring", "fall", "winter"], temp_min_f: 40, temp_max_f: 72 }};
+const sweater = {{ id: "t-sw", name: "Oatmeal Merino Sweater", category: "tops", subcategory: "Sweater", layer_role: "midlayer", primary_color: "Oatmeal", primary_hex: "#D6CBB8", fabric: "Wool", fit: "Relaxed", formality: 2, seasons: ["fall", "winter"], temp_min_f: 35, temp_max_f: 64 }};
+const jeans = {{ id: "b-jn", name: "Dark Indigo Straight Jeans", category: "bottoms", subcategory: "Jeans", primary_color: "Classic Navy", primary_hex: "#1E3A5F", fabric: "Denim", fit: "Straight", formality: 2, seasons: ["spring", "fall", "winter"], temp_min_f: 35, temp_max_f: 78 }};
+const utilityShell = {{ id: "o-ut", name: "Olive Unlined Utility Jacket", category: "outerwear", subcategory: "Utility Jacket", primary_color: "Olive", primary_hex: "#556B2F", fabric: "Cotton Twill", fit: "Regular", formality: 2, seasons: ["spring", "fall"], weather_tags: ["windproof"], temp_min_f: 42, temp_max_f: 70 }};
+const woolCoat = {{ id: "o-wc", name: "Charcoal Insulated Wool Coat", category: "outerwear", subcategory: "Overcoat", primary_color: "Charcoal", primary_hex: "#36454F", fabric: "Wool", fit: "Tailored", formality: 2, seasons: ["fall", "winter"], weather_tags: ["insulated"], temp_min_f: 25, temp_max_f: 56 }};
+const boots = {{ id: "s-bt", name: "Espresso Leather Boots", category: "shoes", subcategory: "Boots", primary_color: "Espresso", primary_hex: "#3B2314", fabric: "Leather", fit: "Regular", formality: 2, seasons: ["fall", "winter"], temp_min_f: 25, temp_max_f: 68 }};
+const wardrobe = [lsTee, sweater, jeans, utilityShell, woolCoat, boots];
+
+const {{ scored }} = buildScoredOutfitCandidates({{ wardrobe, occasion: "Casual Weekend", tempF: 49, condition: "cloudy" }});
+const bareShell = scored.find((e) => e.item_ids.includes("t-ls") && !e.item_ids.includes("t-sw") && e.item_ids.includes("o-ut"));
+const insulated = scored.find((e) => e.item_ids.includes("o-wc"));
+const layered = scored.find((e) => e.item_ids.includes("t-ls") && e.item_ids.includes("t-sw") && e.item_ids.includes("o-ut"));
+assert.ok(bareShell && insulated && layered);
+assert.ok(bareShell.breakdown.weather < insulated.breakdown.weather);
+assert.ok(bareShell.breakdown.weather < layered.breakdown.weather);
+
+const hotRec = await recommendOutfits({{
+  wardrobe,
+  occasion: "Casual Coffee",
+  tempF: 74,
+  condition: "sunny",
+  aboutMe: {{ comfort_temp_min_f: 45, comfort_temp_max_f: 70 }},
+  limit: 2,
+}});
+assert.equal(hotRec.about_me_applied, true);
+assert.ok(!hotRec.outfits[0].items.some((i) => i.category === "outerwear"));
+
+const origFetch = globalThis.fetch;
+const prompts = [];
+try {{
+  globalThis.fetch = async (_url, init = {{}}) => {{
+    const body = JSON.parse(String(init.body || "{{}}"));
+    prompts.push(String(body?.contents?.[0]?.parts?.[0]?.text || ""));
+    return new Response(JSON.stringify({{
+      candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{
+        item_ids: ["t-ls", "t-sw", "b-jn", "o-wc", "s-bt"],
+        outfits: [{{ item_ids: ["t-ls", "t-sw", "b-jn", "o-wc", "s-bt"], base_top_id: "t-ls", midlayer_top_id: "t-sw", stylist_note: "Insulated layers." }}],
+      }}) }}] }} }}],
+    }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+  }};
+  await shortlistOutfitItems({{ wardrobe, occasion: "Casual", tempF: 49, condition: "cloudy", aboutMe: {{ comfort_temp_min_f: 62, comfort_temp_max_f: 80 }}, geminiApiKey: "test-key" }});
+  await recommendOutfits({{ wardrobe, occasion: "Casual", tempF: 49, condition: "cloudy", aboutMe: {{ comfort_temp_min_f: 62, comfort_temp_max_f: 80 }}, geminiApiKey: "test-key" }});
+}} finally {{
+  globalThis.fetch = origFetch;
+}}
+assert.ok(prompts[0].includes("world-class, editorial personal fashion stylist"));
+assert.ok(prompts[0].includes("ComfortRange: Feels cold below 62F"));
+assert.ok(prompts[1].includes("world-class, editorial personal fashion stylist"));
+assert.ok(prompts[1].includes("clean neckline/collar harmony"));
+console.log("CF_COMFORT_THIN_SHELL_PARITY_OK");
+"""
+        proc = subprocess.run([node_bin, "--input-type=module"], input=script, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=f"CF comfort parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("CF_COMFORT_THIN_SHELL_PARITY_OK", proc.stdout)
 
 
 if __name__ == "__main__":

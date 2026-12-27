@@ -147,6 +147,9 @@ export const FALLBACK_FASHION_COLORS = [
   { name: "Stone", hex: "#D6D3D1", undertone: "neutral", is_neutral: true },
 ];
 
+export const DEFAULT_COMFORT_TEMP_MIN_F = 58;
+export const DEFAULT_COMFORT_TEMP_MAX_F = 76;
+
 export const DEFAULT_ABOUT_ME = {
   skin_depth: "",
   skin_undertone: "",
@@ -156,6 +159,8 @@ export const DEFAULT_ABOUT_ME = {
   body_build: "",
   silhouette_goal: "",
   style_notes: "",
+  comfort_temp_min_f: null,
+  comfort_temp_max_f: null,
   use_photo_for_stylist: true,
 };
 

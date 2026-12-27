@@ -308,4 +308,10 @@
   .pdp-cta-stack {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .comfort-temp-presets .pill {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 36px;
+  }
 }

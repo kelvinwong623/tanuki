@@ -25,6 +25,37 @@ import {
   resolveTextProvider,
 } from "./providers.js";
 
+export const DEFAULT_COMFORT_TEMP_MIN_F = 58;
+export const DEFAULT_COMFORT_TEMP_MAX_F = 76;
+
+/**
+ * Clamp personalized About Me temperature comfort bounds (°F) with a minimum 6°F span.
+ * Returns `{ comfort_temp_min_f: null, comfort_temp_max_f: null }` when both bounds are unset or invalid.
+ * @param {any} minRaw - Lower comfort bound ("feels cold below", °F).
+ * @param {any} maxRaw - Upper comfort bound ("feels warm above", °F).
+ * @returns {{comfort_temp_min_f: number|null, comfort_temp_max_f: number|null}} Clamped comfort bounds.
+ */
+function normalizeComfortRange(minRaw, maxRaw) {
+  const isEmpty = (v) => v === null || v === undefined || v === "" || typeof v === "boolean";
+  if (isEmpty(minRaw) && isEmpty(maxRaw)) {
+    return { comfort_temp_min_f: null, comfort_temp_max_f: null };
+  }
+  const minNum = isEmpty(minRaw) ? NaN : Number(minRaw);
+  const maxNum = isEmpty(maxRaw) ? NaN : Number(maxRaw);
+  if (!Number.isFinite(minNum) && !Number.isFinite(maxNum)) {
+    return { comfort_temp_min_f: null, comfort_temp_max_f: null };
+  }
+  let minF = Number.isFinite(minNum) ? Math.round(minNum) : DEFAULT_COMFORT_TEMP_MIN_F;
+  let maxF = Number.isFinite(maxNum) ? Math.round(maxNum) : DEFAULT_COMFORT_TEMP_MAX_F;
+  minF = Math.max(35, Math.min(80, minF));
+  maxF = Math.max(50, Math.min(95, maxF));
+  if (maxF < minF + 6) {
+    maxF = Math.min(95, minF + 6);
+    if (maxF < minF + 6) minF = Math.max(35, maxF - 6);
+  }
+  return { comfort_temp_min_f: minF, comfort_temp_max_f: maxF };
+}
+
 /**
  * Normalize a raw About Me user styling profile into validated enum and length-capped fields.
  * @param {Record<string, any>|null|undefined} raw - Unvalidated About Me profile object.
@@ -41,6 +72,8 @@ export function normalizeAboutMe(raw) {
       body_build: "",
       silhouette_goal: "",
       style_notes: "",
+      comfort_temp_min_f: null,
+      comfort_temp_max_f: null,
       use_photo_for_stylist: true,
     };
   }
@@ -53,6 +86,7 @@ export function normalizeAboutMe(raw) {
     raw.use_photo_for_stylist === undefined || raw.use_photo_for_stylist === null
       ? true
       : Boolean(raw.use_photo_for_stylist);
+  const comfort = normalizeComfortRange(raw.comfort_temp_min_f, raw.comfort_temp_max_f);
   return {
     skin_depth: normEnum(raw.skin_depth, ABOUT_ME_SKIN_DEPTH_LABELS),
     skin_undertone: normEnum(raw.skin_undertone, ABOUT_ME_UNDERTONE_LABELS),
@@ -62,7 +96,33 @@ export function normalizeAboutMe(raw) {
     body_build: normEnum(raw.body_build, ABOUT_ME_BODY_BUILD_LABELS),
     silhouette_goal: normEnum(raw.silhouette_goal, ABOUT_ME_SILHOUETTE_LABELS),
     style_notes: normStr(raw.style_notes, 160),
+    comfort_temp_min_f: comfort.comfort_temp_min_f,
+    comfort_temp_max_f: comfort.comfort_temp_max_f,
     use_photo_for_stylist: usePhoto,
+  };
+}
+
+/**
+ * Derive personalized temperature cutoffs from About Me comfort bounds (defaulting to `58–76°F`).
+ * @param {Record<string, any>|null|undefined} aboutMe - Optional raw or normalized About Me profile.
+ * @returns {Record<string, number>} Derived threshold map in degrees Fahrenheit.
+ */
+function resolveComfortThresholds(aboutMe = null) {
+  const norm = normalizeAboutMe(aboutMe);
+  const cmin = norm.comfort_temp_min_f !== null ? norm.comfort_temp_min_f : DEFAULT_COMFORT_TEMP_MIN_F;
+  const cmax = norm.comfort_temp_max_f !== null ? norm.comfort_temp_max_f : DEFAULT_COMFORT_TEMP_MAX_F;
+  return {
+    comfort_min_f: cmin,
+    comfort_max_f: cmax,
+    cold_layer_cut: cmin,
+    deep_cold_cut: cmin - 8,
+    warm_fabric_cut: cmin - 3,
+    shorts_cut: cmin + 4,
+    disqualify_shorts_cut: cmin + 2,
+    allow_two_tops_cut: cmin + 8,
+    allow_two_tops_ceil: cmax - 2,
+    hot_two_tops_pen: cmax,
+    hot_cut: cmax,
   };
 }
 
@@ -81,6 +141,11 @@ export function aboutMeProfileParts(raw) {
   if (norm.height) parts.push(`Height: ${norm.height}`);
   if (norm.weight) parts.push(`Weight: ${norm.weight}`);
   if (norm.silhouette_goal) parts.push(`Silhouette goal: ${ABOUT_ME_SILHOUETTE_LABELS[norm.silhouette_goal]}`);
+  if (norm.comfort_temp_min_f !== null && norm.comfort_temp_max_f !== null) {
+    parts.push(
+      `Temperature comfort zone: ${norm.comfort_temp_min_f}–${norm.comfort_temp_max_f}°F (add warm layers below ${norm.comfort_temp_min_f}°F; drop extra layers above ${norm.comfort_temp_max_f}°F)`
+    );
+  }
   if (norm.style_notes) parts.push(`Style notes: ${norm.style_notes}`);
   return parts;
 }
@@ -179,6 +244,56 @@ function isHighNeckOrZipCollarOuter(item) {
     return !isRoomyCoat;
   }
   return false;
+}
+
+const INSULATED_OUTER_RE =
+  /\b(puffer|parka|down|overcoat|peacoat|duffle|shearling|sherpa|quilted|padded|insulated|thermal|fleece[\s-]?lined|wool|cashmere|heavy(?:weight)?|winter\s+coat|lined\s+coat|lined\s+jacket|fleece)\b/;
+
+const LIGHT_SHELL_OUTER_RE =
+  /\b(utility|chore|denim|windbreaker|bomber|track|shell|rain|anorak|shacket|overshirt|lightweight|unlined|coach|harrington|field)\b/;
+
+const WARM_MIDLAYER_TOP_RE =
+  /\b(sweater|knit|hoodie|sweatshirt|fleece|flannel|thermal|wool|cashmere|merino|cardigan|pullover)\b/;
+
+/**
+ * Check whether an outerwear piece provides real thermal insulation for cold weather.
+ * @param {Record<string, any>|null|undefined} item - Wardrobe garment object.
+ * @returns {boolean} `true` for insulated or heavy coats (or `temp_min_f <= 35`).
+ */
+function isInsulatedOrHeavyOuter(item) {
+  if (item?.category !== "outerwear") return false;
+  const wtags = new Set((item.weather_tags || []).map((t) => String(t).toLowerCase()));
+  if (wtags.has("insulated")) return true;
+  if (safeInt(item.temp_min_f ?? 45, 45) <= 35) return true;
+  const tagsStr = Array.isArray(item.style_tags) ? item.style_tags.map(String).join(" ") : "";
+  const rawText = `${item.name || ""} ${item.subcategory || ""} ${item.fabric || ""} ${tagsStr}`.toLowerCase();
+  const cleaned = rawText.replace(/\b(unlined|non[\s-]?insulated|not\s+insulated)\b/g, " ");
+  return INSULATED_OUTER_RE.test(cleaned);
+}
+
+/**
+ * Check whether an outerwear piece is a thin unlined shell, utility, or windbreaker jacket.
+ * @param {Record<string, any>|null|undefined} item - Wardrobe garment object.
+ * @returns {boolean} `true` when outerwear matches light shell terms and is not insulated/heavy.
+ */
+function isLightShellOuter(item) {
+  if (item?.category !== "outerwear") return false;
+  if (isInsulatedOrHeavyOuter(item)) return false;
+  const tagsStr = Array.isArray(item.style_tags) ? item.style_tags.map(String).join(" ") : "";
+  const text = `${item.name || ""} ${item.subcategory || ""} ${item.fabric || ""} ${tagsStr}`.toLowerCase();
+  return LIGHT_SHELL_OUTER_RE.test(text);
+}
+
+/**
+ * Check whether any top in `tops` provides genuine midlayer warmth.
+ * @param {Array<Record<string, any>>} tops - Top garments in a candidate outfit.
+ * @returns {boolean} `true` when at least one top is a sweater, knit, hoodie, fleece, flannel, or thermal.
+ */
+function hasWarmMidlayerTop(tops) {
+  return (Array.isArray(tops) ? tops : []).some((t) => {
+    const txt = `${t?.name || ""} ${t?.subcategory || ""} ${t?.fabric || ""}`.toLowerCase();
+    return isHoodedGarment(t) || WARM_MIDLAYER_TOP_RE.test(txt);
+  });
 }
 
 /**
@@ -762,14 +877,25 @@ function inferOccasionTarget(occasion) {
  * @param {number} tempF - Ambient temperature in degrees Fahrenheit.
  * @param {string} condition - Weather condition keyword (`mild`, `rainy`, `snowy`, `windy`, `hot`, `humid`).
  * @param {string} [timeOfDay="all_day"] - Time-of-day selector for evening/night cooling.
+ * @param {Record<string, number>|null} [comfortThresholds=null] - Derived personalized temperature thresholds.
  * @returns {[number, string[]]} Tuple of `[weatherScore, stylingTips]`.
  */
-function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day") {
+function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day", comfortThresholds = null) {
   let score = 16;
   const tips = [];
   const cond = String(condition || "mild").toLowerCase();
   const effTemp = effectiveTempF(tempF, cond, timeOfDay);
-  const hasOuter = items.some((i) => i.category === "outerwear");
+  const ct = comfortThresholds || resolveComfortThresholds(null);
+  const coldCut = ct.cold_layer_cut;
+  const deepColdCut = ct.deep_cold_cut;
+  const warmFabricCut = ct.warm_fabric_cut;
+  const shortsCut = ct.shorts_cut;
+  const hotCut = ct.hot_cut;
+  const hotTwoTopsPen = ct.hot_two_tops_pen;
+
+  const outers = items.filter((i) => i.category === "outerwear");
+  const tops = items.filter((i) => i.category === "tops");
+  const hasOuter = outers.length > 0;
   const allWeatherTags = new Set(items.flatMap((i) => (i.weather_tags || []).map((t) => String(t).toLowerCase())));
   const allText = items.map((i) => `${i.name || ""} ${i.subcategory || ""} ${i.fabric || ""}`.toLowerCase()).join(" ");
 
@@ -783,36 +909,48 @@ function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day") {
     else if (effTemp > tmax + 12) score -= 4;
 
     const seasons = (it.seasons || []).map((s) => String(s).toLowerCase());
-    if (effTemp <= 55 && seasons.length === 1 && seasons[0] === "summer") score -= 5;
+    if (effTemp <= warmFabricCut && seasons.length === 1 && seasons[0] === "summer") score -= 5;
   }
   if (items.length) score += (inRange / items.length) * 4;
 
-  if (effTemp <= 62) {
-    if (items.some(isShortsBottom)) score -= effTemp <= 55 ? 18 : 14;
+  if (effTemp <= shortsCut) {
+    if (items.some(isShortsBottom)) score -= effTemp <= warmFabricCut ? 18 : 14;
     if (items.some(isOpenSandal)) score -= 10;
     if (items.some(isSleevelessTop)) score -= hasOuter ? 3 : 8;
   }
 
   const isWetOrWindy = ["rain", "snow", "wind"].some((k) => cond.includes(k));
-  if (effTemp <= 58) {
+  const standaloneHoodieFloor = Math.max(42, deepColdCut - 4);
+  if (effTemp <= coldCut) {
     if (hasOuter) {
       score += 3.5;
       tips.push(`Thermal Layering: Outerwear included for ${tempF}°F temperatures.`);
-    } else if (hasWarmLayeredTops(items) && effTemp >= 46 && !isWetOrWindy) {
+    } else if (hasWarmLayeredTops(items) && effTemp >= standaloneHoodieFloor && !isWetOrWindy) {
       score += 1.5;
       tips.push(
         "Hoodie / Midlayer Warmth: Layered base and warm top handle cool dry weather without forcing an extra jacket."
       );
     } else score -= 5;
     if (
-      effTemp <= 55 &&
-      ["wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated", "windproof"].some(
+      effTemp <= warmFabricCut &&
+      ["wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated"].some(
         (k) => allText.includes(k) || allWeatherTags.has(k)
       )
     ) {
       score += 2.5;
     }
-  } else if (effTemp >= 78) {
+    if (effTemp <= deepColdCut) {
+      const hasInsulated = outers.some(isInsulatedOrHeavyOuter);
+      const hasWarmMid = hasWarmMidlayerTop(tops);
+      const hasOnlyLightShell = hasOuter && !hasInsulated && outers.every(isLightShellOuter);
+      if (hasInsulated || (hasOuter && (tops.length >= 2 || hasWarmMid))) {
+        score += 2.5;
+        tips.push(`Cold-Weather Insulation: Heavy coat or layered warmth selected for ${tempF}°F.`);
+      } else if (hasOnlyLightShell && tops.length < 2 && !hasWarmMid) {
+        score -= 4.5;
+      }
+    }
+  } else if (effTemp >= hotCut) {
     if (hasOuter) score -= 5.5;
     if (allWeatherTags.has("breathable") || ["linen", "cotton", "short"].some((f) => allText.includes(f))) {
       score += 3;
@@ -820,12 +958,11 @@ function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day") {
     }
   }
 
-  const tops = items.filter((i) => i.category === "tops");
   if (tops.length >= 2 && isValidTopLayerPair(tops[0], tops[1])) {
-    if (effTemp <= 62) {
+    if (effTemp <= shortsCut) {
       score += 3;
       tips.push("Smart Top Layering: Base layer paired under midlayer for comfortable warmth.");
-    } else if (effTemp >= 76) {
+    } else if (effTemp >= hotTwoTopsPen) {
       score -= 5;
     }
   }
@@ -986,14 +1123,27 @@ function rankCategoryPool({
   excludeItemIds = null,
   isWinterHoliday = false,
   refinement = null,
+  comfortThresholds = null,
 }) {
   if (!items.length) return [];
+  const ct = comfortThresholds || resolveComfortThresholds(null);
+  const coldCut = ct.cold_layer_cut;
+  const deepColdCut = ct.deep_cold_cut;
+  const warmFabricCut = ct.warm_fabric_cut;
+  const shortsCut = ct.shorts_cut;
+  const disqualifyShortsCut = ct.disqualify_shorts_cut;
+  const hotCut = ct.hot_cut;
+
   const excludedIds = excludeItemIds || new Set();
   const profile = TREND_PROFILES[trendKey] || TREND_PROFILES.balanced;
-  const disqualifyShorts = effTemp <= 60 || targetForm >= 3.0 || isWinterHoliday;
+  const disqualifyShorts = effTemp <= disqualifyShortsCut || targetForm >= 3.0 || isWinterHoliday;
   const disqualifySandals =
-    effTemp <= 60 || targetForm >= 3.0 || isWinterHoliday || condition.includes("rain") || condition.includes("snow");
-  const disqualifySleeveless = effTemp <= 58;
+    effTemp <= disqualifyShortsCut ||
+    targetForm >= 3.0 ||
+    isWinterHoliday ||
+    condition.includes("rain") ||
+    condition.includes("snow");
+  const disqualifySleeveless = effTemp <= coldCut;
 
   const isDisqualified = (it) => {
     if (anchorId && it.id === anchorId) return false;
@@ -1017,11 +1167,11 @@ function rankCategoryPool({
     else if (effTemp > tmax + 12) s -= 6;
 
     const seasons = (it.seasons || []).map((x) => String(x).toLowerCase());
-    if ((effTemp <= 55 || isWinterHoliday) && seasons.length === 1 && seasons[0] === "summer") s -= 8;
-    else if (effTemp <= 55 && (seasons.includes("winter") || seasons.includes("fall"))) s += 3;
-    else if (effTemp >= 78 && seasons.includes("summer")) s += 3;
+    if ((effTemp <= warmFabricCut || isWinterHoliday) && seasons.length === 1 && seasons[0] === "summer") s -= 8;
+    else if (effTemp <= warmFabricCut && (seasons.includes("winter") || seasons.includes("fall"))) s += 3;
+    else if (effTemp >= hotCut && seasons.includes("summer")) s += 3;
 
-    if (effTemp <= 62 || isWinterHoliday) {
+    if (effTemp <= shortsCut || isWinterHoliday) {
       if (isShortsBottom(it)) s -= 20;
       if (isOpenSandal(it)) s -= 14;
       if (isSleevelessTop(it)) s -= 6;
@@ -1043,10 +1193,14 @@ function rankCategoryPool({
     if ((condition.includes("rain") || condition.includes("snow")) && (wtags.has("waterproof") || wtags.has("water-resistant"))) s += 4;
     if (condition.includes("wind") && wtags.has("windproof")) s += 3;
     if (
-      effTemp <= 55 &&
+      effTemp <= warmFabricCut &&
       ["wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated"].some((k) => text.includes(k))
     ) {
       s += 2.5;
+    }
+    if (category === "outerwear" && effTemp <= deepColdCut) {
+      if (isInsulatedOrHeavyOuter(it)) s += 3.5;
+      else if (isLightShellOuter(it)) s -= 2.0;
     }
     s += scoreRefinementBias(it, refinement);
     if (excludedIds.has(it.id)) s -= 1.5;
@@ -1121,7 +1275,15 @@ export function buildScoredOutfitCandidates({
   excludeItemIds = null,
   targetFormality = null,
   refinementFeedback = "",
+  comfortThresholds = null,
 }) {
+  const ct = comfortThresholds || resolveComfortThresholds(null);
+  const shortsCut = ct.shorts_cut;
+  const hotCut = ct.hot_cut;
+  const allowTwoTopsCut = ct.allow_two_tops_cut;
+  const allowTwoTopsCeil = ct.allow_two_tops_ceil;
+  const standaloneHoodieFloor = Math.max(42, ct.deep_cold_cut - 4);
+
   const byCat = Object.fromEntries(CATEGORIES.map((c) => [c, []]));
   for (const item of wardrobe) {
     if (!item || typeof item !== "object") continue;
@@ -1158,15 +1320,16 @@ export function buildScoredOutfitCandidates({
         excludeItemIds,
         isWinterHoliday: winterHoliday,
         refinement: parsedFb,
+        comfortThresholds: ct,
       }),
     ])
   );
 
-  const needOuter = effTemp <= 62 || ["rain", "snow", "wind"].some((k) => condLow.includes(k));
+  const needOuter = effTemp <= shortsCut || ["rain", "snow", "wind"].some((k) => condLow.includes(k));
   let outerChoices;
   if (anchorItem && anchorItem.category === "outerwear") {
     outerChoices = [anchorItem];
-  } else if (effTemp >= 78 && !condLow.includes("rain") && !condLow.includes("wind")) {
+  } else if (effTemp >= hotCut && !condLow.includes("rain") && !condLow.includes("wind")) {
     outerChoices = [null];
   } else if (needOuter && rankedByCat.outerwear.length) {
     outerChoices = rankedByCat.outerwear.slice(0, 5);
@@ -1207,7 +1370,7 @@ export function buildScoredOutfitCandidates({
       for (const bottom of bottoms) {
         const core = [top, bottom];
         const cScore = evaluatePaletteHarmony(core).score;
-        const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay);
+        const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay, ct);
         const [occS] = scoreOccasionFit(core, occasion, normTf, parsedFb);
         const [propS] = scoreProportionTexture(core);
         const fbS = scoreComboRefinementBias(core, parsedFb);
@@ -1217,8 +1380,10 @@ export function buildScoredOutfitCandidates({
   }
   const allowTwoTops =
     (anchorIsMidlayer && hasLayerableBase) ||
-    (effTemp < 74 &&
-      (effTemp <= 66 || ["preppy-layered", "90s-relaxed", "utility-earth"].includes(trend) || winterHoliday));
+    (effTemp < allowTwoTopsCeil &&
+      (effTemp <= allowTwoTopsCut ||
+        ["preppy-layered", "90s-relaxed", "utility-earth"].includes(trend) ||
+        winterHoliday));
   if (allowTwoTops && rankedByCat.tops.length >= 2 && rankedByCat.bottoms.length) {
     const topPool = rankedByCat.tops.slice(0, 12);
     if (anchorItem && anchorItem.category === "tops" && !topPool.some((t) => t.id === anchorItem.id)) {
@@ -1247,7 +1412,7 @@ export function buildScoredOutfitCandidates({
         for (const bottom of layerBottoms) {
           const core = [baseTop, midTop, bottom];
           const cScore = evaluatePaletteHarmony(core).score;
-          const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay);
+          const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay, ct);
           const [occS] = scoreOccasionFit(core, occasion, normTf, parsedFb);
           const [propS] = scoreProportionTexture(core);
           const fbS = scoreComboRefinementBias(core, parsedFb);
@@ -1262,7 +1427,7 @@ export function buildScoredOutfitCandidates({
     for (const dress of dresses) {
       const core = [dress];
       const cScore = evaluatePaletteHarmony(core).score;
-      const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay);
+      const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay, ct);
       const [occS] = scoreOccasionFit(core, occasion, normTf, parsedFb);
       const fbS = scoreComboRefinementBias(core, parsedFb);
       coreScored.push([cScore + wxS + occS + 5 + fbS, core]);
@@ -1334,7 +1499,7 @@ export function buildScoredOutfitCandidates({
         (!anchorItem || anchorItem.category !== "outerwear") &&
         !coreOuterChoices.includes(null) &&
         core.some(isHoodedGarment) &&
-        effTemp >= 46
+        effTemp >= standaloneHoodieFloor
       ) {
         const nonNullOuters = coreOuterChoices.filter((o) => o !== null);
         const allClashing = nonNullOuters.length > 0 && nonNullOuters.every(isHighNeckOrZipCollarOuter);
@@ -1368,7 +1533,7 @@ export function buildScoredOutfitCandidates({
 
   const scored = candidates.map((combo) => {
     const colorRes = evaluatePaletteHarmony(combo);
-    const [wxScore, wxTips] = scoreWeatherFit(combo, safeTemp, condition, timeOfDay);
+    const [wxScore, wxTips] = scoreWeatherFit(combo, safeTemp, condition, timeOfDay, ct);
     const [occScore, occTips] = scoreOccasionFit(combo, occasion, normTf, parsedFb);
     const [propScore, propTips] = scoreProportionTexture(combo);
     const [trendScore, trendTips] = scoreTrendFit(combo, trend);
@@ -1625,10 +1790,11 @@ function scoreAndBuildOutfitEntry(
     selectionSource = "rules",
     stylistNote = "",
     explicitLayerRoles = null,
+    comfortThresholds = null,
   }
 ) {
   const colorRes = evaluatePaletteHarmony(combo);
-  const [wxScore, wxTips] = scoreWeatherFit(combo, tempF, condition, timeOfDay);
+  const [wxScore, wxTips] = scoreWeatherFit(combo, tempF, condition, timeOfDay, comfortThresholds);
   const [occScore, occTips] = scoreOccasionFit(combo, occasion, normTf, parsedFb);
   const [propScore, propTips] = scoreProportionTexture(combo);
   const [trendScore, trendTips] = scoreTrendFit(combo, trend);
@@ -1695,9 +1861,12 @@ function validateAndScoreAiOutfits(
     byCat,
     rankedByCat,
     limit,
+    comfortThresholds = null,
   }
 ) {
   if (!Array.isArray(rawOutfits)) return [];
+  const ct = comfortThresholds || resolveComfortThresholds(null);
+  const disqualifyShortsCut = ct.disqualify_shorts_cut;
   const byId = new Map();
   for (const it of wardrobe) {
     if (it && typeof it === "object" && String(it.id || "").trim()) {
@@ -1705,9 +1874,9 @@ function validateAndScoreAiOutfits(
     }
   }
   const condLow = String(condition || "mild").toLowerCase();
-  const disqualifyShorts = effTemp <= 60 || effectiveTargetForm >= 3 || isWinterHoliday;
+  const disqualifyShorts = effTemp <= disqualifyShortsCut || effectiveTargetForm >= 3 || isWinterHoliday;
   const disqualifySandals =
-    effTemp <= 60 ||
+    effTemp <= disqualifyShortsCut ||
     effectiveTargetForm >= 3 ||
     isWinterHoliday ||
     condLow.includes("rain") ||
@@ -1820,6 +1989,7 @@ function validateAndScoreAiOutfits(
         selectionSource: "ai",
         stylistNote: String(rawO.stylist_note || ""),
         explicitLayerRoles: layerRoles,
+        comfortThresholds: ct,
       })
     );
     if (validated.length >= limit) break;
@@ -1891,6 +2061,7 @@ export async function shortlistOutfitItems({
   const safeMax = Math.max(6, Math.min(36, safeInt(maxItems, AI_SHORTLIST_DEFAULT_MAX)));
   const condLow = String(condition || "mild").toLowerCase();
   const effTemp = effectiveTempF(safeTemp, condLow, todKey);
+  const ctShortlist = resolveComfortThresholds(aboutMe);
   const winterHoliday = isWinterHolidayOccasion(effectiveOccasion);
   const [inferredForm, , occTags] = inferOccasionTarget(effectiveOccasion);
   const normTf = normalizeTargetFormality(targetFormality);
@@ -1954,6 +2125,7 @@ export async function shortlistOutfitItems({
         excludeItemIds: excludedItemIds,
         isWinterHoliday: winterHoliday,
         refinement: parsedFb,
+        comfortThresholds: ctShortlist,
       }),
     ])
   );
@@ -1973,13 +2145,20 @@ export async function shortlistOutfitItems({
     ? `PreviouslyShownCoreSignatures=${JSON.stringify([...excludedSigs].sort().slice(0, 15))} (favor fresh alternatives).\n`
     : "";
   const aboutMeText = formatAboutMePromptBlock(aboutMe);
+  const slCold = ctShortlist.cold_layer_cut;
+  const slDeepCold = ctShortlist.deep_cold_cut;
+  const slHot = ctShortlist.hot_cut;
+  const slShortsCut = ctShortlist.shorts_cut;
+  const slDisqShorts = ctShortlist.disqualify_shorts_cut;
 
   const prompt =
-    `You are a personal fashion stylist beginning Turn 1 of a multi-turn outfit-building session. ` +
+    `You are a world-class, editorial personal fashion stylist beginning Turn 1 of a multi-turn outfit-building session. ` +
+    `Apply expert judgment in real-world thermal comfort, intentional silhouette and proportion balance, fabric weight, color harmony, and clean neckline pairing. ` +
     `The shortlist you choose now will be used directly in the next turn — where we attach actual photos of these shortlisted pieces — ` +
     `to build ${safeLimit} distinct, complete, wearable outfits.\n` +
     `Context: Occasion='${effectiveOccasion || "Everyday"}', ${formalityClause}, TimeOfDay='${todLabel}', ` +
     `Temp=${tempPromptStr}, Weather=${condition}, StyleVibe='${trendObj.label} — ${trendObj.description}'.\n` +
+    `ComfortRange: Feels cold below ${slCold}F (add warm midlayers/insulated outerwear; deep cold <=${slDeepCold}F requires real insulation or base+midlayer+shell — never a bare tee under a thin unlined utility/windbreaker jacket alone); feels warm above ${slHot}F (drop extra layers).\n` +
     `StyleVibeDirective: TargetColors=[${trendObj.preferred_colors.join(", ")}]; ` +
     `TargetFits=[${trendObj.preferred_fits.join(", ")}]; TargetTags=[${trendObj.preferred_tags.join(", ")}].\n` +
     (parsedFb.raw ? `UserRestyleRequest='${parsedFb.raw}'.\n` : "") +
@@ -1992,8 +2171,8 @@ export async function shortlistOutfitItems({
     "Shortlist rules:\n" +
     "1. ONLY return exact `id` strings present in WardrobeCatalog.\n" +
     "2. Choose as many versatile outfit-building pieces as you genuinely need for the weather, occasion, and StyleVibe — there is no fixed minimum count (just stay within the visual payload cap of " +
-    `${safeMax} pieces across up to ${MAX_VISUAL_SHEETS} contact sheets). Include strong base-capable tops (role=base/both/solo), optional midlayers (hoodies/sweaters/overshirts), bottoms, outerwear (especially if <=62F, rainy, or windy), shoes, and optional accessories or dresses. If the first batch of photos falls short during visual review, you may request additional or different pieces in the next turn.\n` +
-    "3. Respect weather, formality, StyleVibeDirective, and restyle feedback. Avoid shorts, sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday contexts when better options exist.\n" +
+    `${safeMax} pieces across up to ${MAX_VISUAL_SHEETS} contact sheets). Include strong base-capable tops (role=base/both/solo), warm midlayers (hoodies/sweaters/fleece/flannels — essential when <=${slDeepCold}F), bottoms, outerwear (include insulated coats when <=${slDeepCold}F, and general outerwear when <=${slShortsCut}F, rainy, or windy), shoes, and optional accessories or dresses. If the first batch of photos falls short during visual review, you may request additional or different pieces in the next turn.\n` +
+    `3. Respect weather, formality, ComfortRange, StyleVibeDirective, and restyle feedback. Avoid shorts, sandals, or sleeveless tops in cold (<=${slDisqShorts}F), rainy/snowy, or formal/holiday contexts when better options exist.\n` +
     `WardrobeCatalog (${aiCatalogCount} items, mode=${catalog.mode}):\n` +
     catalog.lines.join("\n") +
     '\nReturn ONLY valid JSON: {"item_ids":["exact-id-1","exact-id-2"],"shortlist_note":"1 short sentence describing the shortlisted capsule."}';
@@ -2053,7 +2232,7 @@ export async function shortlistOutfitItems({
   const curShoes = shortlistIds.filter((id) => byId.get(id)?.category === "shoes").length;
   if (rankedByCat.shoes?.length) ensureMinFrom(rankedByCat.shoes, curShoes, 1);
 
-  const needOuter = effTemp <= 62 || ["rain", "snow", "wind"].some((k) => condLow.includes(k));
+  const needOuter = effTemp <= ctShortlist.shorts_cut || ["rain", "snow", "wind"].some((k) => condLow.includes(k));
   const curOuter = shortlistIds.filter((id) => byId.get(id)?.category === "outerwear").length;
   if (needOuter && rankedByCat.outerwear?.length) ensureMinFrom(rankedByCat.outerwear, curOuter, 2);
 
@@ -2152,6 +2331,7 @@ export async function recommendOutfits({
     )
   );
   const effTemp = effectiveTempF(safeTemp, condition, todKey);
+  const ct = resolveComfortThresholds(aboutMe);
   const isWinterHoliday = isWinterHolidayOccasion(effectiveOccasion);
 
   const { scored, byCat, rankedByCat } = buildScoredOutfitCandidates({
@@ -2165,6 +2345,7 @@ export async function recommendOutfits({
     excludeItemIds: excludedItemIds,
     targetFormality: normTf,
     refinementFeedback: parsedFb.raw,
+    comfortThresholds: ct,
   });
 
   const tempPromptStr =
@@ -2285,8 +2466,14 @@ export async function recommendOutfits({
       ? "Inspect the attached labeled garment contact sheet photos (#01..#NN matching each catalog row's img=#XX tag) for actual collar/neck height, full-zip stand collars, hoods, bulk, drape, prints, and true colors before pairing pieces. "
       : "";
     const openingLine = hasGarmentVision
-      ? `You are a personal fashion stylist completing visual curation (Turn ${safeRound + 1}) of a multi-turn outfit-building session. The WardrobeCatalog below is the shortlist prepared specifically for building ${safeLimit} distinct, complete, wearable outfits from the user's real wardrobe.\n`
-      : `You are a personal fashion stylist curating ${safeLimit} distinct, complete, wearable outfits DIRECTLY from the user's real wardrobe catalog below.\n`;
+      ? `You are a world-class, editorial personal fashion stylist completing visual curation (Turn ${safeRound + 1}) of a multi-turn outfit-building session. Apply expert judgment in real-world thermal comfort, intentional silhouette and proportion balance, fabric weight, color harmony, and neckline pairing. The WardrobeCatalog below is the shortlist prepared specifically for building ${safeLimit} distinct, complete, wearable outfits from the user's real wardrobe.\n`
+      : `You are a world-class, editorial personal fashion stylist curating ${safeLimit} distinct, complete, wearable outfits DIRECTLY from the user's real wardrobe catalog below.\n`;
+    const recCold = ct.cold_layer_cut;
+    const recDeepCold = ct.deep_cold_cut;
+    const recHot = ct.hot_cut;
+    const recShortsCut = ct.shorts_cut;
+    const recDisqShorts = ct.disqualify_shorts_cut;
+    const standaloneHoodieFloor = Math.max(42, recDeepCold - 4);
     const moreItemsRule = canRequestMore
       ? "7. REQUEST MORE / DIFFERENT PIECES IF SHORTLIST FALLS SHORT: If after visually inspecting the attached photos some or ALL of the shortlisted pieces do NOT work well together (clashing collars/hoods, bulky silhouettes, wrong drape/vibe, or not enough strong matches), do NOT force weak outfits. Set need_more_items=true, list the weak or clashing IDs in reject_item_ids, optionally pick exact replacement IDs from OtherAvailableClosetIDs in requested_item_ids, and write 1 short sentence in request_reason explaining what didn't work and what you want instead.\n"
       : "";
@@ -2300,6 +2487,7 @@ export async function recommendOutfits({
       openingLine +
       `Context: Occasion='${effectiveOccasion || "Everyday"}', ${formalityClause}, TimeOfDay='${todLabel}', ` +
       `Temp=${tempPromptStr}, Weather=${condition}, StyleVibe='${trendObj.label} — ${trendObj.description}'.\n` +
+      `ComfortRange: Feels cold below ${recCold}F (add warm midlayers/insulated outerwear; deep cold <=${recDeepCold}F requires real insulation or base+midlayer+shell — never a bare tee under a thin unlined utility/windbreaker jacket alone); feels warm above ${recHot}F (drop extra layers).\n` +
       `StyleVibeDirective: '${trendObj.label}' — ${trendObj.description} TargetColors=[${trendObj.preferred_colors.join(", ")}]; TargetFits=[${trendObj.preferred_fits.join(", ")}]; TargetTags=[${trendObj.preferred_tags.join(", ")}]; StylingCue='{trendObj.tip}'.\n`.replace("{trendObj.tip}", trendObj.tip) +
       (parsedFb.raw
         ? `UserRestyleRequest='${parsedFb.raw}' (HIGH PRIORITY: follow these exact preferences and acknowledge them clearly in each stylist_note).\n`
@@ -2310,14 +2498,15 @@ export async function recommendOutfits({
       imageMappingBlock +
       "Strict selection rules:\n" +
       "1. ONLY use exact `id` values present in WardrobeCatalog below. Never invent or modify IDs.\n" +
-      "2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (recommended <=58F or rainy/windy unless a warm Base + Hoodie/Fleece already covers dry 46-62F weather; avoid >=78F), and optional 1 accessory.\n" +
-      "3. BASE LAYER REQUIRED, LAYER OPTIONAL: Every non-dress outfit MUST include a base-capable top (role=base, role=both, or role=solo). A role=midlayer top (sweater, hoodie, fleece, cardigan, overshirt, jacket, vest) is OPTIONAL and may ONLY be added as midlayer_top_id layered over a role=base or role=both base_top_id — NEVER as the sole top. Two-top layering is encouraged when Temp<=62F or for layered vibes (Outdoor & Earth-Tone Layers, Classic Smart & Layered). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a midlayer/jacket/coat as base_top_id.\n" +
-      "4. Respect weather & formality: avoid shorts, open sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday (formality>=3) settings when better pieces exist. Avoid stiff collared dress shirts when formality<=2.5 or requested.\n" +
+      `2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (recommended <=${recCold}F or rainy/windy unless a warm Base + Hoodie/Fleece already covers dry ${standaloneHoodieFloor}-${recShortsCut}F weather; avoid >=${recHot}F), and optional 1 accessory. At <=${recDeepCold}F, pair either insulated outerwear (puffer, parka, wool/lined coat) OR a warm midlayer (sweater, hoodie, fleece, flannel) under a thin unlined shell/utility jacket — never a bare tee under a thin windbreaker/utility jacket alone.\n` +
+      `3. BASE LAYER REQUIRED, LAYER OPTIONAL: Every non-dress outfit MUST include a base-capable top (role=base, role=both, or role=solo). A role=midlayer top (sweater, hoodie, fleece, cardigan, overshirt, jacket, vest) is OPTIONAL and may ONLY be added as midlayer_top_id layered over a role=base or role=both base_top_id — NEVER as the sole top. Two-top layering is encouraged when Temp<=${recShortsCut}F or for layered vibes (Outdoor & Earth-Tone Layers, Classic Smart & Layered). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a midlayer/jacket/coat as base_top_id.\n` +
+      `4. Respect weather, ComfortRange & formality: avoid shorts, open sandals, or sleeveless tops in cold (<=${recDisqShorts}F), rainy/snowy, or formal/holiday (formality>=3) settings when better pieces exist. Avoid stiff collared dress shirts when formality<=2.5 or requested.\n` +
       `5. HONOR StyleVibeDirective & DIVERSIFY PALETTES: Actively prioritize WardrobeCatalog pieces matching StyleVibeDirective's TargetColors, TargetFits, TargetTags, and layering cues whenever available. Do NOT default to plain black/white/grey basics across all outfits unless Minimalist & Polished is selected or the closet lacks matching pieces. Vary color palettes and distinct pieces across the ${safeLimit} outfits, and explain in each stylist_note how the outfit delivers the weather, occasion, and chosen StyleVibe.\n` +
       `6. COLLAR, HOOD & SILHOUETTE COMPATIBILITY: ${rule6Visual}` +
-      "A Base + Hoodie (or warm sweater/fleece) may stand alone WITHOUT an extra jacket in dry 46-62F weather. " +
+      `A Base + Hoodie (or warm sweater/fleece) may stand alone WITHOUT an extra jacket in dry ${standaloneHoodieFloor}-${recShortsCut}F weather. ` +
       "Roomy/open coats or relaxed jackets (overcoats, chore/field jackets, denim jackets, parkas) MAY layer over hoodies when the neckline sits cleanly, " +
-      "but NEVER stack a fitted high-neck, stand-collar, funnel-neck, or tight full-zip jacket over a hoodie when the collar and hood clash.\n" +
+      "but NEVER stack a fitted high-neck, stand-collar, funnel-neck, or tight full-zip jacket over a hoodie when the collar and hood clash. " +
+      "Also aim for clean neckline/collar harmony — avoid awkwardly stacking two competing structured collars (such as a collared button-up under a high-neck, zip-collar, or bulky shawl-collar layer) unless the neckline visibly frames cleanly.\n" +
       moreItemsRule +
       `WardrobeCatalog (${aiCatalogCount} items, mode=${aiCatalogMode}):\n` +
       catalog.lines.join("\n") +
@@ -2419,6 +2608,7 @@ export async function recommendOutfits({
         byCat,
         rankedByCat,
         limit: safeLimit,
+        comfortThresholds: ct,
       });
       if (aiPicked.length) {
         aiSourceUsed = provider;
@@ -2484,7 +2674,7 @@ export async function recommendOutfits({
     }
 
     const isLayeredEntry = (entry) => entry.items.filter((i) => i.category === "tops").length >= 2;
-    if (!aiSourceUsed && effTemp <= 62 && picked.length > 0 && !picked.some(isLayeredEntry)) {
+    if (!aiSourceUsed && effTemp <= ct.shorts_cut && picked.length > 0 && !picked.some(isLayeredEntry)) {
       const topScore = picked[0].score;
       const layeredPool = scored.filter((entry) => {
         if (!isLayeredEntry(entry)) return false;
