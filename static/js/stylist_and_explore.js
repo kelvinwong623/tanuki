@@ -265,6 +265,9 @@ export async function generateOutfits({ isRestyle = false } = {}) {
     const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
     state.recommendations = (data.outfits || []).map((o) => ({
       ...o,
+      selection_source: o.selection_source || (data.selection_mode === "ai" ? "ai" : "rules"),
+      ai_catalog_count: data.ai_catalog_count || 0,
+      ai_catalog_mode: data.ai_catalog_mode || "",
       items: o.items.map((it) => byId.get(it.id) || it),
       swap_options: Object.fromEntries(
         Object.entries(o.swap_options || {}).map(([cat, alts]) => [
@@ -519,6 +522,11 @@ export function renderStylistResults() {
             <button type="button" class="outfit-view-toggle-btn${showingTryOn ? " active" : ""}" data-outfit-view="tryon" data-outfit-idx="${oIdx}" aria-pressed="${showingTryOn}">On Me · Paid AI</button>
           </div>`
         : "";
+      const isAiCurated = outfit.selection_source === "ai";
+      const curationTitle = isAiCurated
+        ? `Picked directly by AI${outfit.ai_catalog_count ? ` from ${outfit.ai_catalog_count} closet pieces${outfit.ai_catalog_mode === "filtered_subset" ? " (filtered subset)" : ""}` : ""}`
+        : "Matched by built-in rules (offline / fallback)";
+      const curationBadgeHtml = `<span class="outfit-source-badge ${isAiCurated ? "is-ai" : "is-rules"}" title="${esc(curationTitle)}">${isAiCurated ? "AI Curated" : "Rule Matched"}</span>`;
       return `
       <article class="outfit-card" data-outfit-idx="${oIdx}">
         <div class="outfit-collage-plate${hasManyPieces ? " has-many-pieces" : ""}">
@@ -533,6 +541,7 @@ export function renderStylistResults() {
         <div class="outfit-card-body">
           <div class="outfit-meta-line">
             <span class="outfit-meta-text">${esc(outfit.harmony_type)} · ${Math.round(outfit.score)}/100</span>
+            ${curationBadgeHtml}
             ${paletteDots ? `<span class="palette-dots">${paletteDots}</span>` : ""}
           </div>
           <h3 class="outfit-card-title">${esc(cardTitle)}</h3>

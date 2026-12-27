@@ -1958,6 +1958,25 @@ button.stats-brand-legend-item:focus-visible {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.outfit-source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border-radius: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-soft);
+  box-shadow: none;
+}
+.outfit-source-badge.is-ai {
+  background: var(--ink);
+  color: var(--bg);
+  border-color: var(--ink);
+}
 .outfit-card-title {
   margin: 0;
   font-size: 1rem;

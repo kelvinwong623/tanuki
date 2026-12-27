@@ -122,8 +122,18 @@ class TestStylistAndTryon(StatelessServerTestCase):
         self.assertIn("Prefer open collars and clean drape", sent_prompt)
         self.assertNotIn("reference photo of the user is attached", sent_prompt)
 
-        # 4) recommend_outfits with about_me + user_photo_data -> Vision call
-        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=({"notes": ["Vision note"]}, None)) as m_vis:
+        # 4) recommend_outfits with about_me + user_photo_data -> Direct AI selection with Vision
+        ai_pick_payload = {
+            "outfits": [
+                {
+                    "item_ids": [wardrobe[0]["id"], wardrobe[1]["id"], wardrobe[2]["id"]],
+                    "base_top_id": "",
+                    "midlayer_top_id": "",
+                    "stylist_note": "Vision note",
+                }
+            ]
+        }
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(ai_pick_payload, None)) as m_vis:
             rec_vis = recommend_outfits(
                 wardrobe=wardrobe,
                 occasion="Smart Casual",
@@ -135,13 +145,26 @@ class TestStylistAndTryon(StatelessServerTestCase):
             )
         self.assertTrue(rec_vis["about_me_applied"])
         self.assertTrue(rec_vis["used_profile_photo_vision"])
+        self.assertEqual(rec_vis["selection_mode"], "ai")
+        self.assertEqual(rec_vis["ai_catalog_mode"], "full")
+        self.assertEqual(rec_vis["ai_catalog_count"], len(wardrobe))
+        self.assertEqual(rec_vis["outfits"][0]["selection_source"], "ai")
         self.assertEqual(m_vis.call_args.kwargs["image_b64"], TINY_PNG_B64)
         self.assertEqual(m_vis.call_args.kwargs["mime_type"], "image/png")
-        self.assertEqual(m_vis.call_args.kwargs["timeout"], 18)
+        self.assertEqual(m_vis.call_args.kwargs["timeout"], 24)
         self.assertIn("reference photo of the user is attached", m_vis.call_args.args[2])
+        self.assertIn("WardrobeCatalog", m_vis.call_args.args[2])
 
         # 5) use_photo_for_stylist=False disables Vision even when user_photo_data provided
-        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=({"notes": ["Text only"]}, None)) as m_no_vis:
+        ai_text_payload = {
+            "outfits": [
+                {
+                    "item_ids": [wardrobe[0]["id"], wardrobe[1]["id"], wardrobe[2]["id"]],
+                    "stylist_note": "Text only",
+                }
+            ]
+        }
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(ai_text_payload, None)) as m_no_vis:
             rec_no_vis = recommend_outfits(
                 wardrobe=wardrobe,
                 occasion="Smart Casual",
@@ -153,6 +176,7 @@ class TestStylistAndTryon(StatelessServerTestCase):
             )
         self.assertTrue(rec_no_vis["about_me_applied"])
         self.assertFalse(rec_no_vis["used_profile_photo_vision"])
+        self.assertEqual(rec_no_vis["selection_mode"], "ai")
         self.assertEqual(m_no_vis.call_args.kwargs.get("image_b64"), None)
 
         # 6) shop_fit_check, suggest_wardrobe_additions, plan_trip_packing, generate_explore_look
@@ -437,7 +461,7 @@ globalThis.fetch = async (url, init = {{}}) => {{
     }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
   }}
   return new Response(JSON.stringify({{
-    candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ notes: ["Great harmony."] }}) }}] }} }}],
+    candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ outfits: [{{ item_ids: ["t1", "b1", "s1"], stylist_note: "Great harmony." }}] }}) }}] }} }}],
   }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
 }};
 
@@ -1020,6 +1044,77 @@ console.log("LIGHT_WARDROBE_OK");
         self.assertIn("no collared dress shirts", nudge_res["applied_feedback"])
         self.assertIn("casual-1", nudge_res["outfits"][0]["item_ids"])
         self.assertNotIn("dress-1", nudge_res["outfits"][0]["item_ids"])
+
+    def test_direct_ai_outfit_selection_validation_and_fallback(self) -> None:
+        from app.stylist.outfits import _build_ai_wardrobe_catalog, recommend_outfits
+
+        wardrobe = [
+            {"id": "tee-1", "category": "tops", "name": "Black Tee", "subcategory": "T-Shirt", "layer_role": "base", "primary_color": "Black", "primary_hex": "#18181B", "fabric": "Cotton", "fit": "Relaxed", "formality": 2, "seasons": ["spring", "summer", "fall", "winter"], "temp_min_f": 45, "temp_max_f": 92, "style_tags": ["minimal"]},
+            {"id": "sw-1", "category": "tops", "name": "Olive Sweater", "subcategory": "Crewneck Sweater", "layer_role": "midlayer", "primary_color": "Olive", "primary_hex": "#556B2F", "fabric": "Wool", "fit": "Relaxed", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 30, "temp_max_f": 68, "style_tags": ["cozy"]},
+            {"id": "pant-1", "category": "bottoms", "name": "Charcoal Trousers", "subcategory": "Tailored Trousers", "primary_color": "Charcoal", "primary_hex": "#3F3F46", "fabric": "Wool", "fit": "Straight", "formality": 3, "seasons": ["fall", "winter", "spring"], "temp_min_f": 30, "temp_max_f": 72, "style_tags": ["minimal"]},
+            {"id": "short-1", "category": "bottoms", "name": "Khaki Shorts", "subcategory": "Shorts", "primary_color": "Khaki", "primary_hex": "#C3B091", "fabric": "Cotton", "fit": "Regular", "formality": 1, "seasons": ["summer"], "temp_min_f": 70, "temp_max_f": 98, "style_tags": ["casual"]},
+            {"id": "shoe-1", "category": "shoes", "name": "Chelsea Boots", "subcategory": "Chelsea Boots", "primary_color": "Espresso", "primary_hex": "#3D2B1F", "fabric": "Leather", "fit": "", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 72, "style_tags": ["classic"]},
+        ]
+
+        # 1) Full catalog text-only format (no image blobs)
+        lines, mode = _build_ai_wardrobe_catalog([{**wardrobe[0], "image_data": "data:image/jpeg;base64,HUGE"}], {})
+        self.assertEqual(mode, "full")
+        self.assertEqual(len(lines), 1)
+        self.assertIn("id=tee-1", lines[0])
+        self.assertNotIn("HUGE", lines[0])
+
+        # 2) AI picks valid layered outfit AND tries hallucinated ID + cold shorts -> hallucinated stripped, shorts rejected, rules fill remaining
+        mock_ai = {
+            "outfits": [
+                {
+                    "item_ids": ["sw-1", "tee-1", "pant-1", "shoe-1", "ghost-999"],
+                    "base_top_id": "tee-1",
+                    "midlayer_top_id": "sw-1",
+                    "stylist_note": "Olive wool layered over black cotton anchors the cool evening.",
+                },
+                {
+                    "item_ids": ["tee-1", "short-1", "shoe-1"],
+                    "stylist_note": "Should be rejected at 48F!",
+                },
+            ]
+        }
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(mock_ai, None)) as m_ai:
+            res = recommend_outfits(
+                wardrobe=wardrobe,
+                occasion="Casual Dinner",
+                temp_f=48,
+                condition="windy",
+                time_of_day="night",
+                limit=2,
+                gemini_api_key="test-key",
+            )
+        sent_prompt = m_ai.call_args.args[2]
+        self.assertIn("DIRECTLY from the user's real wardrobe catalog", sent_prompt)
+        self.assertIn("id=tee-1", sent_prompt)
+        self.assertIn("id=sw-1", sent_prompt)
+        self.assertEqual(res["ai_catalog_mode"], "full")
+        self.assertEqual(res["ai_catalog_count"], len(wardrobe))
+        self.assertEqual(res["selection_mode"], "hybrid")
+        first = res["outfits"][0]
+        self.assertEqual(first["selection_source"], "ai")
+        self.assertNotIn("ghost-999", first["item_ids"])
+        self.assertEqual(first["layer_roles"], {"tee-1": "base", "sw-1": "midlayer"})
+        self.assertEqual(first["stylist_note"], "Olive wool layered over black cotton anchors the cool evening.")
+        self.assertFalse(any("short-1" in o["item_ids"] for o in res["outfits"]))
+        self.assertEqual(res["outfits"][1]["selection_source"], "rules")
+
+        # 3) Offline / no key -> pure rules mode
+        offline = recommend_outfits(wardrobe=wardrobe, occasion="Casual Dinner", temp_f=48, limit=1)
+        self.assertEqual(offline["selection_mode"], "rules")
+        self.assertEqual(offline["ai_catalog_count"], 0)
+        self.assertEqual(offline["outfits"][0]["selection_source"], "rules")
+
+        # 4) UI badge hook check
+        stylist_js = (ROOT / "static" / "js" / "stylist_and_explore.js").read_text(encoding="utf-8")
+        css_text = (ROOT / "static" / "css" / "08-views-pdp-calendar-stats.css").read_text(encoding="utf-8")
+        self.assertIn("AI Curated", stylist_js)
+        self.assertIn("Rule Matched", stylist_js)
+        self.assertIn(".outfit-source-badge", css_text)
 
 
 if __name__ == "__main__":

@@ -1518,6 +1518,344 @@ def _parse_data_url(data_url: str) -> Optional[Tuple[str, str]]:
     return mime, enc
 
 
+AI_CATALOG_FULL_LIMIT = 220
+
+
+def _build_ai_wardrobe_catalog(
+    wardrobe: List[Dict[str, Any]],
+    ranked_by_cat: Dict[str, List[Dict[str, Any]]],
+    anchor_id: Optional[str] = None,
+    max_items: int = AI_CATALOG_FULL_LIMIT,
+) -> Tuple[List[str], str]:
+    """Build a compact text-only closet catalog for Direct AI Outfit Selection.
+
+    Sends 100% of the user's wardrobe (zero images) when ``len(valid_items) <= max_items``.
+    For very large closets exceeding ``max_items``, selects an anchored, weather/occasion-ranked
+    subset across every category so context stays compact while keeping full choice across slots.
+
+    Args:
+        wardrobe: Full list of wardrobe garment dictionaries.
+        ranked_by_cat: Weather/occasion-ranked garment lists keyed by category.
+        anchor_id: Optional pinned garment ID that must always appear in the catalog.
+        max_items: Maximum number of items included before subsetting.
+
+    Returns:
+        A ``(catalog_lines, catalog_mode)`` tuple where ``catalog_mode`` is ``"full"``
+        or ``"filtered_subset"``.
+    """
+    valid_items = [it for it in wardrobe if isinstance(it, dict) and str(it.get("id") or "").strip()]
+    if not valid_items:
+        return [], "full"
+
+    if len(valid_items) <= max_items:
+        selected = valid_items
+        mode = "full"
+    else:
+        mode = "filtered_subset"
+        selected_ids = set()
+        selected: List[Dict[str, Any]] = []
+        if anchor_id:
+            anchor_it = next((it for it in valid_items if str(it.get("id")) == str(anchor_id)), None)
+            if anchor_it:
+                selected.append(anchor_it)
+                selected_ids.add(str(anchor_it["id"]))
+
+        active_cats = [c for c in CATEGORIES if ranked_by_cat.get(c)]
+        cat_quotas: Dict[str, int] = {}
+        remaining_slots = max(0, max_items - len(selected))
+        if active_cats:
+            total_ranked = sum(len(ranked_by_cat[c]) for c in active_cats) or 1
+            for c in active_cats:
+                cat_quotas[c] = max(8, int(round((len(ranked_by_cat[c]) / total_ranked) * remaining_slots)))
+            for c in active_cats:
+                for it in ranked_by_cat[c][: cat_quotas[c]]:
+                    iid = str(it.get("id") or "").strip()
+                    if iid and iid not in selected_ids and len(selected) < max_items:
+                        selected.append(it)
+                        selected_ids.add(iid)
+            if len(selected) < max_items:
+                for c in active_cats:
+                    for it in ranked_by_cat[c]:
+                        iid = str(it.get("id") or "").strip()
+                        if iid and iid not in selected_ids and len(selected) < max_items:
+                            selected.append(it)
+                            selected_ids.add(iid)
+
+    lines: List[str] = []
+    for it in selected:
+        iid = str(it.get("id") or "").strip()
+        cat = str(it.get("category") or "tops").strip()
+        subcat = str(it.get("subcategory") or "").strip() or "-"
+        name = str(it.get("name") or subcat).strip()[:60]
+        role = _infer_top_layer_role(it) if cat == "tops" else ""
+        role_str = role or "-"
+        colors_list = extract_item_colors(it)
+        colors_str = ",".join(c["name"] for c in colors_list[:3]) if colors_list else (str(it.get("primary_color") or "").strip() or "-")
+        fabric = str(it.get("fabric") or "").strip() or "-"
+        fit = str(it.get("fit") or "").strip() or "-"
+        form = _safe_int(it.get("formality", 2), 2)
+        tmin = _safe_int(it.get("temp_min_f", 45), 45)
+        tmax = _safe_int(it.get("temp_max_f", 82), 82)
+        seasons = ",".join(str(s) for s in (it.get("seasons") or [])) or "-"
+        wtags = ",".join(str(w) for w in (it.get("weather_tags") or [])) or "-"
+        stags = ",".join(str(t) for t in (it.get("style_tags") or [])[:5]) or "-"
+        lines.append(
+            f"id={iid} | {cat} | {subcat} | {name} | role={role_str} | colors={colors_str} "
+            f"| fabric={fabric} | fit={fit} | form={form} | temp={tmin}-{tmax}F "
+            f"| seasons={seasons} | wx={wtags} | tags={stags}"
+        )
+    return lines, mode
+
+
+def _score_and_build_outfit_entry(
+    combo: List[Dict[str, Any]],
+    *,
+    temp_f: int,
+    condition: str,
+    time_of_day: str,
+    occasion: str,
+    trend: str,
+    norm_tf: Optional[float],
+    parsed_fb: Dict[str, Any],
+    by_cat: Dict[str, List[Dict[str, Any]]],
+    ranked_by_cat: Dict[str, List[Dict[str, Any]]],
+    selection_source: str = "rules",
+    stylist_note: str = "",
+    explicit_layer_roles: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Compute transparent breakdown scores and swap options for an outfit combination.
+
+    Args:
+        combo: Ordered list of garment dicts forming the outfit.
+        temp_f: Ambient temperature in degrees Fahrenheit.
+        condition: Weather condition string.
+        time_of_day: Time-of-day selector.
+        occasion: Effective occasion text.
+        trend: Selected Style Vibe key.
+        norm_tf: Normalized formality slider override (1.0-5.0) or ``None``.
+        parsed_fb: Parsed restyle feedback dictionary.
+        by_cat: Full wardrobe grouped by category.
+        ranked_by_cat: Ranked wardrobe pools per category for swap ranking.
+        selection_source: Either ``"ai"`` or ``"rules"``.
+        stylist_note: Optional AI-generated note attached to the outfit.
+        explicit_layer_roles: Optional validated ``{item_id: "base"|"midlayer"}`` map.
+
+    Returns:
+        Scored outfit dictionary ready for API responses.
+    """
+    color_res = evaluate_palette_harmony(combo)
+    wx_score, wx_tips = _score_weather_fit(combo, temp_f, condition, time_of_day=time_of_day)
+    occ_score, occ_tips = _score_occasion_fit(combo, occasion, target_formality=norm_tf, refinement=parsed_fb)
+    prop_score, prop_tips = _score_proportion_texture(combo)
+    trend_score, trend_tips = _score_trend_fit(combo, trend)
+    fb_score = _score_combo_refinement_bias(combo, parsed_fb)
+
+    total = round(color_res["score"] + wx_score + occ_score + prop_score + trend_score + fb_score, 1)
+    fb_tips = [f"Restyle Adjustment: {parsed_fb['summary']}."] if parsed_fb.get("summary") else []
+    all_tips = list(dict.fromkeys(color_res["tips"] + wx_tips + prop_tips + occ_tips + trend_tips + fb_tips))
+
+    tops_in_combo = [i for i in combo if i.get("category") == "tops"]
+    if explicit_layer_roles is not None:
+        layer_roles = explicit_layer_roles
+    elif len(tops_in_combo) == 2:
+        layer_roles = {tops_in_combo[0]["id"]: "base", tops_in_combo[1]["id"]: "midlayer"}
+    else:
+        layer_roles = {}
+
+    entry: Dict[str, Any] = {
+        "items": combo,
+        "layer_roles": layer_roles,
+        "score": round(max(0.0, min(100.0, total)), 1),
+        "breakdown": {
+            "color": color_res["score"],
+            "weather": wx_score,
+            "occasion": occ_score,
+            "proportion": prop_score,
+            "trend": trend_score,
+        },
+        "harmony_type": color_res["harmony_type"],
+        "color_palette": color_res["colors"],
+        "tips_applied": all_tips[:6],
+        "item_ids": [i["id"] for i in combo],
+        "core_signature": _outfit_core_signature(combo),
+        "selection_source": selection_source,
+        "swap_options": _build_swap_options(combo, by_cat, ranked_by_cat),
+    }
+    if stylist_note.strip():
+        entry["stylist_note"] = stylist_note.strip()
+    return entry
+
+
+def _validate_and_score_ai_outfits(
+    raw_outfits: Any,
+    *,
+    wardrobe: List[Dict[str, Any]],
+    temp_f: int,
+    eff_temp: int,
+    condition: str,
+    time_of_day: str,
+    occasion: str,
+    trend: str,
+    norm_tf: Optional[float],
+    effective_target_form: float,
+    parsed_fb: Dict[str, Any],
+    anchor_id: Optional[str],
+    is_winter_holiday: bool,
+    by_cat: Dict[str, List[Dict[str, Any]]],
+    ranked_by_cat: Dict[str, List[Dict[str, Any]]],
+    limit: int,
+) -> List[Dict[str, Any]]:
+    """Validate AI-selected garment IDs against the user's real closet and compute display scores.
+
+    Rejects hallucinated IDs, duplicate cores, invalid two-top pairings, and cold/holiday
+    shorts/sandals when appropriate alternatives exist in the wardrobe.
+
+    Args:
+        raw_outfits: Raw ``outfits`` list returned by the AI provider.
+        wardrobe: Full user wardrobe list.
+        temp_f: Ambient temperature in degrees Fahrenheit.
+        eff_temp: Effective feels-like temperature in degrees Fahrenheit.
+        condition: Weather condition label.
+        time_of_day: Time-of-day selector.
+        occasion: Effective occasion string.
+        trend: Selected Style Vibe key.
+        norm_tf: Normalized formality slider override or ``None``.
+        effective_target_form: Combined formality target (1.0-5.0).
+        parsed_fb: Parsed restyle feedback dictionary.
+        anchor_id: Optional pinned garment ID.
+        is_winter_holiday: Whether occasion is a winter/holiday gathering.
+        by_cat: Full wardrobe grouped by category.
+        ranked_by_cat: Weather/occasion-ranked pools per category.
+        limit: Maximum number of outfits to accept.
+
+    Returns:
+        List of validated, scored outfit dictionaries tagged ``selection_source="ai"``.
+    """
+    if not isinstance(raw_outfits, list):
+        return []
+
+    by_id = {str(it["id"]): it for it in wardrobe if isinstance(it, dict) and str(it.get("id") or "").strip()}
+    cond_low = (condition or "mild").lower()
+    disqualify_shorts = eff_temp <= 60 or effective_target_form >= 3.0 or is_winter_holiday
+    disqualify_sandals = (
+        eff_temp <= 60
+        or effective_target_form >= 3.0
+        or is_winter_holiday
+        or "rain" in cond_low
+        or "snow" in cond_low
+    )
+    has_non_short_bottom = any(not _is_shorts_bottom(b) for b in ranked_by_cat.get("bottoms", []))
+    has_non_sandal_shoe = any(not _is_open_sandal(s) for s in ranked_by_cat.get("shoes", []))
+
+    validated: List[Dict[str, Any]] = []
+    seen_cores = set()
+
+    for raw_o in raw_outfits:
+        if not isinstance(raw_o, dict):
+            continue
+        raw_ids = raw_o.get("item_ids")
+        if not isinstance(raw_ids, list):
+            continue
+        seen_ids = set()
+        resolved: List[Dict[str, Any]] = []
+        for rid in raw_ids:
+            key = str(rid or "").strip()
+            if not key or key in seen_ids or key not in by_id:
+                continue
+            seen_ids.add(key)
+            resolved.append(by_id[key])
+
+        if not resolved:
+            continue
+
+        tops_raw = [it for it in resolved if it.get("category") == "tops"]
+        bottoms_raw = [it for it in resolved if it.get("category") == "bottoms"]
+        dresses_raw = [it for it in resolved if it.get("category") == "dresses"]
+        outer_raw = [it for it in resolved if it.get("category") == "outerwear"]
+        shoes_raw = [it for it in resolved if it.get("category") == "shoes"]
+        acc_raw = [it for it in resolved if it.get("category") == "accessories"]
+
+        layer_roles: Dict[str, str] = {}
+        tops_clean: List[Dict[str, Any]] = []
+        if len(tops_raw) >= 2:
+            req_base = str(raw_o.get("base_top_id") or "").strip()
+            req_mid = str(raw_o.get("midlayer_top_id") or "").strip()
+            pair_found: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None
+            if req_base and req_mid and req_base != req_mid:
+                b_it = next((t for t in tops_raw if str(t.get("id")) == req_base), None)
+                m_it = next((t for t in tops_raw if str(t.get("id")) == req_mid), None)
+                if b_it and m_it and _is_valid_top_layer_pair(b_it, m_it):
+                    pair_found = (b_it, m_it)
+            if pair_found is None:
+                for i_idx in range(len(tops_raw)):
+                    for j_idx in range(len(tops_raw)):
+                        if i_idx == j_idx:
+                            continue
+                        if _is_valid_top_layer_pair(tops_raw[i_idx], tops_raw[j_idx]):
+                            pair_found = (tops_raw[i_idx], tops_raw[j_idx])
+                            break
+                    if pair_found is not None:
+                        break
+            if pair_found is not None:
+                tops_clean = [pair_found[0], pair_found[1]]
+                layer_roles = {str(pair_found[0]["id"]): "base", str(pair_found[1]["id"]): "midlayer"}
+            else:
+                kept = next((t for t in tops_raw if anchor_id and str(t.get("id")) == str(anchor_id)), tops_raw[0])
+                tops_clean = [kept]
+        elif len(tops_raw) == 1:
+            tops_clean = [tops_raw[0]]
+
+        if dresses_raw and not (tops_clean and bottoms_raw):
+            combo: List[Dict[str, Any]] = [dresses_raw[0]]
+            layer_roles = {}
+        elif tops_clean and bottoms_raw:
+            combo = list(tops_clean) + [bottoms_raw[0]]
+        else:
+            continue
+
+        if outer_raw:
+            combo.append(outer_raw[0])
+        if shoes_raw:
+            combo.append(shoes_raw[0])
+        if acc_raw:
+            combo.append(acc_raw[0])
+
+        if anchor_id and all(str(it.get("id")) != str(anchor_id) for it in combo):
+            continue
+        if disqualify_shorts and has_non_short_bottom and any(_is_shorts_bottom(it) for it in combo):
+            continue
+        if disqualify_sandals and has_non_sandal_shoe and any(_is_open_sandal(it) for it in combo):
+            continue
+
+        core_sig = _outfit_core_signature(combo)
+        if core_sig in seen_cores:
+            continue
+        seen_cores.add(core_sig)
+
+        note_text = str(raw_o.get("stylist_note") or "").strip()
+        validated.append(
+            _score_and_build_outfit_entry(
+                combo,
+                temp_f=temp_f,
+                condition=condition,
+                time_of_day=time_of_day,
+                occasion=occasion,
+                trend=trend,
+                norm_tf=norm_tf,
+                parsed_fb=parsed_fb,
+                by_cat=by_cat,
+                ranked_by_cat=ranked_by_cat,
+                selection_source="ai",
+                stylist_note=note_text,
+                explicit_layer_roles=layer_roles,
+            )
+        )
+        if len(validated) >= limit:
+            break
+
+    return validated
+
+
 def recommend_outfits(
     wardrobe: List[Dict[str, Any]],
     occasion: str = "",
@@ -1537,12 +1875,14 @@ def recommend_outfits(
     target_formality: Optional[float] = None,
     refinement_feedback: str = "",
 ) -> Dict[str, Any]:
-    """Generate ranked outfit recommendations from the user's wardrobe with optional AI styling notes.
+    """Generate ranked outfit recommendations with Direct AI Outfit Selection when AI is connected.
 
-    Evaluates color harmony, weather/temperature suitability, occasion formality,
-    silhouette proportion, and current fashion trends across the entire closet, rotates
-    past previously shown core signatures when requested, and optionally enriches top
-    picks with editorial AI notes tailored to the user's About Me profile.
+    When an AI provider key is configured, sends a compact text-only catalog of the user's
+    wardrobe (full closet up to 220 items, or a weather/occasion-ranked subset when larger)
+    so Gemini/OpenAI/Claude directly selects the outfit combinations, ``base``/``midlayer``
+    top pairings, and styling notes. Validates every returned ID against the real closet and
+    computes transparent 0–100 breakdown scores afterward. Falls back to the deterministic
+    scoring engine strictly when offline, without a key, or to fill any missing slots.
 
     Args:
         wardrobe: List of wardrobe garment dictionaries.
@@ -1558,7 +1898,7 @@ def recommend_outfits(
         openai_api_key: Optional OpenAI API key.
         claude_api_key: Optional Anthropic Claude API key.
         about_me: Optional user About Me profile dictionary.
-        user_photo_data: Optional user reference photo data URL for vision-assisted styling notes.
+        user_photo_data: Optional user reference photo data URL for vision-assisted styling.
         exclude_signatures: Optional list of previously shown outfit core signatures to skip.
         target_formality: Optional explicit formality slider target (1.0-5.0).
         refinement_feedback: Optional free-text restyle feedback string.
@@ -1566,8 +1906,8 @@ def recommend_outfits(
     Returns:
         Dictionary containing ``outfits``, ``missing_categories``, ``trend_info``,
         ``about_me_applied``, ``used_profile_photo_vision``, ``cycled_all``,
-        ``effective_formality``, ``applied_feedback``, and optional
-        ``ai_source``/``ai_warning``.
+        ``effective_formality``, ``applied_feedback``, ``selection_mode``,
+        ``ai_catalog_count``, ``ai_catalog_mode``, and optional ``ai_source``/``ai_warning``.
     """
     tod_labels = {
         "all_day": "All Day",
@@ -1602,6 +1942,9 @@ def recommend_outfits(
             "cycled_all": False,
             "effective_formality": eff_form_rounded,
             "applied_feedback": parsed_fb["summary"],
+            "selection_mode": "rules",
+            "ai_catalog_count": 0,
+            "ai_catalog_mode": "",
         }
 
     safe_temp = _safe_int(temp_f, 68)
@@ -1614,6 +1957,7 @@ def recommend_outfits(
         if part.strip()
     }
     eff_temp = _effective_temp_f(safe_temp, condition, tod_key)
+    is_winter_holiday = _is_winter_holiday_occasion(effective_occasion)
 
     ranked_by_cat: Dict[str, List[Dict[str, Any]]] = {}
     scored, by_cat = _build_scored_outfit_candidates(
@@ -1630,120 +1974,11 @@ def recommend_outfits(
         refinement_feedback=parsed_fb["raw"],
     )
 
-    picked: List[Dict[str, Any]] = []
-    seen_cores = set()
-    used_bottoms = set()
-    used_top_keys = set()
-    picked_sigs = set()
-
-    # Pass 1: skip excluded core signatures and prefer distinct bottoms and top combinations.
-    for entry in scored:
-        core_sig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
-        full_sig = ",".join(str(x) for x in entry["item_ids"])
-        if core_sig in excluded_sigs or core_sig in seen_cores:
-            continue
-        bottom_id = next((i["id"] for i in entry["items"] if i["category"] == "bottoms"), "")
-        top_key = tuple(sorted(i["id"] for i in entry["items"] if i["category"] == "tops"))
-        if bottom_id and bottom_id in used_bottoms:
-            continue
-        if top_key and top_key in used_top_keys:
-            continue
-        seen_cores.add(core_sig)
-        picked_sigs.add(full_sig)
-        if bottom_id:
-            used_bottoms.add(bottom_id)
-        if top_key:
-            used_top_keys.add(top_key)
-        entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
-        picked.append(entry)
-        if len(picked) >= safe_limit:
-            break
-
-    # Pass 2: skip excluded signatures, allowing bottom/top reuse when needed.
-    if len(picked) < safe_limit:
-        for entry in scored:
-            core_sig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
-            full_sig = ",".join(str(x) for x in entry["item_ids"])
-            if core_sig in excluded_sigs or core_sig in seen_cores or full_sig in picked_sigs:
-                continue
-            seen_cores.add(core_sig)
-            picked_sigs.add(full_sig)
-            entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
-            picked.append(entry)
-            if len(picked) >= safe_limit:
-                break
-
-    # Ensure cold-weather picks showcase at least one competitive two-top layered look when available.
-    if eff_temp <= 62 and picked and not any(e.get("layer_roles") for e in picked):
-        top_single_score = max(
-            (p["score"] for p in picked if sum(1 for i in p["items"] if i.get("category") == "tops") == 1),
-            default=picked[0]["score"],
-        )
-        layered_cands = [
-            e
-            for e in scored
-            if e.get("layer_roles")
-            and (e.get("core_signature") or _outfit_core_signature(e["items"])) not in excluded_sigs
-            and (e.get("core_signature") or _outfit_core_signature(e["items"])) not in seen_cores
-            and e["score"] >= top_single_score - 5.0
-        ]
-        if layered_cands:
-            kept_bottoms = {
-                next((i["id"] for i in p["items"] if i["category"] == "bottoms"), "")
-                for p in picked[:-1]
-            }
-            kept_bottoms.discard("")
-            distinct_layered = [
-                e
-                for e in layered_cands
-                if next((i["id"] for i in e["items"] if i["category"] == "bottoms"), "") not in kept_bottoms
-            ]
-            replacement = distinct_layered[0] if distinct_layered else layered_cands[0]
-            dropped = picked.pop()
-            seen_cores.discard(dropped.get("core_signature") or _outfit_core_signature(dropped["items"]))
-            picked_sigs.discard(",".join(str(x) for x in dropped["item_ids"]))
-            rep_core_sig = replacement.get("core_signature") or _outfit_core_signature(replacement["items"])
-            rep_full_sig = ",".join(str(x) for x in replacement["item_ids"])
-            seen_cores.add(rep_core_sig)
-            picked_sigs.add(rep_full_sig)
-            replacement["swap_options"] = _build_swap_options(replacement["items"], by_cat, ranked_by_cat)
-            picked.append(replacement)
-
-    # Pass 3: wrap around to top matches when every unseen combination has been cycled.
-    cycled_all = False
-    if len(picked) < safe_limit and excluded_sigs:
-        cycled_all = True
-    if len(picked) < safe_limit:
-        for entry in scored:
-            core_sig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
-            if core_sig in seen_cores and len(scored) > safe_limit * 2:
-                continue
-            full_sig = ",".join(str(x) for x in entry["item_ids"])
-            if full_sig in picked_sigs:
-                continue
-            seen_cores.add(core_sig)
-            picked_sigs.add(full_sig)
-            entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
-            picked.append(entry)
-            if len(picked) >= safe_limit:
-                break
-
-    if len(picked) < safe_limit:
-        for entry in scored:
-            full_sig = ",".join(str(x) for x in entry["item_ids"])
-            if full_sig not in picked_sigs:
-                entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
-                picked.append(entry)
-                picked_sigs.add(full_sig)
-            if len(picked) >= safe_limit:
-                break
-
     temp_prompt_str = (
         f"{safe_temp}F (feels ~{eff_temp}F with wind/nighttime chill)"
         if eff_temp < safe_temp
         else f"{safe_temp}F"
     )
-
     normalized_about = _normalize_about_me(about_me)
     about_me_text = _format_about_me_prompt_block(normalized_about)
     parsed_user_photo = _parse_data_url(user_photo_data) if normalized_about["use_photo_for_stylist"] is not False else None
@@ -1755,83 +1990,237 @@ def recommend_outfits(
     )
     has_photo_vision = bool(
         api_key
-        and picked
+        and wardrobe
         and parsed_user_photo
         and parsed_user_photo[1]
         and normalized_about["use_photo_for_stylist"] is not False
     )
+
+    picked: List[Dict[str, Any]] = []
+    seen_cores = set()
+    used_bottoms = set()
+    used_top_keys = set()
+    picked_sigs = set()
     ai_warning: Optional[str] = None
     ai_source_used: Optional[str] = None
-    if api_key and picked:
-        def _format_summary_piece(item: Dict[str, Any], layer_roles: Dict[str, str]) -> str:
-            """Format an outfit piece with color, fabric, fit, and optional layer role label.
+    ai_catalog_count = 0
+    ai_catalog_mode = ""
 
-            Args:
-                item: Garment dictionary included in a recommended outfit.
-                layer_roles: Mapping of garment ID to ``"base"`` or ``"midlayer"``.
-
-            Returns:
-                Display string describing the garment for AI stylist note generation.
-            """
-            role = layer_roles.get(item.get("id", ""), "")
-            role_label = "base layer" if role == "base" else ("midlayer" if role == "midlayer" else "")
-            parts = [p for p in (item.get("primary_color"), item.get("fabric"), item.get("fit"), role_label) if p]
-            return f"{item['name']} ({', '.join(parts)})"
-
-        summary_payload = [
-            {
-                "index": idx,
-                "pieces": [_format_summary_piece(i, o.get("layer_roles") or {}) for i in o["items"]],
-                "harmony": o["harmony_type"],
-            }
-            for idx, o in enumerate(picked)
-        ]
+    if api_key:
+        catalog_lines, ai_catalog_mode = _build_ai_wardrobe_catalog(
+            wardrobe,
+            ranked_by_cat,
+            anchor_id=anchor_item_id,
+            max_items=AI_CATALOG_FULL_LIMIT,
+        )
+        ai_catalog_count = len(catalog_lines)
+        trend_obj = TREND_PROFILES.get(trend, TREND_PROFILES["balanced"])
         formality_clause = (
             f"FormalityTarget={eff_form_rounded:.1f}/5 (user slider: {norm_tf:.1f}/5)"
             if norm_tf is not None
             else f"FormalityTarget={eff_form_rounded:.1f}/5"
         )
+        anchor_clause = (
+            f"AnchorItemID='{anchor_item_id}' (MUST appear in every outfit).\n"
+            if anchor_item_id
+            else ""
+        )
+        exclude_clause = (
+            f"PreviouslyShownCoreSignatures={json.dumps(sorted(excluded_sigs)[:15])} (avoid repeating these exact core combinations unless no other wearable options exist).\n"
+            if excluded_sigs
+            else ""
+        )
         prompt = (
-            "You are a modern personal fashion stylist. Write one crisp, practical 2-sentence styling insight "
-            f"for each outfit below tailored to: Occasion='{effective_occasion or 'Everyday'}', {formality_clause}, TimeOfDay='{tod_label}', Temp={temp_prompt_str}, "
-            f"Weather={condition}, Trend='{TREND_PROFILES.get(trend, TREND_PROFILES['balanced'])['label']}'.\n"
+            f"You are a personal fashion stylist curating {safe_limit} distinct, complete, wearable outfits "
+            "DIRECTLY from the user's real wardrobe catalog below.\n"
+            f"Context: Occasion='{effective_occasion or 'Everyday'}', {formality_clause}, TimeOfDay='{tod_label}', "
+            f"Temp={temp_prompt_str}, Weather={condition}, StyleVibe='{trend_obj['label']} — {trend_obj['description']}'.\n"
             + (
-                f"UserRestyleRequest='{parsed_fb['raw']}' (acknowledge these preferences clearly in each note).\n"
+                f"UserRestyleRequest='{parsed_fb['raw']}' (HIGH PRIORITY: follow these exact preferences and acknowledge them clearly in each stylist_note).\n"
                 if parsed_fb["raw"]
                 else ""
             )
+            + anchor_clause
+            + exclude_clause
             + (f"{about_me_text}\n" if about_me_text else "")
             + (
                 "An optional reference photo of the user is attached — use it strictly as constructive visual context "
-                "for flattering skin-tone harmony, collar/neckline balance, and silhouette/drape advice in each note "
+                "for flattering skin-tone harmony, collar/neckline balance, and silhouette/drape choices "
                 "(never comment negatively on appearance).\n"
                 if has_photo_vision
                 else ""
             )
-            + f"Outfits: {json.dumps(summary_payload)}\n"
-            'Return ONLY JSON: {"notes": ["note 0", "note 1", "note 2"]}'
+            + "Strict selection rules:\n"
+            + "1. ONLY use exact `id` values present in WardrobeCatalog below. Never invent or modify IDs.\n"
+            + "2. Each outfit needs either a dress OR (1-2 tops + 1 bottom), plus shoes if available, optional outerwear (strongly recommended <=58F or rainy/windy; avoid >=78F), and optional 1 accessory.\n"
+            + "3. Two-top layering: encouraged when Temp<=62F or layered vibe. Only pair valid compatible tops: base/both underneath midlayer/both (distinct items). Never double solo tops, never pair tee+tee or sweater+sweater, and never assign a jacket/coat/overshirt as base_top_id.\n"
+            + "4. Respect weather & formality: avoid shorts, open sandals, or sleeveless tops in cold (<=60F), rainy/snowy, or formal/holiday (formality>=3) settings when better pieces exist. Avoid stiff collared dress shirts when formality<=2.5 or requested.\n"
+            + "5. Aim for genuine variety across outfits (distinct bottoms and top combos when possible) and cohesive color harmony + silhouette proportion.\n"
+            + f"WardrobeCatalog ({ai_catalog_count} items, mode={ai_catalog_mode}):\n"
+            + "\n".join(catalog_lines)
+            + "\nReturn ONLY valid JSON:\n"
+            + '{"outfits":[{"item_ids":["exact-id-1","exact-id-2"],"base_top_id":"","midlayer_top_id":"","stylist_note":"2 crisp practical sentences explaining why these exact pieces work together for the weather, occasion, and vibe."}]}'
         )
         if has_photo_vision and parsed_user_photo is not None:
             photo_mime, photo_b64 = parsed_user_photo
-            ai_notes, ai_err = _dispatch.call_ai_with_error(
+            ai_res, ai_err = _dispatch.call_ai_with_error(
                 provider,
                 api_key,
                 prompt,
                 image_b64=photo_b64,
                 mime_type=photo_mime,
-                timeout=18,
+                timeout=24,
             )
         else:
-            ai_notes, ai_err = _dispatch.call_ai_with_error(provider, api_key, prompt, timeout=14)
-        if ai_notes and isinstance(ai_notes.get("notes"), list):
-            ai_source_used = provider
-            for idx, note in enumerate(ai_notes["notes"][: len(picked)]):
-                if isinstance(note, str) and note.strip():
-                    picked[idx]["stylist_note"] = note.strip()
+            ai_res, ai_err = _dispatch.call_ai_with_error(provider, api_key, prompt, timeout=20)
+
+        if ai_res and isinstance(ai_res.get("outfits"), list):
+            ai_picked = _validate_and_score_ai_outfits(
+                ai_res["outfits"],
+                wardrobe=wardrobe,
+                temp_f=safe_temp,
+                eff_temp=eff_temp,
+                condition=condition,
+                time_of_day=tod_key,
+                occasion=effective_occasion,
+                trend=trend,
+                norm_tf=norm_tf,
+                effective_target_form=effective_target_form,
+                parsed_fb=parsed_fb,
+                anchor_id=anchor_item_id,
+                is_winter_holiday=is_winter_holiday,
+                by_cat=by_cat,
+                ranked_by_cat=ranked_by_cat,
+                limit=safe_limit,
+            )
+            if ai_picked:
+                ai_source_used = provider
+                for entry in ai_picked:
+                    csig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
+                    fsig = ",".join(str(x) for x in entry["item_ids"])
+                    seen_cores.add(csig)
+                    picked_sigs.add(fsig)
+                    b_id = next((i["id"] for i in entry["items"] if i["category"] == "bottoms"), "")
+                    t_key = tuple(sorted(i["id"] for i in entry["items"] if i["category"] == "tops"))
+                    if b_id:
+                        used_bottoms.add(b_id)
+                    if t_key:
+                        used_top_keys.add(t_key)
+                    picked.append(entry)
+            elif ai_err:
+                ai_warning = ai_err
+            else:
+                ai_warning = "AI did not return valid owned outfit combinations."
         elif ai_err:
             ai_warning = ai_err
 
+    cycled_all = False
+    if len(picked) < safe_limit:
+        for entry in scored:
+            core_sig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
+            full_sig = ",".join(str(x) for x in entry["item_ids"])
+            if core_sig in excluded_sigs or core_sig in seen_cores:
+                continue
+            bottom_id = next((i["id"] for i in entry["items"] if i["category"] == "bottoms"), "")
+            top_key = tuple(sorted(i["id"] for i in entry["items"] if i["category"] == "tops"))
+            if bottom_id and bottom_id in used_bottoms:
+                continue
+            if top_key and top_key in used_top_keys:
+                continue
+            seen_cores.add(core_sig)
+            picked_sigs.add(full_sig)
+            if bottom_id:
+                used_bottoms.add(bottom_id)
+            if top_key:
+                used_top_keys.add(top_key)
+            entry["selection_source"] = "rules"
+            entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
+            picked.append(entry)
+            if len(picked) >= safe_limit:
+                break
+
+        if len(picked) < safe_limit:
+            for entry in scored:
+                core_sig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
+                full_sig = ",".join(str(x) for x in entry["item_ids"])
+                if core_sig in excluded_sigs or core_sig in seen_cores or full_sig in picked_sigs:
+                    continue
+                seen_cores.add(core_sig)
+                picked_sigs.add(full_sig)
+                entry["selection_source"] = "rules"
+                entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
+                picked.append(entry)
+                if len(picked) >= safe_limit:
+                    break
+
+        if not ai_source_used and eff_temp <= 62 and picked and not any(e.get("layer_roles") for e in picked):
+            top_single_score = max(
+                (p["score"] for p in picked if sum(1 for i in p["items"] if i.get("category") == "tops") == 1),
+                default=picked[0]["score"],
+            )
+            layered_cands = [
+                e
+                for e in scored
+                if e.get("layer_roles")
+                and (e.get("core_signature") or _outfit_core_signature(e["items"])) not in excluded_sigs
+                and (e.get("core_signature") or _outfit_core_signature(e["items"])) not in seen_cores
+                and e["score"] >= top_single_score - 5.0
+            ]
+            if layered_cands:
+                kept_bottoms = {
+                    next((i["id"] for i in p["items"] if i["category"] == "bottoms"), "")
+                    for p in picked[:-1]
+                }
+                kept_bottoms.discard("")
+                distinct_layered = [
+                    e
+                    for e in layered_cands
+                    if next((i["id"] for i in e["items"] if i["category"] == "bottoms"), "") not in kept_bottoms
+                ]
+                replacement = distinct_layered[0] if distinct_layered else layered_cands[0]
+                dropped = picked.pop()
+                seen_cores.discard(dropped.get("core_signature") or _outfit_core_signature(dropped["items"]))
+                picked_sigs.discard(",".join(str(x) for x in dropped["item_ids"]))
+                rep_core_sig = replacement.get("core_signature") or _outfit_core_signature(replacement["items"])
+                rep_full_sig = ",".join(str(x) for x in replacement["item_ids"])
+                seen_cores.add(rep_core_sig)
+                picked_sigs.add(rep_full_sig)
+                replacement["selection_source"] = "rules"
+                replacement["swap_options"] = _build_swap_options(replacement["items"], by_cat, ranked_by_cat)
+                picked.append(replacement)
+
+        if len(picked) < safe_limit and excluded_sigs:
+            cycled_all = True
+        if len(picked) < safe_limit:
+            for entry in scored:
+                core_sig = entry.get("core_signature") or _outfit_core_signature(entry["items"])
+                if core_sig in seen_cores and len(scored) > safe_limit * 2:
+                    continue
+                full_sig = ",".join(str(x) for x in entry["item_ids"])
+                if full_sig in picked_sigs:
+                    continue
+                seen_cores.add(core_sig)
+                picked_sigs.add(full_sig)
+                entry["selection_source"] = "rules"
+                entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
+                picked.append(entry)
+                if len(picked) >= safe_limit:
+                    break
+
+        if len(picked) < safe_limit:
+            for entry in scored:
+                full_sig = ",".join(str(x) for x in entry["item_ids"])
+                if full_sig not in picked_sigs:
+                    entry["selection_source"] = "rules"
+                    entry["swap_options"] = _build_swap_options(entry["items"], by_cat, ranked_by_cat)
+                    picked.append(entry)
+                    picked_sigs.add(full_sig)
+                if len(picked) >= safe_limit:
+                    break
+
     for idx, o in enumerate(picked):
+        if not o.get("selection_source"):
+            o["selection_source"] = "rules"
         if not o.get("stylist_note"):
             pieces_str = " + ".join(i["name"] for i in o["items"][:3])
             o["stylist_note"] = (
@@ -1839,6 +2228,14 @@ def recommend_outfits(
                 f"and {TREND_PROFILES.get(trend, TREND_PROFILES['balanced'])['label']} proportions."
             )
         o["rank"] = idx + 1
+
+    ai_count = sum(1 for o in picked if o.get("selection_source") == "ai")
+    if ai_count == len(picked) and ai_count > 0:
+        selection_mode = "ai"
+    elif ai_count > 0:
+        selection_mode = "hybrid"
+    else:
+        selection_mode = "rules"
 
     missing = [c for c in ("tops", "bottoms", "shoes") if not by_cat[c] and not by_cat["dresses"]]
     out_res: Dict[str, Any] = {
@@ -1850,6 +2247,9 @@ def recommend_outfits(
         "cycled_all": cycled_all,
         "effective_formality": eff_form_rounded,
         "applied_feedback": parsed_fb["summary"],
+        "selection_mode": selection_mode,
+        "ai_catalog_count": ai_catalog_count,
+        "ai_catalog_mode": ai_catalog_mode,
     }
     if ai_source_used:
         out_res["ai_source"] = ai_source_used

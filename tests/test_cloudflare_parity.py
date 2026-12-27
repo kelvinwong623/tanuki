@@ -1456,6 +1456,49 @@ assert.equal(httpResp.status, 200);
 const httpBody = await httpResp.json();
 assert.equal(httpBody.effective_formality, 1);
 assert.ok(!httpBody.outfits[0].item_ids.includes("dress-1"));
+assert.equal(httpBody.selection_mode, "rules");
+
+// 4) Direct AI Outfit Selection parity (full catalog, ID validation, cold shorts rejection, hybrid fill)
+const aiOrigFetch = globalThis.fetch;
+try {{
+  let capturedPrompt = "";
+  globalThis.fetch = async (_url, init = {{}}) => {{
+    const bodyObj = JSON.parse(String(init.body || "{{}}"));
+    capturedPrompt = bodyObj?.contents?.[0]?.parts?.[0]?.text || "";
+    return new Response(JSON.stringify({{
+      candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{
+        outfits: [
+          {{
+            item_ids: ["mid-1", "casual-1", "pants-1", "shoe-1", "ghost-id"],
+            base_top_id: "casual-1",
+            midlayer_top_id: "mid-1",
+            stylist_note: "AI picked charcoal fleece over black tee for cozy warmth.",
+          }},
+        ],
+      }}) }}] }} }}],
+    }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+  }};
+  const aiRec = await recommendOutfits({{
+    wardrobe,
+    occasion: "Casual Dinner",
+    tempF: 48,
+    condition: "windy",
+    timeOfDay: "night",
+    limit: 2,
+    geminiApiKey: "cf-direct-ai-key",
+  }});
+  assert.ok(capturedPrompt.includes("DIRECTLY from the user's real wardrobe catalog"));
+  assert.ok(capturedPrompt.includes("id=casual-1"));
+  assert.equal(aiRec.ai_catalog_mode, "full");
+  assert.equal(aiRec.ai_catalog_count, wardrobe.length);
+  assert.equal(aiRec.selection_mode, "hybrid");
+  assert.equal(aiRec.outfits[0].selection_source, "ai");
+  assert.ok(!aiRec.outfits[0].item_ids.includes("ghost-id"));
+  assert.deepEqual(aiRec.outfits[0].layer_roles, {{ "casual-1": "base", "mid-1": "midlayer" }});
+  assert.equal(aiRec.outfits[1].selection_source, "rules");
+}} finally {{
+  globalThis.fetch = aiOrigFetch;
+}}
 console.log("CF_FORMALITY_RESTYLE_PARITY_OK");
 """
         proc = subprocess.run(
