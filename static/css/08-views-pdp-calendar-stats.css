@@ -1766,6 +1766,10 @@ button.stats-brand-legend-item:focus-visible {
   row-gap: 40px;
   align-items: start;
 }
+.stylist-results > .empty-state,
+.stylist-results > .stylist-progress-card {
+  grid-column: 1 / -1;
+}
 .outfit-card {
   background: transparent !important;
   border: 0 !important;
@@ -2448,6 +2452,218 @@ button.stats-brand-legend-item:focus-visible {
   border-color: var(--danger);
   background: var(--surface);
   color: var(--danger);
+}
+
+/* Live Stylist Turn Step Tracker & Adaptive ETA Card */
+.stylist-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  padding: 22px 24px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: none;
+}
+.stylist-progress-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.stylist-progress-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.stylist-progress-heading .tanuki-save-spinner {
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  flex-shrink: 0;
+}
+.stylist-progress-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.stylist-progress-copy h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  overflow-wrap: break-word;
+}
+.stylist-progress-copy p {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+.stylist-progress-timing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.stylist-eta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  background: var(--surface-alt);
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: none;
+}
+.stylist-eta-pill.is-overtime {
+  border-color: var(--ink);
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+}
+.stylist-elapsed-text {
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.stylist-progress-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.stylist-progress-track {
+  flex: 1 1 auto;
+  height: 6px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface-subtle);
+  overflow: hidden;
+  box-shadow: none;
+}
+.stylist-progress-fill {
+  height: 100%;
+  background: var(--cta-bg);
+  transition: width 0.22s ease;
+}
+.stylist-progress-fill.is-overtime {
+  animation: save-bar-pulse 1.1s ease-in-out infinite;
+}
+.stylist-progress-pct {
+  min-width: 36px;
+  text-align: right;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.stylist-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+.stylist-step-item {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 0.75rem;
+  box-shadow: none;
+}
+.stylist-step-item.is-active {
+  border-color: var(--border-strong);
+  background: var(--surface-alt);
+  color: var(--ink);
+  font-weight: 600;
+}
+.stylist-step-item.is-done {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--ink-soft);
+}
+.stylist-step-index {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.stylist-step-item.is-active .stylist-step-index {
+  border-color: var(--cta-bg);
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+}
+.stylist-step-item.is-done .stylist-step-index {
+  border-color: var(--border-strong);
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+.stylist-step-label {
+  min-width: 0;
+  overflow-wrap: break-word;
+  line-height: 1.3;
+}
+.stylist-step-meta {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.stylist-step-item.is-active .stylist-step-meta {
+  color: var(--ink);
+}
+.stylist-progress-note {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 0.74rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+@media (max-width: 640px) {
+  .stylist-progress-card {
+    padding: 16px;
+    gap: 14px;
+  }
+  .stylist-progress-timing {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .stylist-step-list {
+    grid-template-columns: 1fr;
+  }
 }
 
 

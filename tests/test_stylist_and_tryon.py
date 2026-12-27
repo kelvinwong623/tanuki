@@ -1612,6 +1612,154 @@ console.log("CONTACT_SHEET_LAYOUT_OK");
         self.assertIn("AI Curated · Visual", stylist_js)
         self.assertIn(".outfit-source-badge.is-ai.is-visual", css_text)
 
+    def test_stylist_live_step_progress_and_eta_helpers(self) -> None:
+        node_bin = shutil.which("node")
+        self.assertTrue(node_bin, "node is required to test stylist progress helpers")
+        stylist_url = (ROOT / "static" / "js" / "stylist_and_explore.js").as_uri()
+        shim = f"""
+globalThis.localStorage = {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }};
+globalThis.sessionStorage = {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }};
+globalThis.window = {{
+  matchMedia: () => ({{ matches: false, addEventListener() {{}} }}),
+  setInterval: () => 1,
+  clearInterval() {{}},
+}};
+globalThis.document = {{
+  documentElement: {{ setAttribute() {{}}, style: {{ setProperty() {{}} }} }},
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  getElementById: () => null,
+}};
+const assert = (await import("node:assert/strict")).default;
+const mod = await import({json.dumps(stylist_url)});
+
+// 1) Duration estimation: AI multi-turn, rule-based single-turn, and saved EMA override
+const multiEst = mod.estimateStylistStageDurations({{
+  isMultiTurn: true,
+  wardrobeCount: 40,
+  sheetCount: 2,
+  hasAi: true,
+  savedTimings: null,
+}});
+assert.equal(multiEst.total, multiEst.shortlist + multiEst.sheets + multiEst.curate);
+assert.ok(multiEst.shortlist >= 3200 && multiEst.shortlist <= 6500);
+assert.ok(multiEst.sheets >= 600 && multiEst.sheets <= 2600);
+assert.ok(multiEst.curate >= 5200 && multiEst.curate <= 12500);
+
+const rulesEst = mod.estimateStylistStageDurations({{
+  isMultiTurn: false,
+  wardrobeCount: 40,
+  hasAi: false,
+}});
+assert.equal(rulesEst.total, 700);
+
+const savedEst = mod.estimateStylistStageDurations({{
+  isMultiTurn: true,
+  wardrobeCount: 40,
+  sheetCount: 2,
+  hasAi: true,
+  savedTimings: {{ shortlist: 2000, sheets: 900, curate: 4000 }},
+}});
+assert.equal(savedEst.shortlist, 2000);
+assert.equal(savedEst.sheets, 900);
+assert.equal(savedEst.curate, 4000);
+assert.equal(savedEst.total, 6900);
+
+// 2) Immutable EMA timing history update (0.65 / 0.35) + clamp bounds
+const prev = {{ shortlist: 4000, curate: 8000 }};
+const next = mod.updateStylistTimingHistory(prev, {{ shortlist: 2000, sheets: 50, curate: 99000 }});
+assert.equal(prev.shortlist, 4000);
+assert.equal(next.shortlist, 3300); // Math.round(4000 * 0.65 + 2000 * 0.35)
+assert.equal(next.sheets, 300); // clamped min
+assert.equal(next.curate, 13950); // Math.round(8000 * 0.65 + 25000 * 0.35)
+
+// 3) Snapshot calculations: start, mid-turn-2, almost done, and overtime
+const stages = [
+  {{ key: "shortlist", label: "Turn 1" }},
+  {{ key: "sheets", label: "Packing" }},
+  {{ key: "curate", label: "Turn 2" }},
+];
+const durs = {{ shortlist: 4000, sheets: 1000, curate: 6000 }};
+
+const s0 = mod.computeStylistProgressSnapshot({{
+  stages,
+  activeStageKey: "shortlist",
+  stageStartedAt: 1000,
+  totalStartedAt: 1000,
+  now: 1000,
+  stageDurationsMs: durs,
+}});
+assert.equal(s0.progressPct, 4);
+assert.equal(s0.activeIndex, 1);
+assert.equal(s0.etaText, "Est. ~11s left");
+assert.equal(s0.elapsedText, "0s elapsed");
+assert.deepEqual(s0.stageStates.map((x) => x.status), ["active", "pending", "pending"]);
+
+const s2 = mod.computeStylistProgressSnapshot({{
+  stages,
+  activeStageKey: "curate",
+  stageStartedAt: 5000,
+  totalStartedAt: 1000,
+  now: 7000,
+  stageDurationsMs: durs,
+}});
+assert.equal(s2.activeIndex, 3);
+assert.equal(s2.etaText, "Est. ~4s left");
+assert.equal(s2.elapsedText, "6s elapsed");
+assert.ok(s2.progressPct > 50 && s2.progressPct <= 95);
+assert.deepEqual(s2.stageStates.map((x) => x.status), ["done", "done", "active"]);
+
+const sAlmost = mod.computeStylistProgressSnapshot({{
+  stages,
+  activeStageKey: "curate",
+  stageStartedAt: 5000,
+  totalStartedAt: 1000,
+  now: 10200,
+  stageDurationsMs: durs,
+}});
+assert.equal(sAlmost.etaText, "Almost done…");
+assert.equal(sAlmost.overtime, false);
+assert.ok(sAlmost.progressPct <= 95);
+
+const sOver = mod.computeStylistProgressSnapshot({{
+  stages,
+  activeStageKey: "curate",
+  stageStartedAt: 5000,
+  totalStartedAt: 1000,
+  now: 14000,
+  stageDurationsMs: durs,
+}});
+assert.equal(sOver.etaText, "Taking a few extra seconds…");
+assert.equal(sOver.overtime, true);
+assert.equal(sOver.progressPct, 95);
+
+console.log("STYLIST_PROGRESS_HELPERS_OK");
+"""
+        proc = subprocess.run([node_bin, "--input-type=module"], input=shim, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=f"stylist progress helper test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("STYLIST_PROGRESS_HELPERS_OK", proc.stdout)
+
+        stylist_js = (ROOT / "static" / "js" / "stylist_and_explore.js").read_text(encoding="utf-8")
+        css_text = (ROOT / "static" / "css" / "08-views-pdp-calendar-stats.css").read_text(encoding="utf-8")
+        for token in (
+            "STYLIST_TIMING_KEY",
+            "stylist-progress-card",
+            "stylist-eta-pill",
+            "stylist-step-list",
+            "switchToSingleTurn",
+            "createStylistProgressController",
+        ):
+            self.assertIn(token, stylist_js)
+        for selector in (
+            ".stylist-results > .stylist-progress-card",
+            ".stylist-progress-card",
+            ".stylist-eta-pill",
+            ".stylist-step-list",
+            ".stylist-step-item.is-active",
+        ):
+            self.assertIn(selector, css_text)
+        self.assertNotIn("box-shadow: 0", css_text.split("/* Live Stylist Turn Step Tracker")[1])
+
 
 if __name__ == "__main__":
     unittest.main()

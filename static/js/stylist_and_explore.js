@@ -120,8 +120,501 @@ function getOutfitCoreSig(outfit) {
 }
 
 const STYLIST_ROTATION_KEY = "tanuki_stylist_rotation_v1";
+const STYLIST_TIMING_KEY = "tanuki_stylist_timing_v1";
+const STYLIST_TIMING_MIN_MS = 300;
+const STYLIST_TIMING_MAX_MS = 25000;
+const STYLIST_TIMING_KEYS = ["shortlist", "sheets", "curate", "single"];
 
 export { inferTopLayerRole, isTopBaseLayer };
+
+/**
+ * Clamps a numeric duration in milliseconds to the valid stylist timing window.
+ * @param {number} value - Raw duration in milliseconds.
+ * @param {number} fallback - Fallback duration when `value` is not finite or non-positive.
+ * @returns {number} Clamped integer duration in milliseconds.
+ */
+function clampStylistDurationMs(value, fallback) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return Math.round(fallback);
+  return Math.round(Math.max(STYLIST_TIMING_MIN_MS, Math.min(STYLIST_TIMING_MAX_MS, num)));
+}
+
+/**
+ * Estimates per-stage durations (ms) for single-turn or two-turn visual outfit styling.
+ * Prefers persisted EMA timing history when present, otherwise derives realistic defaults
+ * from closet size, contact-sheet count, and whether AI is enabled.
+ * @param {Object} [params={}] - Estimation parameters.
+ * @param {boolean} [params.isMultiTurn=false] - Whether two-turn visual sheet styling is planned.
+ * @param {number} [params.wardrobeCount=0] - Number of garments in the active wardrobe.
+ * @param {number} [params.sheetCount=0] - Expected or built contact-sheet count.
+ * @param {boolean} [params.hasAi=false] - Whether a text/vision AI provider is active.
+ * @param {Record<string, number>|null} [params.savedTimings=null] - Persisted per-stage EMA durations.
+ * @returns {{shortlist: number, sheets: number, curate: number, single: number, total: number}} Estimated stage and total durations in milliseconds.
+ */
+export function estimateStylistStageDurations({
+  isMultiTurn = false,
+  wardrobeCount = 0,
+  sheetCount = 0,
+  hasAi = false,
+  savedTimings = null,
+} = {}) {
+  const count = Math.max(0, Math.min(220, Number(wardrobeCount) || 0));
+  const effSheets =
+    Number.isFinite(Number(sheetCount)) && Number(sheetCount) > 0
+      ? Math.min(4, Math.round(Number(sheetCount)))
+      : Math.min(4, Math.max(1, Math.ceil(Math.min(count || 18, 18) / 9)));
+  const saved = savedTimings && typeof savedTimings === "object" ? savedTimings : {};
+
+  const defaultShortlist = hasAi ? Math.min(6500, 3200 + count * 12) : 400;
+  const defaultSheets = 600 + effSheets * 350;
+  const defaultCurate = hasAi ? Math.min(12500, 5200 + effSheets * 1100) : 500;
+  const defaultSingle = hasAi ? Math.min(9500, 4500 + count * 18) : 700;
+
+  const shortlist = hasAi && saved.shortlist > 0
+    ? clampStylistDurationMs(saved.shortlist, defaultShortlist)
+    : clampStylistDurationMs(defaultShortlist, defaultShortlist);
+  const sheets = saved.sheets > 0
+    ? clampStylistDurationMs(saved.sheets, defaultSheets)
+    : clampStylistDurationMs(defaultSheets, defaultSheets);
+  const curate = hasAi && saved.curate > 0
+    ? clampStylistDurationMs(saved.curate, defaultCurate)
+    : clampStylistDurationMs(defaultCurate, defaultCurate);
+  const single = hasAi && saved.single > 0
+    ? clampStylistDurationMs(saved.single, defaultSingle)
+    : clampStylistDurationMs(defaultSingle, defaultSingle);
+
+  const total = isMultiTurn ? shortlist + sheets + curate : single;
+  return { shortlist, sheets, curate, single, total };
+}
+
+/**
+ * Updates persisted stylist stage timing history immutably using an exponential moving average (0.65 / 0.35).
+ * @param {Record<string, number>|null|undefined} prevTimings - Previous persisted timings map.
+ * @param {Record<string, number>|null|undefined} measured - Newly measured stage durations in milliseconds.
+ * @returns {Record<string, number>} New timings map with updated clamped EMA durations.
+ */
+export function updateStylistTimingHistory(prevTimings, measured) {
+  const next = {};
+  const prev = prevTimings && typeof prevTimings === "object" ? prevTimings : {};
+  const incoming = measured && typeof measured === "object" ? measured : {};
+
+  for (const key of STYLIST_TIMING_KEYS) {
+    if (Number.isFinite(Number(prev[key])) && Number(prev[key]) > 0) {
+      next[key] = clampStylistDurationMs(prev[key], STYLIST_TIMING_MIN_MS);
+    }
+    const val = Number(incoming[key]);
+    if (Number.isFinite(val) && val > 0) {
+      const clampedVal = clampStylistDurationMs(val, val);
+      next[key] = next[key]
+        ? clampStylistDurationMs(next[key] * 0.65 + clampedVal * 0.35, clampedVal)
+        : clampedVal;
+    }
+  }
+  return next;
+}
+
+/**
+ * Computes a pure UI snapshot (percentage, ETA text, elapsed text, and per-stage states)
+ * for the live stylist progress tracker without touching the DOM.
+ * @param {Object} params - Snapshot calculation inputs.
+ * @param {Array<{key: string, label: string, subtitle?: string}>} params.stages - Ordered stage descriptors.
+ * @param {string} params.activeStageKey - Key of the currently active stage.
+ * @param {number} params.stageStartedAt - Timestamp (ms) when the active stage began.
+ * @param {number} params.totalStartedAt - Timestamp (ms) when the styling request began.
+ * @param {number} params.now - Current timestamp (ms).
+ * @param {Record<string, number>} params.stageDurationsMs - Estimated duration (ms) per stage key.
+ * @returns {{progressPct: number, etaText: string, elapsedText: string, activeIndex: number, overtime: boolean, remainingMs: number, stageStates: Array<{key: string, label: string, status: "done"|"active"|"pending", estSec: number}>}} Computed progress snapshot.
+ */
+export function computeStylistProgressSnapshot({
+  stages = [],
+  activeStageKey = "",
+  stageStartedAt = 0,
+  totalStartedAt = 0,
+  now = 0,
+  stageDurationsMs = {},
+} = {}) {
+  const list = Array.isArray(stages) && stages.length ? stages : [{ key: "single", label: "Styling" }];
+  const foundIdx = list.findIndex((s) => s.key === activeStageKey);
+  const activeIdx = foundIdx >= 0 ? foundIdx : 0;
+  const elapsedMs = Math.max(0, Number(now) - Number(totalStartedAt));
+  const stageElapsedMs = Math.max(0, Number(now) - Number(stageStartedAt));
+
+  let totalEstMs = 0;
+  let completedEstMs = 0;
+  let futureEstMs = 0;
+  let activeEstMs = 3000;
+
+  const stageStates = list.map((stage, idx) => {
+    const estMs = clampStylistDurationMs(stageDurationsMs?.[stage.key], 3000);
+    totalEstMs += estMs;
+    let status = "pending";
+    if (idx < activeIdx) {
+      status = "done";
+      completedEstMs += estMs;
+    } else if (idx === activeIdx) {
+      status = "active";
+      activeEstMs = estMs;
+    } else {
+      futureEstMs += estMs;
+    }
+    return {
+      key: stage.key,
+      label: stage.label,
+      status,
+      estSec: Math.max(1, Math.round(estMs / 1000)),
+    };
+  });
+
+  const activeFraction = Math.min(0.92, stageElapsedMs / Math.max(1, activeEstMs));
+  const effectiveDoneMs = completedEstMs + activeEstMs * activeFraction;
+  const rawPct = totalEstMs > 0 ? (effectiveDoneMs / totalEstMs) * 100 : 8;
+  const progressPct = Math.max(4, Math.min(95, Math.round(rawPct)));
+
+  const activeRemMs = Math.max(0, activeEstMs - stageElapsedMs);
+  const remainingMs = activeRemMs + futureEstMs;
+  const isOvertime = futureEstMs === 0 && stageElapsedMs > activeEstMs * 1.15;
+
+  let etaText = "";
+  if (isOvertime) {
+    etaText = "Taking a few extra seconds…";
+  } else if (remainingMs <= 1200) {
+    etaText = "Almost done…";
+  } else {
+    etaText = `Est. ~${Math.max(1, Math.ceil(remainingMs / 1000))}s left`;
+  }
+
+  return {
+    progressPct,
+    etaText,
+    elapsedText: `${Math.floor(elapsedMs / 1000)}s elapsed`,
+    activeIndex: activeIdx + 1,
+    overtime: isOvertime,
+    remainingMs,
+    stageStates,
+  };
+}
+
+/**
+ * Loads persisted stylist per-stage timing history from `localStorage`.
+ * @returns {Record<string, number>} Stored timing history or an empty object when unavailable.
+ */
+function loadStylistTimingHistory() {
+  try {
+    const raw = localStorage.getItem(STYLIST_TIMING_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return {};
+    return updateStylistTimingHistory({}, parsed);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Persists stylist per-stage timing history to `localStorage`.
+ * @param {Record<string, number>} timings - Timing map to store.
+ * @returns {void}
+ */
+function saveStylistTimingHistory(timings) {
+  try {
+    localStorage.setItem(STYLIST_TIMING_KEY, JSON.stringify(timings));
+  } catch {
+    // localStorage may be unavailable in private or restricted browsing contexts
+  }
+}
+
+/**
+ * Builds the flat editorial progress card markup with inline spinner, ETA pill, progress bar, and step list.
+ * @param {Array<{key: string, label: string, subtitle: string}>} stages - Ordered stage descriptors.
+ * @param {string} note - Optional subtle fallback note shown below the steps.
+ * @returns {string} HTML markup for `#stylist-progress-card`.
+ */
+function buildStylistProgressCardHtml(stages, note = "") {
+  const stepsHtml = stages
+    .map(
+      (stage, idx) => `
+      <li class="stylist-step-item is-pending" data-step-key="${esc(stage.key)}">
+        <span class="stylist-step-index" aria-hidden="true">${idx + 1}</span>
+        <span class="stylist-step-label">${esc(stage.label)}</span>
+        <span class="stylist-step-meta"></span>
+      </li>`
+    )
+    .join("");
+  return `
+    <div id="stylist-progress-card" class="stylist-progress-card" role="status" aria-live="polite">
+      <div class="stylist-progress-head">
+        <div class="stylist-progress-heading">
+          <div class="tanuki-save-spinner" aria-hidden="true"></div>
+          <div class="stylist-progress-copy">
+            <h3 id="stylist-progress-title">${esc(stages[0]?.label || "Styling outfits…")}</h3>
+            <p id="stylist-progress-subtitle">${esc(stages[0]?.subtitle || "")}</p>
+          </div>
+        </div>
+        <div class="stylist-progress-timing">
+          <span id="stylist-eta-pill" class="stylist-eta-pill"><span id="stylist-eta-text">Est. ~1s left</span></span>
+          <span id="stylist-elapsed-text" class="stylist-elapsed-text">0s elapsed</span>
+        </div>
+      </div>
+      <div class="stylist-progress-bar-row">
+        <div
+          id="stylist-progress-track"
+          class="stylist-progress-track"
+          role="progressbar"
+          aria-label="Outfit styling progress"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="4"
+        >
+          <div id="stylist-progress-fill" class="stylist-progress-fill" style="width:4%"></div>
+        </div>
+        <span id="stylist-progress-pct" class="stylist-progress-pct">4%</span>
+      </div>
+      <ol class="stylist-step-list">${stepsHtml}</ol>
+      <p id="stylist-progress-note" class="stylist-progress-note${note ? "" : " hidden"}">${esc(note)}</p>
+    </div>
+  `;
+}
+
+/**
+ * Creates a live step-tracker and adaptive ETA controller inside `#stylist-results`.
+ * Updates the card in-place every 250ms, adapts timing estimates from measured turns,
+ * supports falling back from two-turn to single-turn seamlessly, and clears its timer on `stop()`.
+ * @param {Object} params - Controller configuration.
+ * @param {boolean} [params.isMultiTurn=false] - Whether two-turn visual styling is expected.
+ * @param {number} [params.wardrobeCount=0] - Number of wardrobe items being evaluated.
+ * @param {boolean} [params.hasAi=false] - Whether AI curation is active.
+ * @param {boolean} [params.isRestyle=false] - Whether this is a restyle nudge request.
+ * @param {boolean} [params.isSurprise=false] - Whether this is a Surprise Me request.
+ * @param {HTMLButtonElement|null} [params.buttonEl=null] - Action button whose label reflects the active stage.
+ * @returns {{start: function(): void, enterStage: function(string, Object=): void, finishStage: function(string): void, switchToSingleTurn: function(string=): void, stop: function(Object=): void}} Progress controller instance.
+ */
+function createStylistProgressController({
+  isMultiTurn = false,
+  wardrobeCount = 0,
+  hasAi = false,
+  isRestyle = false,
+  isSurprise = false,
+  buttonEl = null,
+} = {}) {
+  const savedTimings = loadStylistTimingHistory();
+  let multiTurnActive = Boolean(isMultiTurn);
+  let stages = multiTurnActive
+    ? [
+        {
+          key: "shortlist",
+          label: "Turn 1 · Shortlisting closet",
+          subtitle: "Scanning full wardrobe metadata for weather, occasion, and style vibe.",
+          btnLabel: "Turn 1/2…",
+        },
+        {
+          key: "sheets",
+          label: "Packing photos",
+          subtitle: "Building compact labeled JPEG contact sheets of shortlisted garments.",
+          btnLabel: "Packing…",
+        },
+        {
+          key: "curate",
+          label: "Turn 2 · Visual curation",
+          subtitle: "Inspecting collars, hoods, layering bulk, and color tones before building outfits.",
+          btnLabel: "Turn 2/2…",
+        },
+      ]
+    : [
+        {
+          key: "single",
+          label: isSurprise
+            ? "Picking a surprise outfit"
+            : isRestyle
+            ? "Restyling outfits with your nudge"
+            : hasAi
+            ? "Styling outfits with AI"
+            : "Matching outfits from closet",
+          subtitle: hasAi
+            ? "Checking your entire wardrobe for weather fit, formality, and color harmony."
+            : "Running instant weather, layering, and color-harmony rules across your closet.",
+          btnLabel: isSurprise ? "Surprising..." : "Styling...",
+        },
+      ];
+
+  let stageDurationsMs = estimateStylistStageDurations({
+    isMultiTurn: multiTurnActive,
+    wardrobeCount,
+    hasAi,
+    savedTimings,
+  });
+  let activeStageKey = stages[0].key;
+  let totalStartedAt = Date.now();
+  let stageStartedAt = totalStartedAt;
+  let timerId = null;
+  let stopped = false;
+  let fallbackNote = "";
+  const measured = {};
+
+  /** Updates the existing progress card DOM nodes in-place without rebuilding the card. */
+  const paint = () => {
+    if (stopped) return;
+    const root = $("#stylist-results");
+    if (!root) return;
+    const card = root.querySelector("#stylist-progress-card");
+    if (!card) return;
+    const activeStage = stages.find((s) => s.key === activeStageKey) || stages[0];
+    const snap = computeStylistProgressSnapshot({
+      stages,
+      activeStageKey,
+      stageStartedAt,
+      totalStartedAt,
+      now: Date.now(),
+      stageDurationsMs,
+    });
+
+    const titleEl = card.querySelector("#stylist-progress-title");
+    const subEl = card.querySelector("#stylist-progress-subtitle");
+    const etaPillEl = card.querySelector("#stylist-eta-pill");
+    const etaTextEl = card.querySelector("#stylist-eta-text");
+    const elapsedEl = card.querySelector("#stylist-elapsed-text");
+    const trackEl = card.querySelector("#stylist-progress-track");
+    const fillEl = card.querySelector("#stylist-progress-fill");
+    const pctEl = card.querySelector("#stylist-progress-pct");
+    const noteEl = card.querySelector("#stylist-progress-note");
+
+    if (titleEl) titleEl.textContent = activeStage.label;
+    if (subEl) subEl.textContent = activeStage.subtitle;
+    if (etaTextEl) etaTextEl.textContent = snap.etaText;
+    if (etaPillEl) etaPillEl.classList.toggle("is-overtime", snap.overtime);
+    if (elapsedEl) elapsedEl.textContent = snap.elapsedText;
+    if (trackEl) trackEl.setAttribute("aria-valuenow", String(snap.progressPct));
+    if (fillEl) {
+      fillEl.style.width = `${snap.progressPct}%`;
+      fillEl.classList.toggle("is-overtime", snap.overtime);
+    }
+    if (pctEl) pctEl.textContent = `${snap.progressPct}%`;
+    if (noteEl) {
+      noteEl.textContent = fallbackNote;
+      noteEl.classList.toggle("hidden", !fallbackNote);
+    }
+
+    card.querySelectorAll(".stylist-step-item").forEach((li, idx) => {
+      const st = snap.stageStates[idx];
+      if (!st) return;
+      li.classList.toggle("is-done", st.status === "done");
+      li.classList.toggle("is-active", st.status === "active");
+      li.classList.toggle("is-pending", st.status === "pending");
+      const idxEl = li.querySelector(".stylist-step-index");
+      if (idxEl) idxEl.textContent = st.status === "done" ? "✓" : String(idx + 1);
+      const labelEl = li.querySelector(".stylist-step-label");
+      if (labelEl) labelEl.textContent = st.label;
+      const metaEl = li.querySelector(".stylist-step-meta");
+      if (metaEl) {
+        metaEl.textContent =
+          st.status === "done"
+            ? measured[st.key]
+              ? `${Math.max(1, Math.round(measured[st.key] / 1000))}s`
+              : "Done"
+            : st.status === "active"
+            ? "Running"
+            : `~${st.estSec}s`;
+      }
+    });
+
+    if (buttonEl && activeStage.btnLabel) {
+      buttonEl.textContent = activeStage.btnLabel;
+    }
+  };
+
+  /** Renders the initial progress card markup into `#stylist-results`. */
+  const renderCard = () => {
+    const root = $("#stylist-results");
+    if (!root) return;
+    root.innerHTML = buildStylistProgressCardHtml(stages, fallbackNote);
+    paint();
+  };
+
+  return {
+    /** Starts the progress card UI and 250ms tick interval. */
+    start() {
+      stopped = false;
+      totalStartedAt = Date.now();
+      stageStartedAt = totalStartedAt;
+      renderCard();
+      const card = $("#stylist-progress-card");
+      if (card && window.innerWidth <= 768 && typeof card.scrollIntoView === "function") {
+        card.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      timerId = window.setInterval(paint, 250);
+    },
+    /** Records elapsed duration for the specified stage key when completed. */
+    finishStage(stageKey) {
+      if (stopped || stageKey !== activeStageKey) return;
+      measured[stageKey] = Math.max(1, Date.now() - stageStartedAt);
+    },
+    /** Advances to a new stage, optionally overriding copy or updating sheet-count timing estimates. */
+    enterStage(stageKey, { title, subtitle, sheetCount, btnLabel } = {}) {
+      if (stopped) return;
+      if (activeStageKey && activeStageKey !== stageKey && !measured[activeStageKey]) {
+        measured[activeStageKey] = Math.max(1, Date.now() - stageStartedAt);
+      }
+      if (Number.isFinite(Number(sheetCount)) && Number(sheetCount) > 0) {
+        stageDurationsMs = estimateStylistStageDurations({
+          isMultiTurn: multiTurnActive,
+          wardrobeCount,
+          sheetCount: Number(sheetCount),
+          hasAi,
+          savedTimings,
+        });
+      }
+      const target = stages.find((s) => s.key === stageKey);
+      if (target) {
+        if (title) target.label = title;
+        if (subtitle) target.subtitle = subtitle;
+        if (btnLabel) target.btnLabel = btnLabel;
+      }
+      activeStageKey = stageKey;
+      stageStartedAt = Date.now();
+      paint();
+    },
+    /** Switches the progress tracker cleanly to single-turn mode when Turn 1 shortlist falls back. */
+    switchToSingleTurn(note = "") {
+      if (stopped) return;
+      multiTurnActive = false;
+      fallbackNote = note || "";
+      stages = [
+        {
+          key: "single",
+          label: isSurprise ? "Finishing surprise outfit" : hasAi ? "Styling outfits with AI" : "Matching outfits from closet",
+          subtitle: hasAi
+            ? "Selecting outfits directly from your full wardrobe metadata."
+            : "Applying built-in weather, layering, and color-harmony rules.",
+          btnLabel: isSurprise ? "Surprising..." : "Styling...",
+        },
+      ];
+      stageDurationsMs = estimateStylistStageDurations({
+        isMultiTurn: false,
+        wardrobeCount,
+        hasAi,
+        savedTimings,
+      });
+      activeStageKey = "single";
+      stageStartedAt = Date.now();
+      delete measured.shortlist;
+      delete measured.sheets;
+      delete measured.curate;
+      renderCard();
+    },
+    /** Clears the timer interval and optionally saves measured stage timings via EMA. */
+    stop({ save = true } = {}) {
+      if (stopped) return;
+      stopped = true;
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+      if (save && hasAi && Object.keys(measured).length > 0) {
+        const nextHistory = updateStylistTimingHistory(savedTimings, measured);
+        saveStylistTimingHistory(nextHistory);
+      }
+    },
+  };
+}
 
 /**
  * Reads persisted Stylist outfit rotation state (`queryKey` and `seen` signatures) from `sessionStorage`.
@@ -161,27 +654,6 @@ function saveStylistRotation() {
 }
 
 /**
- * Renders a flat editorial loading placeholder inside `#stylist-results` while fetching fresh outfits.
- * @param {string} [label="Styling outfits for your weather & occasion…"] - Progress message displayed to the user.
- * @param {string} [sublabel="Checking your entire wardrobe for weather fit, formality, and color harmony."] - Supporting detail text.
- * @returns {void}
- */
-function renderStylistLoading(
-  label = "Styling outfits for your weather & occasion…",
-  sublabel = "Checking your entire wardrobe for weather fit, formality, and color harmony."
-) {
-  const root = $("#stylist-results");
-  if (!root) return;
-  root.innerHTML = `
-    <div class="empty-state" role="status" aria-live="polite" style="display:flex;flex-direction:column;align-items:center;gap:12px;">
-      <div class="tanuki-save-spinner" aria-hidden="true"></div>
-      <h3>${esc(label)}</h3>
-      <p>${esc(sublabel)}</p>
-    </div>
-  `;
-}
-
-/**
  * Executes Two-Turn Visual Outfit Selection when text/vision AI is active and wardrobe photos exist:
  * Turn 1 (`POST /api/recommend-shortlist`) selects candidate garment IDs from compact JSON metadata;
  * the browser packs compressed labeled JPEG contact sheets for those shortlisted items; Turn 2
@@ -190,13 +662,19 @@ function renderStylistLoading(
  * offline, without photos, or if Turn 1 returns no valid shortlist.
  * @param {object} params - Recommendation request inputs.
  * @param {Record<string, any>} params.payloadBase - Base JSON payload matching `/api/recommend`.
- * @param {function(string, string=): void} [params.onProgress] - Optional progress status updater.
+ * @param {{enterStage: function, finishStage: function, switchToSingleTurn: function}|null} [params.progress=null] - Live step-tracker controller.
+ * @param {function(string, string=): void} [params.onProgress] - Optional legacy progress status callback.
  * @returns {Promise<Record<string, any>>} API response payload with optional `full_catalog_count`.
  */
-async function requestStylistRecommendations({ payloadBase, onProgress }) {
+async function requestStylistRecommendations({ payloadBase, progress = null, onProgress }) {
   const hasAnyPhoto = state.wardrobe.some((i) => i && typeof i.image_data === "string" && i.image_data.trim());
   if (hasEffectiveTextAi() && hasAnyPhoto) {
-    if (typeof onProgress === "function") {
+    if (progress) {
+      progress.enterStage("shortlist", {
+        title: "Turn 1 · Shortlisting closet",
+        subtitle: "Scanning full wardrobe metadata for weather, occasion, and style vibe.",
+      });
+    } else if (typeof onProgress === "function") {
       onProgress(
         "Step 1/2 · Selecting candidate pieces from closet…",
         "Scanning your full wardrobe metadata for weather, occasion, and style vibe."
@@ -214,15 +692,34 @@ async function requestStylistRecommendations({ payloadBase, onProgress }) {
 
     const ids = Array.isArray(shortlistRes?.shortlist_item_ids) ? shortlistRes.shortlist_item_ids : [];
     if (ids.length > 0 && !shortlistRes?.quota_exceeded) {
+      if (progress) progress.finishStage("shortlist");
       const byId = new Map(state.wardrobe.map((i) => [String(i.id), i]));
       const shortlistItems = ids.map((id) => byId.get(String(id))).filter(Boolean);
-      if (typeof onProgress === "function") {
+      const estSheets = Math.min(4, Math.max(1, Math.ceil(shortlistItems.length / 9)));
+      if (progress) {
+        progress.enterStage("sheets", {
+          title: `Packing photos (${shortlistItems.length} pieces)`,
+          subtitle: `Compressing into ~${estSheets} labeled contact sheet${estSheets === 1 ? "" : "s"} for visual checks.`,
+          sheetCount: estSheets,
+        });
+      } else if (typeof onProgress === "function") {
         onProgress(
           `Step 2/2 · Inspecting photos of ${shortlistItems.length} shortlisted pieces…`,
           "Checking collars, hoods, layering bulk, and color tones before building outfits."
         );
       }
       const { sheets, itemMap } = await buildGarmentContactSheets(shortlistItems);
+      if (progress) {
+        progress.finishStage("sheets");
+        const sheetLabel = sheets.length
+          ? `${sheets.length} sheet${sheets.length === 1 ? "" : "s"} · ${itemMap.length} photos`
+          : "metadata only";
+        progress.enterStage("curate", {
+          title: `Turn 2 · Visual curation (${sheetLabel})`,
+          subtitle: "Inspecting collars, hoods, layering bulk, and color tones before building outfits.",
+          sheetCount: Math.max(1, sheets.length),
+        });
+      }
       const data = await api("/api/recommend", {
         method: "POST",
         body: JSON.stringify({
@@ -232,17 +729,28 @@ async function requestStylistRecommendations({ payloadBase, onProgress }) {
           visual_item_map: itemMap,
         }),
       });
+      if (progress) progress.finishStage("curate");
       return {
         ...data,
         full_catalog_count: shortlistRes.ai_catalog_count || data.ai_catalog_count || 0,
       };
     }
+
+    if (progress) {
+      progress.switchToSingleTurn(
+        shortlistRes?.quota_exceeded
+          ? "AI shortlist limit reached — finishing with built-in rules."
+          : "Turn 1 shortlist unavailable — finishing in a single step."
+      );
+    }
   }
 
-  return await api("/api/recommend", {
+  const singleData = await api("/api/recommend", {
     method: "POST",
     body: JSON.stringify(payloadBase),
   });
+  if (progress) progress.finishStage("single");
+  return singleData;
 }
 
 /**
@@ -264,7 +772,17 @@ export async function generateOutfits({ isRestyle = false } = {}) {
         .map(getOutfitCoreSig)
         .filter(Boolean)
     : [];
-  renderStylistLoading(isRestyle ? "Restyling outfits with your nudge…" : undefined);
+  const hasAi = hasEffectiveTextAi();
+  const hasAnyPhoto = state.wardrobe.some((i) => i && typeof i.image_data === "string" && i.image_data.trim());
+  const progress = createStylistProgressController({
+    isMultiTurn: hasAi && hasAnyPhoto,
+    wardrobeCount: state.wardrobe.length,
+    hasAi,
+    isRestyle,
+    buttonEl: btn,
+  });
+  progress.start();
+  let succeeded = false;
   try {
     const { tempF, condition, timeOfDay } = getEffectiveStylistWeather();
     const occasion = $("#occ-input").value.trim();
@@ -325,8 +843,9 @@ export async function generateOutfits({ isRestyle = false } = {}) {
         ...getAiPayload(),
         ...getAboutMeAiFields({ includePhoto: true }),
       },
-      onProgress: (label, sublabel) => renderStylistLoading(label, sublabel),
+      progress,
     });
+    succeeded = true;
 
     state.activeRefinementFeedback = data.applied_feedback || refinementFeedback;
     state.effectiveStylistFormality = data.effective_formality ?? targetFormality;
@@ -370,6 +889,7 @@ export async function generateOutfits({ isRestyle = false } = {}) {
     renderStylistResults();
     toast(err.message, true);
   } finally {
+    progress.stop({ save: succeeded });
     btn.disabled = false;
     btn.textContent = "Style My Outfits";
   }
@@ -388,7 +908,17 @@ export async function generateSurpriseOutfit() {
   state.activeInspiration = null;
   btn.disabled = true;
   btn.textContent = "Surprising...";
-  renderStylistLoading("Picking a surprise outfit…");
+  const hasAi = hasEffectiveTextAi();
+  const hasAnyPhoto = state.wardrobe.some((i) => i && typeof i.image_data === "string" && i.image_data.trim());
+  const progress = createStylistProgressController({
+    isMultiTurn: hasAi && hasAnyPhoto,
+    wardrobeCount: state.wardrobe.length,
+    hasAi,
+    isSurprise: true,
+    buttonEl: btn,
+  });
+  progress.start();
+  let succeeded = false;
   try {
     const trendPool = state.trends.length
       ? state.trends
@@ -441,8 +971,9 @@ export async function generateSurpriseOutfit() {
         ...getAiPayload(),
         ...getAboutMeAiFields({ includePhoto: true }),
       },
-      onProgress: (label, sublabel) => renderStylistLoading(label, sublabel),
+      progress,
     });
+    succeeded = true;
 
     const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
     const mapped = (data.outfits || []).map((o) => ({
@@ -484,8 +1015,10 @@ export async function generateSurpriseOutfit() {
       toast(`Gemini Stylist fallback: ${data.ai_warning} Used built-in styling notes.`, true);
     }
   } catch (err) {
+    renderStylistResults();
     toast(err.message, true);
   } finally {
+    progress.stop({ save: succeeded });
     btn.disabled = false;
     btn.textContent = "Surprise Me";
   }
@@ -611,8 +1144,9 @@ export function renderStylistResults() {
       const isAiCurated = outfit.selection_source === "ai";
       const isVisualAi = Boolean(isAiCurated && outfit.used_garment_vision);
       const scannedTotal = outfit.full_catalog_count || outfit.ai_catalog_count || 0;
+      const sheetCount = outfit.visual_sheet_count || 1;
       const curationTitle = isVisualAi
-        ? `Scanned ${scannedTotal} closet pieces and visually inspected ${outfit.visual_item_count || 0} photos across ${outfit.visual_sheet_count || 1} contact sheet${outfit.visual_sheet_count === 1 ? "" : "s"}`
+        ? `Scanned ${scannedTotal} closet pieces and visually inspected ${outfit.visual_item_count || 0} photos across ${sheetCount} contact sheet${sheetCount === 1 ? "" : "s"}`
         : isAiCurated
         ? `Picked directly by AI${outfit.ai_catalog_count ? ` from ${outfit.ai_catalog_count} closet pieces${outfit.ai_catalog_mode === "filtered_subset" ? " (filtered subset)" : ""}` : ""}`
         : "Matched by built-in rules (offline / fallback)";
