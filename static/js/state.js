@@ -374,6 +374,7 @@ export const state = {
   itemModalNavLabel: "Wardrobe",
   itemModalDirty: false,
   itemModalDirtyReason: "",
+  itemModalEditRev: 0,
   pendingSaveOutfitIndex: null,
   pendingSwap: null,
   exploreCategory: "all",

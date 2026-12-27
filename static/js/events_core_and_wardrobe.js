@@ -81,6 +81,8 @@ import {
   enterGoogleDriveStorage,
   enterGuestMode,
   enterLocalStorage,
+  flushBackgroundDriveSync,
+  hasPendingBackgroundDriveSync,
   hideBlockingSaveOverlay,
   persistAll,
   persistItem,
@@ -1856,6 +1858,20 @@ export function bindCoreAndWardrobeEvents() {
     }
   });
 
+  ["bg-sync-pill", "mobile-bg-sync-pill", "pdp-sync-pill"].forEach((pillId) => {
+    $(`#${pillId}`)?.addEventListener("click", () => {
+      if (hasPendingBackgroundDriveSync()) {
+        flushBackgroundDriveSync();
+      }
+    });
+  });
+
+  window.addEventListener("beforeunload", (e) => {
+    if (!hasPendingBackgroundDriveSync()) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
+
   // Edit garment save
   $("#edit-item-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1865,25 +1881,11 @@ export function bindCoreAndWardrobeEvents() {
     if (!existing) return;
 
     const saveBtn = $("#pdp-save-btn");
-    const discardBtn = $("#pdp-discard-btn");
-    const prevBtn = $("#pdp-prev-btn");
-    const nextBtn = $("#pdp-next-btn");
+    const saveRev = state.itemModalEditRev;
     if (saveBtn) {
       saveBtn.disabled = true;
       saveBtn.textContent = "Saving…";
     }
-    if (discardBtn) discardBtn.disabled = true;
-    if (prevBtn) prevBtn.disabled = true;
-    if (nextBtn) nextBtn.disabled = true;
-
-    showBlockingSaveOverlay({
-      title: "Saving piece changes…",
-      status: state.storageMode === "gdrive"
-        ? "Syncing updates to Google Drive…"
-        : "Updating browser storage…",
-      note: "Please wait — navigation is paused until saving finishes.",
-      progress: 12,
-    });
 
     try {
       const cat = $("#edit-category").value;
@@ -1929,11 +1931,8 @@ export function bindCoreAndWardrobeEvents() {
       if (rawLayerRole || cat !== "tops") {
         delete updated.is_base_layer;
       }
-      await persistItem(updated, {
-        onUploadProgress: createDriveProgressReporter(15, 82, "Saving changes to Google Drive"),
-      });
-      updateBlockingSaveOverlay({ status: "Changes saved!", progress: 100, confirming: false });
-      if (state.editingItemId === id) {
+      await persistItem(updated, { background: true });
+      if (state.editingItemId === id && state.itemModalEditRev === saveRev) {
         $$("#pdp-details-list .pdp-detail-row, #pdp-summary-header .pdp-inline-field-row").forEach((row) =>
           row.classList.remove("is-rescan-changed")
         );
@@ -1943,18 +1942,18 @@ export function bindCoreAndWardrobeEvents() {
       renderWardrobe();
       renderStats();
       updateStorageIndicators();
-      toast("Piece details saved.");
+      toast(
+        state.storageMode === "gdrive"
+          ? "Saved — syncing to Google Drive in 5s."
+          : "Piece details saved."
+      );
     } catch (err) {
       toast(err?.message || "Could not save piece details.", true);
     } finally {
-      hideBlockingSaveOverlay();
       if (saveBtn) {
         saveBtn.disabled = false;
         saveBtn.textContent = "Save Changes";
       }
-      if (discardBtn) discardBtn.disabled = false;
-      if (prevBtn) prevBtn.disabled = false;
-      if (nextBtn) nextBtn.disabled = false;
     }
   });
 
@@ -2114,13 +2113,11 @@ export function bindCoreAndWardrobeEvents() {
         updated_at: new Date().toISOString(),
       };
       updateBlockingSaveOverlay({
-        status: state.storageMode === "gdrive" ? "Saving photo quality to Google Drive…" : "Updating photo quality…",
-        progress: 70,
+        status: state.storageMode === "gdrive" ? "Queued photo quality update…" : "Updating photo quality…",
+        progress: 85,
         confirming: false,
       });
-      await persistItem(updatedQualityItem, {
-        onUploadProgress: createDriveProgressReporter(70, 26, "Saving photo quality to Google Drive"),
-      });
+      await persistItem(updatedQualityItem, { background: true });
       updateBlockingSaveOverlay({ status: "Re-scan ready for review!", progress: 100, confirming: false });
       hidePdpPhotoRescanBanner();
       if (state.editingItemId === id) {
@@ -2177,7 +2174,7 @@ export function bindCoreAndWardrobeEvents() {
     const next = Math.max(0, prev + delta);
     if (next === prev) return;
     const updated = { ...item, wear_count: next, updated_at: new Date().toISOString() };
-    await persistItem(updated);
+    await persistItem(updated, { background: true });
     if (state.editingItemId === id) {
       $("#edit-wear-count").textContent = updated.wear_count;
       if ($("#wear-dec-btn")) $("#wear-dec-btn").disabled = updated.wear_count <= 0;

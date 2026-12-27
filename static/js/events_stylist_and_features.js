@@ -101,7 +101,9 @@ import { closeModal, openAiKeyModal, openItemModal } from "./item_modal.js";
 import { renderStats } from "./stats_view.js";
 import {
   addStarterBundle,
+  flushBackgroundDriveSync,
   getStarterWardrobeItems,
+  hasPendingBackgroundDriveSync,
   maybePromptDriveRename,
   persistAll,
   persistOutfit,
@@ -109,6 +111,7 @@ import {
   removeCalendarLog,
   removeOutfit,
   removeStarterBundle,
+  resetBackgroundDriveSync,
   showAuthScreen,
   updateStorageIndicators,
 } from "./storage_sync.js";
@@ -2852,7 +2855,14 @@ function renderStylistWeatherWidget() {
     }
   });
 
-  const signOutAndReturnToAuth = () => {
+  const signOutAndReturnToAuth = async () => {
+    if (state.storageMode === "gdrive" && hasPendingBackgroundDriveSync()) {
+      const ok = await flushBackgroundDriveSync();
+      if (!ok && !confirm("Some recent edits have not finished syncing to Google Drive yet. Sign out anyway?")) {
+        return;
+      }
+    }
+    resetBackgroundDriveSync();
     if (state.gdrive) {
       state.gdrive.disconnect();
       state.gdrive = null;

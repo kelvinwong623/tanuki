@@ -2383,3 +2383,61 @@ button.stats-brand-legend-item:focus-visible {
   }
 }
 
+/* Background Google Drive Sync Status Pills */
+.bg-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: none;
+  flex-shrink: 0;
+}
+.bg-sync-pill:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+.bg-sync-pill:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
+}
+.bg-sync-pill:disabled {
+  cursor: default;
+  opacity: 0.9;
+}
+.bg-sync-pill.is-compact {
+  min-height: 26px;
+  padding: 0 8px;
+  font-size: 0.66rem;
+}
+.bg-sync-pill.is-pending {
+  border-color: var(--border-strong);
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+.bg-sync-pill.is-syncing {
+  border-color: var(--border-strong);
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+}
+.bg-sync-pill.is-synced {
+  border-color: var(--border);
+  color: var(--ink);
+}
+.bg-sync-pill.is-error {
+  border-color: var(--danger);
+  background: var(--surface);
+  color: var(--danger);
+}
+
+

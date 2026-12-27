@@ -68,6 +68,9 @@ export function closeModal(id) {
 export function setItemModalDirty(isDirty, reason = "edit") {
   const dirty = Boolean(isDirty);
   const resolvedReason = dirty ? reason : "";
+  if (dirty) {
+    state.itemModalEditRev = (state.itemModalEditRev || 0) + 1;
+  }
   state.itemModalDirty = dirty;
   state.itemModalDirtyReason = resolvedReason;
   const bar = $("#pdp-save-bar");
@@ -708,6 +711,7 @@ export function openItemModal(itemId, options = {}) {
   state.itemModalNavLabel = options.navLabel || (options.preserveNav ? state.itemModalNavLabel : "Wardrobe");
 
   state.editingItemId = item.id;
+  state.itemModalEditRev = (state.itemModalEditRev || 0) + 1;
   $("#edit-id").value = item.id;
   $("#delete-confirm-box")?.classList.add("hidden");
   $("#delete-item-btn")?.classList.remove("hidden");

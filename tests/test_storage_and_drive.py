@@ -910,15 +910,35 @@ console.log("STORAGE_AND_TOP_UTILS_OK");
             self.assertIn(css_hook, css)
 
     def test_item_modal_save_and_rescan_lock_navigation_and_guard_state(self) -> None:
-        """Verify saving or re-scanning an item blocks navigation and prevents cross-item state pollution."""
+        """Verify non-blocking 5s coalescing Drive sync for item saves and locked re-scans."""
+        html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+        storage_sync_js = (ROOT / "static" / "js" / "storage_sync.js").read_text(encoding="utf-8")
         item_modal_js = (ROOT / "static" / "js" / "item_modal.js").read_text(encoding="utf-8")
         wardrobe_js = (ROOT / "static" / "js" / "wardrobe_view.js").read_text(encoding="utf-8")
         events_js = (ROOT / "static" / "js" / "events_core_and_wardrobe.js").read_text(encoding="utf-8")
+        stylist_events_js = (ROOT / "static" / "js" / "events_stylist_and_features.js").read_text(encoding="utf-8")
+        css_text = (ROOT / "static" / "css" / "08-views-pdp-calendar-stats.css").read_text(encoding="utf-8")
+
+        for pill_id in ('id="bg-sync-pill"', 'id="mobile-bg-sync-pill"', 'id="pdp-sync-pill"'):
+            self.assertIn(pill_id, html)
+        for css_sel in (".bg-sync-pill", ".bg-sync-pill.is-pending", ".bg-sync-pill.is-syncing", ".bg-sync-pill.is-synced", ".bg-sync-pill.is-error"):
+            self.assertIn(css_sel, css_text)
+
+        for tok in (
+            "export const BG_DRIVE_SYNC_DEBOUNCE_MS = 5000;",
+            "export function renderBackgroundSyncStatus()",
+            "export function hasPendingBackgroundDriveSync()",
+            "export function resetBackgroundDriveSync()",
+            "export function scheduleBackgroundDriveSync(",
+            "export async function flushBackgroundDriveSync()",
+        ):
+            self.assertIn(tok, storage_sync_js)
 
         for fn_name in ("export function closeModal(", "export function stepItemModal(", "export function openItemModal("):
             start = item_modal_js.index(fn_name)
             snippet = item_modal_js[start : start + 180]
             self.assertIn("if (state.blockingSaveActive) return;", snippet, msg=f"Missing save lock in {fn_name}")
+        self.assertIn("state.itemModalEditRev", item_modal_js)
 
         sw_start = wardrobe_js.index("export function switchView(")
         self.assertIn("if (state.blockingSaveActive) return;", wardrobe_js[sw_start : sw_start + 160])
@@ -928,14 +948,17 @@ console.log("STORAGE_AND_TOP_UTILS_OK");
         submit_body = events_js[submit_start:submit_end]
         for token in (
             "if (state.blockingSaveActive) return;",
-            "showBlockingSaveOverlay(",
-            "createDriveProgressReporter(15, 82",
-            "updateBlockingSaveOverlay(",
-            "if (state.editingItemId === id)",
+            "const saveRev = state.itemModalEditRev;",
+            "await persistItem(updated, { background: true });",
+            "if (state.editingItemId === id && state.itemModalEditRev === saveRev)",
             "setItemModalDirty(false)",
-            "hideBlockingSaveOverlay()",
         ):
             self.assertIn(token, submit_body)
+        self.assertNotIn("showBlockingSaveOverlay(", submit_body)
+        self.assertIn("hasPendingBackgroundDriveSync()", events_js)
+        self.assertIn('window.addEventListener("beforeunload"', events_js)
+        self.assertIn("await flushBackgroundDriveSync()", stylist_events_js)
+        self.assertIn("resetBackgroundDriveSync()", stylist_events_js)
 
         rescan_start = events_js.index("async function rescanOpenEditItem(")
         rescan_end = events_js.index('$("#rescan-item-btn")?.addEventListener', rescan_start)
@@ -944,9 +967,91 @@ console.log("STORAGE_AND_TOP_UTILS_OK");
             "if (state.blockingSaveActive || rescanBtn?.disabled) return;",
             "showBlockingSaveOverlay(",
             "if (state.editingItemId !== id) return;",
+            "await persistItem(updatedQualityItem, { background: true });",
             "hideBlockingSaveOverlay()",
         ):
             self.assertIn(token, rescan_body)
+
+        # Behavioral check: verify rapid edits coalesce and mid-upload edits queue cleanly without interrupting upload #1
+        node_bin = shutil.which("node")
+        if node_bin:
+            script = """
+import assert from "node:assert/strict";
+
+const makeMemStore = () => {
+  const m = new Map();
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+};
+globalThis.localStorage = makeMemStore();
+globalThis.sessionStorage = makeMemStore();
+globalThis.document = {
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  getElementById: () => null,
+  body: { setAttribute: () => {}, removeAttribute: () => {} },
+};
+globalThis.window = {
+  location: { hostname: "localhost" },
+  addEventListener: () => {},
+  matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+};
+
+const { BG_DRIVE_SYNC_DEBOUNCE_MS, scheduleBackgroundDriveSync, flushBackgroundDriveSync, hasPendingBackgroundDriveSync, resetBackgroundDriveSync } = await import("./static/js/storage_sync.js");
+const { state } = await import("./static/js/state.js");
+
+assert.equal(BG_DRIVE_SYNC_DEBOUNCE_MS, 5000);
+const savedSnapshots = [];
+let releaseFirst = null;
+const firstGate = new Promise((r) => { releaseFirst = r; });
+state.storageMode = "gdrive";
+state.wardrobe = [{ id: "item-1", name: "V1" }];
+state.outfits = [];
+state.calendarLogs = [];
+state.settings = {};
+state.gdrive = {
+  async saveAll(payload) {
+    const snap = payload.items[0].name;
+    savedSnapshots.push(snap);
+    if (savedSnapshots.length === 1) await firstGate;
+  },
+};
+
+// Two rapid edits with short test delay coalesce into ONE upload (#1)
+scheduleBackgroundDriveSync(25);
+state.wardrobe = [{ id: "item-1", name: "V2" }];
+scheduleBackgroundDriveSync(25);
+assert.equal(hasPendingBackgroundDriveSync(), true);
+await new Promise((r) => setTimeout(r, 60));
+assert.deepEqual(savedSnapshots, ["V2"]);
+
+// Third edit arrives while upload #1 is in flight -> buffered without disrupting #1
+state.wardrobe = [{ id: "item-1", name: "V3" }];
+scheduleBackgroundDriveSync(25);
+assert.deepEqual(savedSnapshots, ["V2"]);
+
+// Releasing upload #1 + flushing delivers V3 in follow-up upload #2
+releaseFirst();
+const ok = await flushBackgroundDriveSync();
+assert.equal(ok, true);
+assert.deepEqual(savedSnapshots, ["V2", "V3"]);
+assert.equal(hasPendingBackgroundDriveSync(), false);
+resetBackgroundDriveSync();
+console.log("BG_SYNC_COALESCE_QUEUE_OK");
+"""
+            proc = subprocess.run(
+                [node_bin, "--input-type=module"],
+                input=script,
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                msg=f"Background sync queue test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}",
+            )
+            self.assertIn("BG_SYNC_COALESCE_QUEUE_OK", proc.stdout)
 
 
 if __name__ == "__main__":

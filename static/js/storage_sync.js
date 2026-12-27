@@ -172,13 +172,311 @@ export function hideBlockingSaveOverlay() {
   $("#blocking-save-overlay")?.classList.add("hidden");
 }
 
+export const BG_DRIVE_SYNC_DEBOUNCE_MS = 5000;
+
+const bgSync = {
+  debounceTimer: null,
+  countdownTimer: null,
+  syncedHideTimer: null,
+  inFlightPromise: null,
+  queuedAfterInFlight: false,
+  syncRevision: 0,
+  lastSyncedRevision: 0,
+  lastEditAt: 0,
+  nextSyncAt: 0,
+  pendingCount: 0,
+  queuedDuringUploadCount: 0,
+  progressPct: 0,
+  status: "idle",
+  lastError: "",
+};
+
+/**
+ * Updates the desktop, mobile, and Item Detail sync status pills with the current background Drive queue state.
+ * @returns {void}
+ */
+export function renderBackgroundSyncStatus() {
+  const pills = [
+    { el: $("#bg-sync-pill"), compact: false },
+    { el: $("#mobile-bg-sync-pill"), compact: true },
+    { el: $("#pdp-sync-pill"), compact: true },
+  ];
+  const active = state.storageMode === "gdrive" && bgSync.status !== "idle";
+  for (const { el, compact } of pills) {
+    if (!el) continue;
+    el.classList.remove("is-pending", "is-syncing", "is-synced", "is-error");
+    if (!active) {
+      el.classList.add("hidden");
+      el.textContent = "";
+      el.disabled = false;
+      continue;
+    }
+    el.classList.remove("hidden");
+    if (bgSync.status === "pending") {
+      const secs = Math.max(1, Math.ceil((bgSync.nextSyncAt - Date.now()) / 1000));
+      el.classList.add("is-pending");
+      el.textContent = compact
+        ? `Sync in ${secs}s`
+        : `Pending sync (${bgSync.pendingCount}) · ${secs}s · Sync now`;
+      el.title = "Changes saved locally — click to sync to Google Drive now";
+      el.disabled = false;
+    } else if (bgSync.status === "syncing") {
+      el.classList.add("is-syncing");
+      if (bgSync.queuedAfterInFlight) {
+        el.textContent = compact
+          ? `Syncing (+${bgSync.queuedDuringUploadCount})`
+          : `Syncing… (+${bgSync.queuedDuringUploadCount} queued)`;
+        el.title = "Uploading current snapshot to Google Drive; newer edits are buffered for the next sync";
+      } else {
+        el.textContent = compact
+          ? "Syncing…"
+          : `Syncing… ${bgSync.progressPct > 0 ? `${bgSync.progressPct}%` : ""}`.trim();
+        el.title = "Uploading latest changes to Google Drive";
+      }
+      el.disabled = true;
+    } else if (bgSync.status === "synced") {
+      el.classList.add("is-synced");
+      el.textContent = compact ? "Synced" : "Synced to Drive";
+      el.title = "All changes are synced to Google Drive";
+      el.disabled = false;
+    } else if (bgSync.status === "error") {
+      el.classList.add("is-error");
+      el.textContent = compact ? "Retry Sync" : "Sync failed · Retry";
+      el.title = bgSync.lastError || "Google Drive sync failed — click to retry";
+      el.disabled = false;
+    }
+  }
+}
+
+/**
+ * Returns whether Google Drive has pending, in-flight, or failed background edits not yet confirmed.
+ * @returns {boolean} True when leaving the page could lose unconfirmed Google Drive updates.
+ */
+export function hasPendingBackgroundDriveSync() {
+  return Boolean(
+    state.storageMode === "gdrive" &&
+      (bgSync.status === "pending" ||
+        bgSync.status === "syncing" ||
+        bgSync.status === "error" ||
+        bgSync.syncRevision > bgSync.lastSyncedRevision)
+  );
+}
+
+/**
+ * Clears all background Drive sync timers and resets queue state to idle (used on sign-out).
+ * @returns {void}
+ */
+export function resetBackgroundDriveSync() {
+  if (bgSync.debounceTimer) clearTimeout(bgSync.debounceTimer);
+  if (bgSync.countdownTimer) clearInterval(bgSync.countdownTimer);
+  if (bgSync.syncedHideTimer) clearTimeout(bgSync.syncedHideTimer);
+  bgSync.debounceTimer = null;
+  bgSync.countdownTimer = null;
+  bgSync.syncedHideTimer = null;
+  bgSync.inFlightPromise = null;
+  bgSync.queuedAfterInFlight = false;
+  bgSync.syncRevision = 0;
+  bgSync.lastSyncedRevision = 0;
+  bgSync.lastEditAt = 0;
+  bgSync.nextSyncAt = 0;
+  bgSync.pendingCount = 0;
+  bgSync.queuedDuringUploadCount = 0;
+  bgSync.progressPct = 0;
+  bgSync.status = "idle";
+  bgSync.lastError = "";
+  renderBackgroundSyncStatus();
+}
+
+/**
+ * Starts the 1-second countdown UI ticker for a scheduled background Drive sync.
+ * @returns {void}
+ */
+function startBgSyncCountdown() {
+  if (bgSync.countdownTimer) clearInterval(bgSync.countdownTimer);
+  bgSync.countdownTimer = setInterval(() => {
+    if (bgSync.status !== "pending") {
+      clearInterval(bgSync.countdownTimer);
+      bgSync.countdownTimer = null;
+      return;
+    }
+    renderBackgroundSyncStatus();
+  }, 1000);
+}
+
+/**
+ * Executes a single-writer background Google Drive upload and coalesces any edits made while in flight.
+ * @returns {Promise<void>} Resolves when the active upload attempt settles.
+ */
+async function runBackgroundDriveUpload() {
+  if (bgSync.debounceTimer) {
+    clearTimeout(bgSync.debounceTimer);
+    bgSync.debounceTimer = null;
+  }
+  if (bgSync.countdownTimer) {
+    clearInterval(bgSync.countdownTimer);
+    bgSync.countdownTimer = null;
+  }
+  if (bgSync.inFlightPromise) return bgSync.inFlightPromise;
+  if (state.storageMode !== "gdrive" || !state.gdrive) return;
+
+  const snapshotRev = bgSync.syncRevision;
+  bgSync.status = "syncing";
+  bgSync.lastError = "";
+  bgSync.progressPct = 0;
+  bgSync.queuedAfterInFlight = false;
+  bgSync.queuedDuringUploadCount = 0;
+  renderBackgroundSyncStatus();
+
+  const task = state.gdrive.saveAll(
+    {
+      items: state.wardrobe,
+      outfits: state.outfits,
+      calendar_logs: state.calendarLogs,
+      settings: state.settings,
+    },
+    {
+      onProgress: ({ percent = 0, loaded = 0, total = 0 } = {}) => {
+        const pct = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : Math.min(99, Math.round(percent));
+        bgSync.progressPct = Math.max(0, pct);
+        renderBackgroundSyncStatus();
+      },
+    }
+  );
+  bgSync.inFlightPromise = task;
+
+  try {
+    await task;
+  } catch (err) {
+    bgSync.inFlightPromise = null;
+    bgSync.status = "error";
+    bgSync.lastError = err?.message || "Google Drive sync failed.";
+    renderBackgroundSyncStatus();
+    toast(`Google Drive sync paused: ${bgSync.lastError} Click "Retry" in the header to try again.`, true);
+    return;
+  }
+  bgSync.lastSyncedRevision = Math.max(bgSync.lastSyncedRevision, snapshotRev);
+  try {
+    updateStorageIndicators();
+  } catch {
+    // Non-fatal UI badge refresh error after successful Drive write
+  }
+  if (bgSync.syncRevision > snapshotRev || bgSync.queuedAfterInFlight) {
+    bgSync.inFlightPromise = null;
+    bgSync.queuedAfterInFlight = false;
+    bgSync.queuedDuringUploadCount = 0;
+    const remainingMs = Math.max(0, BG_DRIVE_SYNC_DEBOUNCE_MS - (Date.now() - bgSync.lastEditAt));
+    bgSync.status = "pending";
+    bgSync.nextSyncAt = Date.now() + remainingMs;
+    if (remainingMs > 0) {
+      startBgSyncCountdown();
+      bgSync.debounceTimer = setTimeout(() => {
+        runBackgroundDriveUpload();
+      }, remainingMs);
+    } else {
+      bgSync.debounceTimer = setTimeout(() => {
+        runBackgroundDriveUpload();
+      }, 0);
+    }
+    renderBackgroundSyncStatus();
+  } else {
+    bgSync.inFlightPromise = null;
+    bgSync.pendingCount = 0;
+    bgSync.queuedDuringUploadCount = 0;
+    bgSync.progressPct = 100;
+    bgSync.status = "synced";
+    renderBackgroundSyncStatus();
+    if (bgSync.syncedHideTimer) clearTimeout(bgSync.syncedHideTimer);
+    bgSync.syncedHideTimer = setTimeout(() => {
+      if (bgSync.status === "synced") {
+        bgSync.status = "idle";
+        renderBackgroundSyncStatus();
+      }
+    }, 4000);
+  }
+}
+
+/**
+ * Schedules a trailing debounced background Google Drive sync without disrupting any in-flight upload.
+ * @param {number} [delayMs=BG_DRIVE_SYNC_DEBOUNCE_MS] - Idle wait time in milliseconds before syncing.
+ * @returns {void}
+ */
+export function scheduleBackgroundDriveSync(delayMs = BG_DRIVE_SYNC_DEBOUNCE_MS) {
+  if (state.storageMode !== "gdrive" || !state.gdrive) return;
+  if (bgSync.syncedHideTimer) {
+    clearTimeout(bgSync.syncedHideTimer);
+    bgSync.syncedHideTimer = null;
+  }
+  bgSync.syncRevision += 1;
+  bgSync.lastEditAt = Date.now();
+
+  if (bgSync.inFlightPromise) {
+    bgSync.queuedAfterInFlight = true;
+    bgSync.queuedDuringUploadCount += 1;
+    bgSync.pendingCount += 1;
+    renderBackgroundSyncStatus();
+    return;
+  }
+
+  bgSync.status = "pending";
+  bgSync.lastError = "";
+  bgSync.pendingCount += 1;
+  if (bgSync.debounceTimer) clearTimeout(bgSync.debounceTimer);
+  const wait = Math.max(0, Number(delayMs) || 0);
+  bgSync.nextSyncAt = Date.now() + wait;
+  startBgSyncCountdown();
+  bgSync.debounceTimer = setTimeout(() => {
+    runBackgroundDriveUpload();
+  }, wait);
+  renderBackgroundSyncStatus();
+}
+
+/**
+ * Immediately flushes all pending or failed background Google Drive edits until synced or errored.
+ * @returns {Promise<boolean>} True when Drive is fully caught up, false if an error occurred.
+ */
+export async function flushBackgroundDriveSync() {
+  if (state.storageMode !== "gdrive" || !state.gdrive) return true;
+  if (bgSync.debounceTimer) {
+    clearTimeout(bgSync.debounceTimer);
+    bgSync.debounceTimer = null;
+  }
+  if (bgSync.countdownTimer) {
+    clearInterval(bgSync.countdownTimer);
+    bgSync.countdownTimer = null;
+  }
+  while (
+    bgSync.inFlightPromise ||
+    bgSync.syncRevision > bgSync.lastSyncedRevision ||
+    bgSync.status === "error" ||
+    bgSync.status === "pending"
+  ) {
+    if (bgSync.inFlightPromise) {
+      await bgSync.inFlightPromise.catch(() => {});
+      continue;
+    }
+    await runBackgroundDriveUpload();
+    if (bgSync.status === "error") return false;
+    if (bgSync.syncRevision <= bgSync.lastSyncedRevision) break;
+  }
+  return bgSync.status !== "error";
+}
+
 /**
  * Persists the entire application dataset (settings, wardrobe, outfits, calendar logs) to the active storage backend.
- * @param {Object} [options={}] - Optional sync options (e.g., `onProgress` for Google Drive).
+ * @param {Object} [options={}] - Optional sync options (e.g., `onUploadProgress` for Google Drive).
  * @returns {Promise<void>}
  */
 export async function persistAll(options = {}) {
   if (state.storageMode === "gdrive" && state.gdrive) {
+    if (bgSync.debounceTimer) {
+      clearTimeout(bgSync.debounceTimer);
+      bgSync.debounceTimer = null;
+    }
+    if (bgSync.countdownTimer) {
+      clearInterval(bgSync.countdownTimer);
+      bgSync.countdownTimer = null;
+    }
+    const revAtStart = bgSync.syncRevision;
     await state.gdrive.saveAll(
       {
         items: state.wardrobe,
@@ -190,6 +488,13 @@ export async function persistAll(options = {}) {
         onProgress: typeof options?.onUploadProgress === "function" ? options.onUploadProgress : null,
       }
     );
+    bgSync.lastSyncedRevision = Math.max(bgSync.lastSyncedRevision, revAtStart);
+    if (bgSync.syncRevision <= bgSync.lastSyncedRevision && !bgSync.inFlightPromise) {
+      bgSync.pendingCount = 0;
+      bgSync.queuedDuringUploadCount = 0;
+      bgSync.status = "synced";
+      renderBackgroundSyncStatus();
+    }
     updateStorageIndicators();
   } else {
     await LocalBrowserStore.replaceAll({
@@ -261,6 +566,10 @@ export async function persistItem(item, options = {}) {
     state.wardrobe[idx] = normalized;
   } else {
     state.wardrobe.unshift(normalized);
+  }
+  if (options?.background && state.storageMode === "gdrive" && state.gdrive) {
+    scheduleBackgroundDriveSync();
+    return;
   }
   try {
     if (state.storageMode === "gdrive") {
@@ -793,27 +1102,36 @@ export function updateStorageIndicators() {
   const mobileBadge = $("#mobile-storage-badge");
 
   if (isDrive) {
-    sidePill.textContent = "Google Drive · Cloud";
-    sidePill.classList.remove("is-guest");
-    mobileBadge.textContent = "Cloud";
+    if (sidePill) {
+      sidePill.textContent = "Google Drive · Cloud";
+      sidePill.classList.remove("is-guest");
+    }
+    if (mobileBadge) mobileBadge.textContent = "Cloud";
   } else if (isGuest) {
-    sidePill.textContent = "Guest · Local Only (No Cloud)";
-    sidePill.classList.add("is-guest");
-    mobileBadge.textContent = "Guest Local";
+    if (sidePill) {
+      sidePill.textContent = "Guest · Local Only (No Cloud)";
+      sidePill.classList.add("is-guest");
+    }
+    if (mobileBadge) mobileBadge.textContent = "Guest Local";
   } else {
-    sidePill.textContent = "Local Browser · 0B on server";
-    sidePill.classList.remove("is-guest");
-    mobileBadge.textContent = "Local";
+    if (sidePill) {
+      sidePill.textContent = "Local Browser · 0B on server";
+      sidePill.classList.remove("is-guest");
+    }
+    if (mobileBadge) mobileBadge.textContent = "Local";
   }
 
-  $("#wardrobe-storage-label").textContent = isDrive
-    ? `your Google Drive (${state.settings.email || "synced"})`
-    : isGuest
-    ? "this browser only (Guest — sign in for cloud storage)"
-    : "this browser's IndexedDB";
+  const labelEl = $("#wardrobe-storage-label");
+  if (labelEl) {
+    labelEl.textContent = isDrive
+      ? `your Google Drive (${state.settings.email || "synced"})`
+      : isGuest
+      ? "this browser only (Guest — sign in for cloud storage)"
+      : "this browser's IndexedDB";
+  }
 
-  $("#gdrive-upgrade-box").classList.toggle("hidden", isDrive || isGuest);
-  $("#gdrive-connected-box").classList.toggle("hidden", !isDrive);
+  $("#gdrive-upgrade-box")?.classList.toggle("hidden", isDrive || isGuest);
+  $("#gdrive-connected-box")?.classList.toggle("hidden", !isDrive);
   const renameDriveBtn = $("#rename-gdrive-to-tanuki-btn");
   if (renameDriveBtn) {
     renameDriveBtn.classList.toggle("hidden", !(isDrive && state.gdrive?.hasLegacyNames));
@@ -825,11 +1143,14 @@ export function updateStorageIndicators() {
   const syncedNote = state.gdrive?.lastSyncedAt
     ? ` Last synced: ${new Date(state.gdrive.lastSyncedAt).toLocaleTimeString()}.`
     : "";
-  $("#storage-detail-box").innerHTML = isDrive
-    ? `<strong>Google Drive Sync Active</strong> (${esc(state.settings.email || state.settings.name)}). Your closet lives in <code>${esc(drivePath)}</code> on your Drive.${esc(syncedNote)} <strong>Zero photos or wardrobe data are stored on our website server.</strong>`
-    : isGuest
-    ? `<strong>⚠️ Guest Mode (Local Browser Only):</strong> Your ${state.wardrobe.length} pieces and ${state.outfits.length} saved looks are stored <strong>only in this browser</strong>. Clearing browser data or switching devices will lose access — click <strong>Switch Storage / Sign Out</strong> below to sign in with an allowlisted account for Google Drive cloud storage.`
-    : `<strong>Local Browser Storage (IndexedDB) Active.</strong> All ${state.wardrobe.length} pieces and ${state.outfits.length} saved looks are stored only on this device. <strong>Zero photos or wardrobe data are stored on our website server.</strong>`;
+  const detailBox = $("#storage-detail-box");
+  if (detailBox) {
+    detailBox.innerHTML = isDrive
+      ? `<strong>Google Drive Sync Active</strong> (${esc(state.settings.email || state.settings.name)}). Your closet lives in <code>${esc(drivePath)}</code> on your Drive.${esc(syncedNote)} <strong>Zero photos or wardrobe data are stored on our website server.</strong>`
+      : isGuest
+      ? `<strong>⚠️ Guest Mode (Local Browser Only):</strong> Your ${state.wardrobe.length} pieces and ${state.outfits.length} saved looks are stored <strong>only in this browser</strong>. Clearing browser data or switching devices will lose access — click <strong>Switch Storage / Sign Out</strong> below to sign in with an allowlisted account for Google Drive cloud storage.`
+      : `<strong>Local Browser Storage (IndexedDB) Active.</strong> All ${state.wardrobe.length} pieces and ${state.outfits.length} saved looks are stored only on this device. <strong>Zero photos or wardrobe data are stored on our website server.</strong>`;
+  }
 }
 
 /**
