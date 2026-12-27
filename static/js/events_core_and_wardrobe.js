@@ -1457,7 +1457,7 @@ export function bindCoreAndWardrobeEvents() {
   $("#edit-item-form")?.addEventListener("change", handleInlineEditFormChange);
 
   $("#pdp-discard-btn")?.addEventListener("click", () => {
-    if (!state.editingItemId) return;
+    if (state.blockingSaveActive || !state.editingItemId) return;
     openItemModal(state.editingItemId, { preserveNav: true });
     toast("Changes discarded.");
   });
@@ -1859,63 +1859,103 @@ export function bindCoreAndWardrobeEvents() {
   // Edit garment save
   $("#edit-item-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.blockingSaveActive) return;
     const id = $("#edit-id").value;
     const existing = state.wardrobe.find((i) => i.id === id);
     if (!existing) return;
 
-    const cat = $("#edit-category").value;
-    let subcat = $("#edit-subcategory").value;
-    if (subcat === "__new__") {
-      const customVal = $("#edit-new-subcat-input").value.trim();
-      subcat = (await registerCustomSubcategory(cat, customVal)) || getSubcategoriesForCategory(cat)[0];
+    const saveBtn = $("#pdp-save-btn");
+    const discardBtn = $("#pdp-discard-btn");
+    const prevBtn = $("#pdp-prev-btn");
+    const nextBtn = $("#pdp-next-btn");
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saving…";
     }
+    if (discardBtn) discardBtn.disabled = true;
+    if (prevBtn) prevBtn.disabled = true;
+    if (nextBtn) nextBtn.disabled = true;
 
-    const colors = normalizeItemColors({ colors: state.editColors });
-    const rawLayerRole = cat === "tops" ? String($("#edit-layer-role")?.value || "").trim().toLowerCase() : "";
-    const updated = {
-      ...existing,
-      name: $("#edit-name").value.trim(),
-      brand: $("#edit-brand").value.trim(),
-      category: cat,
-      subcategory: subcat,
-      colors,
-      primary_hex: colors[0].hex,
-      primary_color: colors[0].name,
-      pattern: $("#edit-pattern").value.trim(),
-      fabric: $("#edit-fabric").value.trim() || getDefaultMaterial(cat),
-      fit: categoryUsesFit(cat) ? $("#edit-fit").value : "",
-      layer_role: rawLayerRole,
-      formality: Number($("#edit-formality").value),
-      temp_min_f: inputTempToF($("#edit-tmin").value),
-      temp_max_f: inputTempToF($("#edit-tmax").value),
-      seasons: $$("#edit-seasons input:checked").map((c) => c.value),
-      weather_tags: $$("#edit-weather-tags input:checked").map((c) => c.value),
-      style_tags: $("#edit-style-tags").value.split(",").map((s) => s.trim()).filter(Boolean),
-      notes: $("#edit-notes").value.trim(),
-      front_photo_quality: existing.front_photo_quality
-        ? syncPhotoQualityFlags(existing.front_photo_quality, {
-            category: cat,
-            hasBack: Boolean(existing.back_image_data),
-          })
-        : null,
-      manually_edited: true,
-      schema_version: CURRENT_SCHEMA_VERSION,
-      metadata_version: CURRENT_METADATA_VERSION,
-      updated_at: new Date().toISOString(),
-    };
-    if (rawLayerRole || cat !== "tops") {
-      delete updated.is_base_layer;
+    showBlockingSaveOverlay({
+      title: "Saving piece changes…",
+      status: state.storageMode === "gdrive"
+        ? "Syncing updates to Google Drive…"
+        : "Updating browser storage…",
+      note: "Please wait — navigation is paused until saving finishes.",
+      progress: 12,
+    });
+
+    try {
+      const cat = $("#edit-category").value;
+      let subcat = $("#edit-subcategory").value;
+      if (subcat === "__new__") {
+        const customVal = $("#edit-new-subcat-input").value.trim();
+        subcat = (await registerCustomSubcategory(cat, customVal)) || getSubcategoriesForCategory(cat)[0];
+      }
+
+      const colors = normalizeItemColors({ colors: state.editColors });
+      const rawLayerRole = cat === "tops" ? String($("#edit-layer-role")?.value || "").trim().toLowerCase() : "";
+      const updated = {
+        ...existing,
+        name: $("#edit-name").value.trim(),
+        brand: $("#edit-brand").value.trim(),
+        category: cat,
+        subcategory: subcat,
+        colors,
+        primary_hex: colors[0].hex,
+        primary_color: colors[0].name,
+        pattern: $("#edit-pattern").value.trim(),
+        fabric: $("#edit-fabric").value.trim() || getDefaultMaterial(cat),
+        fit: categoryUsesFit(cat) ? $("#edit-fit").value : "",
+        layer_role: rawLayerRole,
+        formality: Number($("#edit-formality").value),
+        temp_min_f: inputTempToF($("#edit-tmin").value),
+        temp_max_f: inputTempToF($("#edit-tmax").value),
+        seasons: $$("#edit-seasons input:checked").map((c) => c.value),
+        weather_tags: $$("#edit-weather-tags input:checked").map((c) => c.value),
+        style_tags: $("#edit-style-tags").value.split(",").map((s) => s.trim()).filter(Boolean),
+        notes: $("#edit-notes").value.trim(),
+        front_photo_quality: existing.front_photo_quality
+          ? syncPhotoQualityFlags(existing.front_photo_quality, {
+              category: cat,
+              hasBack: Boolean(existing.back_image_data),
+            })
+          : null,
+        manually_edited: true,
+        schema_version: CURRENT_SCHEMA_VERSION,
+        metadata_version: CURRENT_METADATA_VERSION,
+        updated_at: new Date().toISOString(),
+      };
+      if (rawLayerRole || cat !== "tops") {
+        delete updated.is_base_layer;
+      }
+      await persistItem(updated, {
+        onUploadProgress: createDriveProgressReporter(15, 82, "Saving changes to Google Drive"),
+      });
+      updateBlockingSaveOverlay({ status: "Changes saved!", progress: 100, confirming: false });
+      if (state.editingItemId === id) {
+        $$("#pdp-details-list .pdp-detail-row, #pdp-summary-header .pdp-inline-field-row").forEach((row) =>
+          row.classList.remove("is-rescan-changed")
+        );
+        setItemModalDirty(false);
+        renderPdpSummary(updated);
+      }
+      renderWardrobe();
+      renderStats();
+      updateStorageIndicators();
+      toast("Piece details saved.");
+    } catch (err) {
+      toast(err?.message || "Could not save piece details.", true);
+    } finally {
+      hideBlockingSaveOverlay();
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save Changes";
+      }
+      if (discardBtn) discardBtn.disabled = false;
+      if (prevBtn) prevBtn.disabled = false;
+      if (nextBtn) nextBtn.disabled = false;
     }
-    await persistItem(updated);
-    $$("#pdp-details-list .pdp-detail-row, #pdp-summary-header .pdp-inline-field-row").forEach((row) =>
-      row.classList.remove("is-rescan-changed")
-    );
-    setItemModalDirty(false);
-    renderPdpSummary(updated);
-    renderWardrobe();
-    renderStats();
-    updateStorageIndicators();
-    toast("Piece details saved.");
   });
 
   /**
@@ -1953,7 +1993,7 @@ export function bindCoreAndWardrobeEvents() {
     const rescanBtn = $("#rescan-item-btn");
     const bannerBtn = $("#pdp-photo-rescan-btn");
     const bannerEl = $("#pdp-photo-rescan-banner");
-    if (rescanBtn?.disabled) return;
+    if (state.blockingSaveActive || rescanBtn?.disabled) return;
     if (rescanBtn) {
       rescanBtn.disabled = true;
       rescanBtn.textContent = "↻ Re-scanning...";
@@ -1962,6 +2002,12 @@ export function bindCoreAndWardrobeEvents() {
       bannerBtn.disabled = true;
       bannerBtn.textContent = "↻ Re-scanning...";
     }
+    showBlockingSaveOverlay({
+      title: isGeminiAiActive() ? "Running AI re-scan…" : "Running Basic re-scan…",
+      status: "Analyzing garment photo…",
+      note: "Please wait — navigation is paused until the re-scan finishes.",
+      progress: 15,
+    });
     try {
       const isRasterFront = (item.image_data || "").startsWith("data:image/") && !item.image_data.startsWith("data:image/svg");
       const isRasterBack = (item.back_image_data || "").startsWith("data:image/") && !item.back_image_data.startsWith("data:image/svg");
@@ -1973,6 +2019,7 @@ export function bindCoreAndWardrobeEvents() {
       const combinedHint = [$("#edit-name").value.trim(), String(extraHint || "").trim()]
         .filter(Boolean)
         .join(" — ");
+      updateBlockingSaveOverlay({ status: "Waiting for scan results…", progress: 35, confirming: true });
       const res = await api("/api/analyze", {
         method: "POST",
         body: JSON.stringify({
@@ -1986,6 +2033,7 @@ export function bindCoreAndWardrobeEvents() {
           ...getAiPayload(),
         }),
       });
+      if (state.editingItemId !== id) return;
       const a = res.analysis || {};
       if (res.quota) applyQuotaUpdate(res.quota);
       if (a.quality_ok === false) {
@@ -2065,7 +2113,15 @@ export function bindCoreAndWardrobeEvents() {
         metadata_version: CURRENT_METADATA_VERSION,
         updated_at: new Date().toISOString(),
       };
-      await persistItem(updatedQualityItem);
+      updateBlockingSaveOverlay({
+        status: state.storageMode === "gdrive" ? "Saving photo quality to Google Drive…" : "Updating photo quality…",
+        progress: 70,
+        confirming: false,
+      });
+      await persistItem(updatedQualityItem, {
+        onUploadProgress: createDriveProgressReporter(70, 26, "Saving photo quality to Google Drive"),
+      });
+      updateBlockingSaveOverlay({ status: "Re-scan ready for review!", progress: 100, confirming: false });
       hidePdpPhotoRescanBanner();
       if (state.editingItemId === id) {
         setItemModalDirty(true, "rescan");
@@ -2083,6 +2139,7 @@ export function bindCoreAndWardrobeEvents() {
     } catch (err) {
       toast(err.message, true);
     } finally {
+      hideBlockingSaveOverlay();
       if (rescanBtn) {
         rescanBtn.disabled = false;
         rescanBtn.textContent = isGeminiAiActive() ? "↻ Re-scan with AI" : "↻ Re-scan (Basic Scan)";
@@ -2112,6 +2169,7 @@ export function bindCoreAndWardrobeEvents() {
   });
 
   async function adjustEditWearCount(delta) {
+    if (state.blockingSaveActive) return;
     const id = $("#edit-id").value;
     const item = state.wardrobe.find((i) => i.id === id);
     if (!item) return;
@@ -2120,9 +2178,11 @@ export function bindCoreAndWardrobeEvents() {
     if (next === prev) return;
     const updated = { ...item, wear_count: next, updated_at: new Date().toISOString() };
     await persistItem(updated);
-    $("#edit-wear-count").textContent = updated.wear_count;
-    if ($("#wear-dec-btn")) $("#wear-dec-btn").disabled = updated.wear_count <= 0;
-    renderPdpSummary(updated);
+    if (state.editingItemId === id) {
+      $("#edit-wear-count").textContent = updated.wear_count;
+      if ($("#wear-dec-btn")) $("#wear-dec-btn").disabled = updated.wear_count <= 0;
+      renderPdpSummary(updated);
+    }
     renderWardrobe();
     renderStats();
     toast(delta > 0 ? "Wear logged!" : "Wear removed.");

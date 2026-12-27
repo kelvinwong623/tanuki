@@ -104,6 +104,7 @@ export function setSettingsTab(tab) {
  * @returns {void}
  */
 export function switchView(viewName) {
+  if (state.blockingSaveActive) return;
   if (state.activeView === "wardrobe" && viewName !== "wardrobe" && state.wardrobeBackViewIds?.size) {
     state.wardrobeBackViewIds.clear();
   }

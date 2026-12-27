@@ -48,6 +48,7 @@ export function openModal(id) {
  * @returns {void}
  */
 export function closeModal(id) {
+  if (state.blockingSaveActive) return;
   if (id === "gemini-key-modal" && state.verifyingGeminiKey) return;
   if (id === "item-modal") {
     state.editingItemId = null;
@@ -108,6 +109,7 @@ export function syncItemModalNavUI() {
  * @returns {void}
  */
 export function stepItemModal(delta) {
+  if (state.blockingSaveActive) return;
   const ids = Array.isArray(state.itemModalNavIds) ? state.itemModalNavIds : [];
   if (ids.length <= 1) return;
   if (
@@ -682,6 +684,7 @@ export function hidePdpPhotoRescanBanner() {
  * @returns {void}
  */
 export function openItemModal(itemId, options = {}) {
+  if (state.blockingSaveActive) return;
   const item = state.wardrobe.find((i) => i.id === itemId);
   if (!item) return;
 

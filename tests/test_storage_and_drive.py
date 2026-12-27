@@ -909,6 +909,45 @@ console.log("STORAGE_AND_TOP_UTILS_OK");
         ):
             self.assertIn(css_hook, css)
 
+    def test_item_modal_save_and_rescan_lock_navigation_and_guard_state(self) -> None:
+        """Verify saving or re-scanning an item blocks navigation and prevents cross-item state pollution."""
+        item_modal_js = (ROOT / "static" / "js" / "item_modal.js").read_text(encoding="utf-8")
+        wardrobe_js = (ROOT / "static" / "js" / "wardrobe_view.js").read_text(encoding="utf-8")
+        events_js = (ROOT / "static" / "js" / "events_core_and_wardrobe.js").read_text(encoding="utf-8")
+
+        for fn_name in ("export function closeModal(", "export function stepItemModal(", "export function openItemModal("):
+            start = item_modal_js.index(fn_name)
+            snippet = item_modal_js[start : start + 180]
+            self.assertIn("if (state.blockingSaveActive) return;", snippet, msg=f"Missing save lock in {fn_name}")
+
+        sw_start = wardrobe_js.index("export function switchView(")
+        self.assertIn("if (state.blockingSaveActive) return;", wardrobe_js[sw_start : sw_start + 160])
+
+        submit_start = events_js.index('$("#edit-item-form").addEventListener("submit"')
+        submit_end = events_js.index("function snapshotInlineEditValues()", submit_start)
+        submit_body = events_js[submit_start:submit_end]
+        for token in (
+            "if (state.blockingSaveActive) return;",
+            "showBlockingSaveOverlay(",
+            "createDriveProgressReporter(15, 82",
+            "updateBlockingSaveOverlay(",
+            "if (state.editingItemId === id)",
+            "setItemModalDirty(false)",
+            "hideBlockingSaveOverlay()",
+        ):
+            self.assertIn(token, submit_body)
+
+        rescan_start = events_js.index("async function rescanOpenEditItem(")
+        rescan_end = events_js.index('$("#rescan-item-btn")?.addEventListener', rescan_start)
+        rescan_body = events_js[rescan_start:rescan_end]
+        for token in (
+            "if (state.blockingSaveActive || rescanBtn?.disabled) return;",
+            "showBlockingSaveOverlay(",
+            "if (state.editingItemId !== id) return;",
+            "hideBlockingSaveOverlay()",
+        ):
+            self.assertIn(token, rescan_body)
+
 
 if __name__ == "__main__":
     unittest.main()
