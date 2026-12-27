@@ -1663,7 +1663,7 @@ try {{
     const parts = bodyObj?.contents?.[0]?.parts || [];
     capturedParts.push(parts);
     const txt = String(parts[0]?.text || "");
-    if (txt.includes("Turn 1 of 2 — Candidate Shortlist")) {{
+    if (txt.includes("beginning Turn 1 of a multi-turn outfit-building session")) {{
       return new Response(JSON.stringify({{
         candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{
           item_ids: ["ghost-id", "hd-1", "ls-1"],
@@ -1749,6 +1749,73 @@ try {{
   assert.equal(rBoth.used_garment_vision, true);
   assert.equal(capturedParts[0].length, 3); // text + user photo + 1 sheet
   assert.ok(capturedParts[0][0].text.includes("Image 1 is the user's optional reference photo"));
+
+  // Dynamic shortlist wording (no fixed 12), exclude_item_ids, and need_more_items 0-charge Round 1 parity
+  capturedParts.length = 0;
+  const origFetchRetry = globalThis.fetch;
+  let callIdx = 0;
+  globalThis.fetch = async (url, init = {{}}) => {{
+    const body = JSON.parse(init.body || "{{}}");
+    capturedParts.push(body.contents?.[0]?.parts || []);
+    callIdx += 1;
+    if (callIdx === 1) {{
+      return new Response(JSON.stringify({{
+        candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{ item_ids: ["ls-1", "out-zip", "b-1", "s-1"], shortlist_note: "Flexible pick." }}) }}] }} }}],
+      }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+    }}
+    return new Response(JSON.stringify({{
+      candidates: [{{ content: {{ parts: [{{ text: JSON.stringify({{
+        need_more_items: true,
+        reject_item_ids: ["out-zip"],
+        requested_item_ids: ["out-coat"],
+        request_reason: "High-neck zip clashes with hoodie.",
+        outfits: [],
+      }}) }}] }} }}],
+    }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+  }};
+  const rExcl = await onRequest({{
+    request: new Request("https://example.test/api/recommend-shortlist", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Tanuki-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{ wardrobe, occasion: "Casual Coffee", temp_f: 52, condition: "cloudy", exclude_item_ids: ["out-zip"] }}),
+    }}),
+    env,
+  }});
+  const jExcl = await rExcl.json();
+  assert.ok(capturedParts[0][0].text.includes("You are a personal fashion stylist"));
+  assert.ok(capturedParts[0][0].text.includes("no fixed minimum count"));
+  assert.ok(!capturedParts[0][0].text.includes("Target 12-"));
+  assert.ok(!jExcl.shortlist_item_ids.includes("out-zip"));
+
+  const preScans = jExcl.quota.scans_used;
+  const rRetry = await onRequest({{
+    request: new Request("https://example.test/api/recommend", {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json", "X-Tanuki-User-Email": "paid@example.test" }},
+      body: JSON.stringify({{
+        wardrobe,
+        occasion: "Casual Coffee",
+        temp_f: 52,
+        condition: "cloudy",
+        limit: 1,
+        shortlist_item_ids: ["ls-1", "hd-1", "b-1", "out-zip", "s-1"],
+        visual_sheets: [TINY_URL],
+        visual_item_map: sheetMap,
+        visual_round: 1,
+        allow_more_items: true,
+      }}),
+    }}),
+    env,
+  }});
+  const jRetry = await rRetry.json();
+  assert.equal(rRetry.status, 200);
+  assert.equal(jRetry.need_more_items, true);
+  assert.deepEqual(jRetry.reject_item_ids, ["out-zip"]);
+  assert.deepEqual(jRetry.requested_item_ids, ["out-coat"]);
+  assert.equal(jRetry.quota.scans_used, preScans);
+  assert.ok(capturedParts[1][0].text.includes("You are a personal fashion stylist completing visual curation"));
+  assert.ok(capturedParts[1][0].text.includes("OtherAvailableClosetIDs"));
+  globalThis.fetch = origFetchRetry;
 }} finally {{
   globalThis.fetch = origFetch;
 }}

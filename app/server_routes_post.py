@@ -755,13 +755,15 @@ def handle_post_request(handler: Any) -> None:
                 safe_limit = max(1, min(10, int(round(float(raw_limit))))) if raw_limit not in (None, "") else 3
             except (TypeError, ValueError):
                 safe_limit = 3
-            raw_max = body.get("max_items", 18)
+            raw_max = body.get("max_items", 36)
             try:
-                safe_max_items = max(6, min(24, int(round(float(raw_max))))) if raw_max not in (None, "") else 18
+                safe_max_items = max(6, min(36, int(round(float(raw_max))))) if raw_max not in (None, "") else 36
             except (TypeError, ValueError):
-                safe_max_items = 18
+                safe_max_items = 36
             raw_excl = body.get("exclude_signatures")
             exclude_signatures = [str(s) for s in raw_excl] if isinstance(raw_excl, list) else []
+            raw_excl_ids = body.get("exclude_item_ids")
+            exclude_item_ids = [str(s) for s in raw_excl_ids] if isinstance(raw_excl_ids, list) else []
             raw_tf = body.get("target_formality")
             target_formality: Optional[float] = None
             if raw_tf not in (None, "") and not isinstance(raw_tf, bool):
@@ -787,6 +789,7 @@ def handle_post_request(handler: Any) -> None:
                 claude_api_key=eff_keys["claude_api_key"],
                 about_me=body.get("about_me") if isinstance(body.get("about_me"), dict) else None,
                 exclude_signatures=exclude_signatures,
+                exclude_item_ids_override=exclude_item_ids,
                 target_formality=target_formality,
                 refinement_feedback=refinement_feedback,
                 max_items=safe_max_items,
@@ -839,6 +842,12 @@ def handle_post_request(handler: Any) -> None:
             visual_sheets = raw_sheets if isinstance(raw_sheets, list) else None
             raw_map = body.get("visual_item_map")
             visual_item_map = raw_map if isinstance(raw_map, (list, dict)) else None
+            raw_round = body.get("visual_round", 1)
+            try:
+                safe_visual_round = max(1, min(2, int(round(float(raw_round))))) if raw_round not in (None, "") else 1
+            except (TypeError, ValueError):
+                safe_visual_round = 1
+            allow_more_items = bool(body.get("allow_more_items", True))
             result = rec_fn(
                 wardrobe=wardrobe,
                 occasion=str(body.get("occasion", "")),
@@ -860,12 +869,18 @@ def handle_post_request(handler: Any) -> None:
                 shortlist_item_ids=shortlist_item_ids,
                 visual_sheets=visual_sheets,
                 visual_item_map=visual_item_map,
+                visual_round=safe_visual_round,
+                allow_more_items=allow_more_items,
             )
             if eff_keys["using_owner_key"]:
                 result = _redact_secrets(result, server_secret_list)
-            result["quota"] = _apply_vision_usage_tracking(
-                result, eff_keys, access, source_key="ai_source", charge_when_no_warning=bool(wardrobe)
-            )
+            if result.get("need_more_items"):
+                # Follow-up request for fresh replacement photos does not charge a second scan.
+                result["quota"] = get_user_usage(access["email"], access)
+            else:
+                result["quota"] = _apply_vision_usage_tracking(
+                    result, eff_keys, access, source_key="ai_source", charge_when_no_warning=bool(wardrobe)
+                )
             handler._send_json(200, result)
             return
 

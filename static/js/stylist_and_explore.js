@@ -600,6 +600,58 @@ function createStylistProgressController({
       delete measured.curate;
       renderCard();
     },
+    /** Extends the live progress card with a Round 2 replacement pass when Turn 2 requests fresh pieces. */
+    insertFollowupStages({ reason = "", rejectedCount = 0 } = {}) {
+      if (stopped) return;
+      if (activeStageKey && !measured[activeStageKey]) {
+        measured[activeStageKey] = Math.max(1, Date.now() - stageStartedAt);
+      }
+      fallbackNote = reason
+        ? `AI asked for different pieces: ${reason}`
+        : rejectedCount > 0
+        ? `AI swapped out ${rejectedCount} clashing piece${rejectedCount === 1 ? "" : "s"} and asked for fresh options.`
+        : "AI requested additional closet options for a better visual match.";
+      stages = [
+        {
+          key: "shortlist",
+          label: "Turn 1 · Shortlisting closet",
+          subtitle: "Initial metadata shortlist completed.",
+          btnLabel: "Turn 1/2…",
+        },
+        {
+          key: "sheets",
+          label: "Packing Round 1 photos",
+          subtitle: "First contact sheets sent for visual review.",
+          btnLabel: "Packing…",
+        },
+        {
+          key: "curate",
+          label: "Visual check · Round 1",
+          subtitle: "AI reviewed Round 1 and asked for better options.",
+          btnLabel: "Checking…",
+        },
+        {
+          key: "followup_sheets",
+          label: "Packing replacement photos",
+          subtitle: "Preparing fresh contact sheets for requested pieces.",
+          btnLabel: "Repacking…",
+        },
+        {
+          key: "followup_curate",
+          label: "Final visual curation",
+          subtitle: "Reviewing replacement photos to finalize outfits.",
+          btnLabel: "Finalizing…",
+        },
+      ];
+      stageDurationsMs = {
+        ...stageDurationsMs,
+        followup_sheets: 1100,
+        followup_curate: stageDurationsMs.curate || 6500,
+      };
+      activeStageKey = "followup_sheets";
+      stageStartedAt = Date.now();
+      renderCard();
+    },
     /** Clears the timer interval and optionally saves measured stage timings via EMA. */
     stop({ save = true } = {}) {
       if (stopped) return;
@@ -614,6 +666,51 @@ function createStylistProgressController({
       }
     },
   };
+}
+
+/**
+ * Builds the Round 2 replacement shortlist after Turn 2 returns `need_more_items: true`.
+ * Drops all AI-rejected IDs, prioritizes AI-requested IDs and any backup Turn 1 IDs,
+ * retains non-rejected Round 1 pieces so the AI can finish complete outfits, and caps
+ * output strictly at `maxItems` (default 36 = 4 contact sheets × 9 tiles).
+ * @param {Object} params - Shortlist merge inputs.
+ * @param {Array<Record<string, any>>} params.wardrobe - Full active wardrobe list.
+ * @param {string[]} [params.firstIds=[]] - Item IDs shown in Round 1.
+ * @param {string[]} [params.rejectIds=[]] - Item IDs visually rejected by the AI.
+ * @param {string[]} [params.requestedIds=[]] - Replacement item IDs explicitly requested by the AI.
+ * @param {string[]} [params.extraIds=[]] - Optional backup IDs from a fresh `/api/recommend-shortlist` call.
+ * @param {number} [params.maxItems=36] - Maximum items to pass into Round 2 visual sheets.
+ * @returns {string[]} Deduplicated valid garment IDs for Round 2 visual inspection.
+ */
+export function selectRound2ShortlistItems({
+  wardrobe = [],
+  firstIds = [],
+  rejectIds = [],
+  requestedIds = [],
+  extraIds = [],
+  maxItems = 36,
+} = {}) {
+  const validIds = new Set(
+    (Array.isArray(wardrobe) ? wardrobe : [])
+      .map((it) => String(it?.id || "").trim())
+      .filter(Boolean)
+  );
+  const rejectedSet = new Set(
+    (Array.isArray(rejectIds) ? rejectIds : []).map((id) => String(id || "").trim()).filter(Boolean)
+  );
+  const cap = Math.max(6, Math.min(36, Math.round(Number(maxItems) || 36)));
+  const out = [];
+  const seen = new Set();
+  const pushValid = (rawId) => {
+    const id = String(rawId || "").trim();
+    if (!id || !validIds.has(id) || rejectedSet.has(id) || seen.has(id) || out.length >= cap) return;
+    seen.add(id);
+    out.push(id);
+  };
+  for (const id of requestedIds || []) pushValid(id);
+  for (const id of extraIds || []) pushValid(id);
+  for (const id of firstIds || []) pushValid(id);
+  return out;
 }
 
 /**
@@ -684,7 +781,7 @@ async function requestStylistRecommendations({ payloadBase, progress = null, onP
     try {
       shortlistRes = await api("/api/recommend-shortlist", {
         method: "POST",
-        body: JSON.stringify({ ...payloadBase, max_items: 18 }),
+        body: JSON.stringify({ ...payloadBase, max_items: 36 }),
       });
     } catch {
       shortlistRes = null;
@@ -727,12 +824,86 @@ async function requestStylistRecommendations({ payloadBase, progress = null, onP
           shortlist_item_ids: ids,
           visual_sheets: sheets,
           visual_item_map: itemMap,
+          visual_round: 1,
+          allow_more_items: true,
         }),
       });
       if (progress) progress.finishStage("curate");
+
+      if (data?.need_more_items && !data?.quota_exceeded) {
+        const rejectIds = Array.isArray(data.reject_item_ids) ? data.reject_item_ids : [];
+        const requestedIds = Array.isArray(data.requested_item_ids) ? data.requested_item_ids : [];
+        let extraIds = [];
+        if (requestedIds.length < 4) {
+          try {
+            const excludeIds = [...new Set([...rejectIds, ...ids].map((x) => String(x || "").trim()).filter(Boolean))];
+            const backupRes = await api("/api/recommend-shortlist", {
+              method: "POST",
+              body: JSON.stringify({
+                ...payloadBase,
+                exclude_item_ids: excludeIds,
+                max_items: 36,
+              }),
+            });
+            extraIds = Array.isArray(backupRes?.shortlist_item_ids) ? backupRes.shortlist_item_ids : [];
+          } catch {
+            extraIds = [];
+          }
+        }
+        const round2Ids = selectRound2ShortlistItems({
+          wardrobe: state.wardrobe,
+          firstIds: ids,
+          rejectIds,
+          requestedIds,
+          extraIds,
+          maxItems: 36,
+        });
+        if (round2Ids.length > 0) {
+          if (progress && typeof progress.insertFollowupStages === "function") {
+            progress.insertFollowupStages({
+              reason: data.request_reason || "",
+              rejectedCount: rejectIds.length,
+            });
+          }
+          const round2Items = round2Ids.map((id) => byId.get(String(id))).filter(Boolean);
+          const round2SheetsRes = await buildGarmentContactSheets(round2Items);
+          if (progress) {
+            progress.finishStage("followup_sheets");
+            const r2Label = round2SheetsRes.sheets.length
+              ? `${round2SheetsRes.sheets.length} sheet${round2SheetsRes.sheets.length === 1 ? "" : "s"} · ${round2SheetsRes.itemMap.length} photos`
+              : "metadata only";
+            progress.enterStage("followup_curate", {
+              title: `Final visual curation (${r2Label})`,
+              subtitle: "Inspecting replacement garment photos to lock in your best outfits.",
+              sheetCount: Math.max(1, round2SheetsRes.sheets.length),
+              btnLabel: "Finalizing…",
+            });
+          }
+          const finalData = await api("/api/recommend", {
+            method: "POST",
+            body: JSON.stringify({
+              ...payloadBase,
+              shortlist_item_ids: round2Ids,
+              visual_sheets: round2SheetsRes.sheets,
+              visual_item_map: round2SheetsRes.itemMap,
+              visual_round: 2,
+              allow_more_items: false,
+            }),
+          });
+          if (progress) progress.finishStage("followup_curate");
+          return {
+            ...finalData,
+            full_catalog_count: shortlistRes.ai_catalog_count || finalData.ai_catalog_count || 0,
+            visual_rounds_used: 2,
+            visual_retry_reason: data.request_reason || "",
+          };
+        }
+      }
+
       return {
         ...data,
         full_catalog_count: shortlistRes.ai_catalog_count || data.ai_catalog_count || 0,
+        visual_rounds_used: 1,
       };
     }
 
@@ -860,6 +1031,8 @@ export async function generateOutfits({ isRestyle = false } = {}) {
       visual_item_count: data.visual_item_count || 0,
       visual_sheet_count: data.visual_sheet_count || 0,
       ai_visual_mode: data.ai_visual_mode || "",
+      visual_rounds_used: data.visual_rounds_used || 1,
+      visual_retry_reason: data.visual_retry_reason || "",
       full_catalog_count: data.full_catalog_count || data.ai_catalog_count || 0,
       items: o.items.map((it) => byId.get(it.id) || it),
       swap_options: Object.fromEntries(
@@ -985,6 +1158,8 @@ export async function generateSurpriseOutfit() {
       visual_item_count: data.visual_item_count || 0,
       visual_sheet_count: data.visual_sheet_count || 0,
       ai_visual_mode: data.ai_visual_mode || "",
+      visual_rounds_used: data.visual_rounds_used || 1,
+      visual_retry_reason: data.visual_retry_reason || "",
       full_catalog_count: data.full_catalog_count || data.ai_catalog_count || 0,
       items: o.items.map((it) => byId.get(it.id) || it),
       swap_options: Object.fromEntries(
@@ -1145,8 +1320,12 @@ export function renderStylistResults() {
       const isVisualAi = Boolean(isAiCurated && outfit.used_garment_vision);
       const scannedTotal = outfit.full_catalog_count || outfit.ai_catalog_count || 0;
       const sheetCount = outfit.visual_sheet_count || 1;
+      const retrySuffix =
+        outfit.visual_rounds_used >= 2
+          ? ` (AI requested fresh replacements${outfit.visual_retry_reason ? `: ${outfit.visual_retry_reason}` : ""})`
+          : "";
       const curationTitle = isVisualAi
-        ? `Scanned ${scannedTotal} closet pieces and visually inspected ${outfit.visual_item_count || 0} photos across ${sheetCount} contact sheet${sheetCount === 1 ? "" : "s"}`
+        ? `Scanned ${scannedTotal} closet pieces and visually inspected ${outfit.visual_item_count || 0} photos across ${sheetCount} contact sheet${sheetCount === 1 ? "" : "s"}${retrySuffix}`
         : isAiCurated
         ? `Picked directly by AI${outfit.ai_catalog_count ? ` from ${outfit.ai_catalog_count} closet pieces${outfit.ai_catalog_mode === "filtered_subset" ? " (filtered subset)" : ""}` : ""}`
         : "Matched by built-in rules (offline / fallback)";

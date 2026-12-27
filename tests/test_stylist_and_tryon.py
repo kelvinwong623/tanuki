@@ -1760,6 +1760,147 @@ console.log("STYLIST_PROGRESS_HELPERS_OK");
             self.assertIn(selector, css_text)
         self.assertNotIn("box-shadow: 0", css_text.split("/* Live Stylist Turn Step Tracker")[1])
 
+    def test_stylist_dynamic_shortlist_prompts_and_ai_retry_loop(self) -> None:
+        from app.quota import reset_quota_store
+        from app.stylist.outfits import AI_SHORTLIST_DEFAULT_MAX, recommend_outfits, shortlist_outfit_items
+
+        reset_quota_store()
+        self.assertEqual(AI_SHORTLIST_DEFAULT_MAX, 36)
+        wardrobe = [
+            {"id": "t1", "category": "tops", "name": "Ivory Tee", "subcategory": "T-Shirt", "layer_role": "base", "primary_color": "Ivory", "primary_hex": "#F5F0E6", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 45, "temp_max_f": 90, "style_tags": ["minimal"]},
+            {"id": "t2", "category": "tops", "name": "Black Tee", "subcategory": "T-Shirt", "layer_role": "base", "primary_color": "Black", "primary_hex": "#18181B", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 45, "temp_max_f": 90, "style_tags": ["minimal"]},
+            {"id": "t3", "category": "tops", "name": "Navy Crewneck", "subcategory": "Crewneck Sweater", "layer_role": "midlayer", "primary_color": "Navy", "primary_hex": "#1E3A5F", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 35, "temp_max_f": 68, "style_tags": ["classic"]},
+            {"id": "h1", "category": "tops", "name": "Olive Hoodie", "subcategory": "Hoodie / Sweatshirt", "layer_role": "midlayer", "primary_color": "Olive", "primary_hex": "#556B2F", "formality": 1, "seasons": ["fall", "winter"], "temp_min_f": 38, "temp_max_f": 68, "style_tags": ["layered"]},
+            {"id": "b1", "category": "bottoms", "name": "Charcoal Chinos", "subcategory": "Chinos", "primary_color": "Charcoal", "primary_hex": "#3F3F46", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 35, "temp_max_f": 78, "style_tags": ["casual"]},
+            {"id": "b2", "category": "bottoms", "name": "Indigo Jeans", "subcategory": "Straight Jeans", "primary_color": "Navy", "primary_hex": "#1E3A5F", "formality": 2, "seasons": ["spring", "fall", "winter"], "temp_min_f": 35, "temp_max_f": 78, "style_tags": ["casual"]},
+            {"id": "o1", "category": "outerwear", "name": "High-Neck Zip", "subcategory": "Field / Utility Jacket", "primary_color": "Black", "primary_hex": "#18181B", "formality": 2, "seasons": ["fall", "winter"], "temp_min_f": 38, "temp_max_f": 64, "style_tags": ["street"]},
+            {"id": "o2", "category": "outerwear", "name": "Camel Overcoat", "subcategory": "Overcoat", "primary_color": "Camel", "primary_hex": "#C19A6B", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 60, "style_tags": ["classic"]},
+            {"id": "s1", "category": "shoes", "name": "Espresso Boots", "subcategory": "Chelsea Boots", "primary_color": "Espresso", "primary_hex": "#3D2B1F", "formality": 3, "seasons": ["fall", "winter"], "temp_min_f": 25, "temp_max_f": 75, "style_tags": ["classic"]},
+        ]
+
+        # 1) Turn 1 opens with stylist persona, removes hardcoded 12 minimum, and skips rejected items
+        with mock.patch(
+            "app.ai_stylist._call_ai_with_error",
+            return_value=({"item_ids": ["t1", "o1", "o2", "b1", "s1"], "shortlist_note": "Flexible capsule."}, None),
+        ) as m_sl:
+            sl = shortlist_outfit_items(
+                wardrobe=wardrobe,
+                occasion="Casual Walk",
+                temp_f=52,
+                condition="cloudy",
+                exclude_item_ids_override=["o1"],
+                gemini_api_key="test-key",
+            )
+        sl_prompt = m_sl.call_args.args[2]
+        self.assertIn("You are a personal fashion stylist", sl_prompt)
+        self.assertIn("no fixed minimum count", sl_prompt)
+        self.assertIn("36 pieces across up to 4 contact sheets", sl_prompt)
+        self.assertNotIn("Target 12-", sl_prompt)
+        self.assertNotIn("o1", sl["shortlist_item_ids"])
+        self.assertIn("o2", sl["shortlist_item_ids"])
+
+        # 2) Turn 2 Round 1 can return need_more_items=True with 0 billed scans on HTTP route
+        retry_ai = {
+            "need_more_items": True,
+            "reject_item_ids": ["o1", "ghost-bad"],
+            "requested_item_ids": ["o2", "t3", "h1", "o1"],
+            "request_reason": "High-neck zip clashes with hoodie; show overcoat and crewneck.",
+            "outfits": [],
+        }
+        sheet_map = [{"tag": "#01", "id": "t1"}, {"tag": "#02", "id": "h1"}, {"tag": "#03", "id": "o1"}]
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(retry_ai, None)) as m_r1:
+            r1 = recommend_outfits(
+                wardrobe=wardrobe,
+                occasion="Casual Walk",
+                temp_f=52,
+                condition="cloudy",
+                limit=1,
+                gemini_api_key="test-key",
+                shortlist_item_ids=["t1", "h1", "b1", "o1", "s1"],
+                visual_sheets=[TINY_DATA_URL],
+                visual_item_map=sheet_map,
+                visual_round=1,
+                allow_more_items=True,
+            )
+        r1_prompt = m_r1.call_args.args[2]
+        self.assertIn("You are a personal fashion stylist completing visual curation", r1_prompt)
+        self.assertIn("OtherAvailableClosetIDs", r1_prompt)
+        self.assertIn("REQUEST MORE / DIFFERENT PIECES", r1_prompt)
+        self.assertTrue(r1["need_more_items"])
+        self.assertEqual(r1["reject_item_ids"], ["o1"])
+        self.assertEqual(r1["requested_item_ids"], ["o2", "t3"])
+        self.assertEqual(r1["outfits"], [])
+
+        paid_headers = {"X-Tanuki-User-Email": "paid@example.test"}
+        with mock.patch.dict(os.environ, {"GEMINI_FREE_API_KEY": "FREE-TEST-KEY"}, clear=False):
+            with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(retry_ai, None)):
+                st_r1, body_r1 = api_req(
+                    self.base_url,
+                    "POST",
+                    "/api/recommend",
+                    {
+                        "wardrobe": wardrobe,
+                        "occasion": "Casual Walk",
+                        "temp_f": 52,
+                        "limit": 1,
+                        "shortlist_item_ids": ["t1", "h1", "b1", "o1", "s1"],
+                        "visual_sheets": [TINY_DATA_URL],
+                        "visual_item_map": sheet_map,
+                        "visual_round": 1,
+                        "allow_more_items": True,
+                    },
+                    extra_headers=paid_headers,
+                )
+            self.assertEqual(st_r1, 200)
+            self.assertTrue(body_r1["need_more_items"])
+            self.assertEqual(body_r1["quota"]["scans_used"], 0)
+
+        # 3) Round 2 (allow_more_items=False) ignores need_more_items and always outputs outfits
+        with mock.patch("app.ai_stylist._call_ai_with_error", return_value=(retry_ai, None)) as m_r2:
+            r2 = recommend_outfits(
+                wardrobe=wardrobe,
+                occasion="Casual Walk",
+                temp_f=52,
+                condition="cloudy",
+                limit=1,
+                gemini_api_key="test-key",
+                shortlist_item_ids=["t1", "t3", "h1", "b1", "o2", "s1"],
+                visual_sheets=[TINY_DATA_URL],
+                visual_item_map=sheet_map,
+                visual_round=2,
+                allow_more_items=False,
+            )
+        self.assertFalse(r2.get("need_more_items", False))
+        self.assertNotIn("OtherAvailableClosetIDs", m_r2.call_args.args[2])
+        self.assertEqual(len(r2["outfits"]), 1)
+
+        # 4) Node test for selectRound2ShortlistItems helper
+        node_bin = shutil.which("node")
+        self.assertTrue(node_bin)
+        stylist_url = (ROOT / "static" / "js" / "stylist_and_explore.js").as_uri()
+        shim = f"""
+globalThis.localStorage = {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }};
+globalThis.sessionStorage = {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }};
+globalThis.window = {{ matchMedia: () => ({{ matches: false, addEventListener() {{}} }}) }};
+globalThis.document = {{ documentElement: {{ setAttribute() {{}}, style: {{ setProperty() {{}} }} }}, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null }};
+const assert = (await import("node:assert/strict")).default;
+const {{ selectRound2ShortlistItems }} = await import({json.dumps(stylist_url)});
+const ward = ["t1", "t2", "t3", "h1", "b1", "o1", "o2", "s1"].map((id) => ({{ id }}));
+const out = selectRound2ShortlistItems({{
+  wardrobe: ward,
+  firstIds: ["t1", "h1", "b1", "o1", "s1"],
+  rejectIds: ["o1"],
+  requestedIds: ["o2", "ghost", "o1"],
+  extraIds: ["t3"],
+  maxItems: 36,
+}});
+assert.deepEqual(out, ["o2", "t3", "t1", "h1", "b1", "s1"]);
+console.log("ROUND2_MERGE_OK");
+"""
+        proc = subprocess.run([node_bin, "--input-type=module"], input=shim, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=f"round2 merge failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("ROUND2_MERGE_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -723,13 +723,16 @@ export async function handlePostRequest({ path, request, env }) {
       Number.isFinite(rawLimit) && body.limit !== "" && body.limit !== null
         ? Math.max(1, Math.min(10, Math.round(rawLimit)))
         : 3;
-    const rawMax = Number(body.max_items ?? 18);
+    const rawMax = Number(body.max_items ?? 36);
     const safeMaxItems =
       Number.isFinite(rawMax) && body.max_items !== "" && body.max_items !== null
-        ? Math.max(6, Math.min(24, Math.round(rawMax)))
-        : 18;
+        ? Math.max(6, Math.min(36, Math.round(rawMax)))
+        : 36;
     const excludeSignatures = Array.isArray(body.exclude_signatures)
       ? body.exclude_signatures.map((s) => String(s || ""))
+      : [];
+    const excludeItemIdsOverride = Array.isArray(body.exclude_item_ids)
+      ? body.exclude_item_ids.map((s) => String(s || ""))
       : [];
     const rawTf = body.target_formality;
     const parsedTf =
@@ -757,6 +760,7 @@ export async function handlePostRequest({ path, request, env }) {
           ? body.about_me
           : null,
       excludeSignatures,
+      excludeItemIdsOverride,
       targetFormality,
       refinementFeedback,
       maxItems: safeMaxItems,
@@ -806,6 +810,12 @@ export async function handlePostRequest({ path, request, env }) {
       body.visual_item_map && (Array.isArray(body.visual_item_map) || typeof body.visual_item_map === "object")
         ? body.visual_item_map
         : null;
+    const rawRound = Number(body.visual_round ?? 1);
+    const safeVisualRound =
+      Number.isFinite(rawRound) && body.visual_round !== "" && body.visual_round !== null
+        ? Math.max(1, Math.min(2, Math.round(rawRound)))
+        : 1;
+    const allowMoreItems = body.allow_more_items !== undefined ? Boolean(body.allow_more_items) : true;
     let result = await recommendOutfits({
       wardrobe,
       occasion: String(body.occasion || ""),
@@ -830,13 +840,20 @@ export async function handlePostRequest({ path, request, env }) {
       shortlistItemIds,
       visualSheets,
       visualItemMap,
+      visualRound: safeVisualRound,
+      allowMoreItems,
       env,
     });
     if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
-    result.quota = await applyVisionUsageTracking(result, effKeys, access, env, {
-      sourceKey: "ai_source",
-      chargeWhenNoWarning: wardrobe.length > 0,
-    });
+    if (result.need_more_items) {
+      // Follow-up request for fresh replacement photos does not charge a second scan.
+      result.quota = await getUserUsage(access.email, access, env);
+    } else {
+      result.quota = await applyVisionUsageTracking(result, effKeys, access, env, {
+        sourceKey: "ai_source",
+        chargeWhenNoWarning: wardrobe.length > 0,
+      });
+    }
     return jsonResponse(200, result);
   }
 
