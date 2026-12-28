@@ -874,7 +874,7 @@
               <small id="stylist-date-hint" class="field-hint">Planning for Today. Pick a future date to style with that day's forecast.</small>
             </div>
 
-            <div class="two-col">
+            <div class="weather-override-grid">
               <label class="field">
                 <span>Manual Temp Override (<span id="temp-unit-label">°F</span>)</span>
                 <input type="number" id="wx-temp" value="65" min="-20" max="120" />
@@ -889,6 +889,10 @@
                   <option value="snowy">Snowy</option>
                   <option value="hot">Hot / Humid</option>
                 </select>
+              </label>
+              <label class="field">
+                <span>Manual Wind Override (mph)</span>
+                <input type="number" id="wx-wind" value="" placeholder="Auto" min="0" max="80" />
               </label>
             </div>
 
@@ -938,6 +942,11 @@
         <div id="stylist-inspiration-banner" class="info-banner stylist-inspiration-banner hidden">
           <span id="stylist-inspiration-text"></span>
           <button type="button" id="clear-inspiration-btn" class="btn btn-sm btn-ghost">Clear</button>
+        </div>
+
+        <div id="stylist-ref-banner" class="info-banner stylist-ref-banner hidden" role="status" aria-live="polite">
+          <span id="stylist-ref-text"></span>
+          <button type="button" id="clear-ref-outfit-btn" class="btn btn-sm btn-ghost">Clear Reference</button>
         </div>
 
         <div id="stylist-api-reminder" class="info-banner api-reminder-banner hidden">

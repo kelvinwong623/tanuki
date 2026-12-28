@@ -71,36 +71,357 @@ export function getEffectiveTimeOfDay() {
 }
 
 /**
- * Collects the active temperature (°F), condition, and date/time context from the Stylist weather controls.
- * @returns {{temp_f: number, condition: string, time_of_day: string, date: string, specific_time: string}} Effective Stylist weather payload.
+ * Parses an optional manual wind speed string or number into a clamped integer (`0..100`).
+ * @param {unknown} val - Raw wind speed input value.
+ * @returns {number|null} Clamped wind speed in mph, or `null` when empty or invalid.
+ */
+function parseOptionalWindMph(val) {
+  if (val === null || val === undefined || typeof val === "boolean") return null;
+  const s = String(val).trim();
+  if (!s) return null;
+  const num = Number(s);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+/**
+ * Collects the active temperature (°F), condition, wind speed (mph), and time-of-day context from the Stylist weather controls.
+ * @returns {{tempF: number, condition: string, windMph: number|null, timeOfDay: string}} Effective Stylist weather payload.
  */
 export function getEffectiveStylistWeather() {
   const tod = getEffectiveTimeOfDay();
   const wx = state.stylistWeather;
   let tempF = inputTempToF($("#wx-temp").value);
   let condition = state.weatherCondition || "sunny";
+  let windMph = parseOptionalWindMph($("#wx-wind")?.value);
 
   if (wx && Array.isArray(wx.slots) && wx.slots.length) {
     const byLabel = Object.fromEntries(wx.slots.map((s) => [String(s.label || "").toLowerCase(), s]));
     if (tod === "morning" && byLabel.morning) {
       tempF = byLabel.morning.temp_f;
       condition = byLabel.morning.condition;
+      windMph = parseOptionalWindMph(byLabel.morning.wind_mph ?? wx.wind_mph);
     } else if (tod === "afternoon" && byLabel.afternoon) {
       tempF = byLabel.afternoon.temp_f;
       condition = byLabel.afternoon.condition;
+      windMph = parseOptionalWindMph(byLabel.afternoon.wind_mph ?? wx.wind_mph);
     } else if ((tod === "night" || tod === "evening") && byLabel.evening) {
       tempF = byLabel.evening.temp_f;
       condition = byLabel.evening.condition;
+      windMph = parseOptionalWindMph(byLabel.evening.wind_mph ?? wx.wind_mph);
     } else if (tod === "day") {
       const daySlots = [byLabel.morning, byLabel.afternoon].filter(Boolean);
       if (daySlots.length) {
         tempF = Math.round(daySlots.reduce((sum, s) => sum + Number(s.temp_f || 65), 0) / daySlots.length);
         const rainSlot = daySlots.find((s) => s.condition === "rainy" || s.condition === "snowy");
         condition = rainSlot ? rainSlot.condition : (byLabel.afternoon?.condition || condition);
+        const maxDayWind = Math.max(
+          ...daySlots.map((s) => parseOptionalWindMph(s.wind_mph) ?? 0),
+          parseOptionalWindMph(wx.wind_mph) ?? 0
+        );
+        windMph = maxDayWind;
       }
+    } else {
+      const slotWinds = wx.slots.map((s) => parseOptionalWindMph(s.wind_mph) ?? 0);
+      const maxAllWind = Math.max(
+        parseOptionalWindMph(wx.max_wind_mph) ?? 0,
+        parseOptionalWindMph(wx.wind_mph) ?? 0,
+        ...slotWinds
+      );
+      windMph = maxAllWind;
+    }
+  } else if (wx && wx.wind_mph != null) {
+    windMph = parseOptionalWindMph(wx.wind_mph);
+  }
+  return { tempF, condition, windMph, timeOfDay: tod };
+}
+
+const EXPERIENCE_BUCKET_LABELS = {
+  formal: "Formal / Special Event",
+  work: "Work / Office",
+  evening_party: "Date / Evening / Party",
+  active_travel: "Active / Travel",
+  outdoor: "Outdoor / Commute",
+  casual_day: "Casual Daytime",
+};
+
+const MAX_STACKED_STYLIST_OUTFITS = 18;
+
+/**
+ * Classifies an occasion label (with optional formality fallback) into an experience bucket.
+ * Mirrors backend `_experience_bucket` / `experienceBucket` 1:1.
+ * @param {string} occasion - Free-text occasion label.
+ * @param {number|null} [targetFormality=null] - Optional formality score (1.0-5.0).
+ * @returns {string} Canonical experience bucket key.
+ */
+export function inferClientExperienceBucket(occasion, targetFormality = null) {
+  const low = String(occasion || "").toLowerCase().trim();
+  const rules = [
+    [["wedding", "gala", "cocktail", "black tie", "formal", "ceremony", "tuxedo", "prom"], "formal"],
+    [["interview", "presentation", "client", "boardroom", "conference", "work", "office", "business"], "work"],
+    [
+      [
+        "date",
+        "dinner",
+        "gallery",
+        "museum",
+        "theater",
+        "bar",
+        "night out",
+        "anniversary",
+        "christmas",
+        "xmas",
+        "holiday",
+        "thanksgiving",
+        "new year",
+        "hanukkah",
+        "festive",
+        "party",
+        "celebration",
+        "reception",
+        "gathering",
+        "family",
+        "birthday",
+        "banquet",
+      ],
+      "evening_party",
+    ],
+    [["gym", "workout", "run", "hike", "errand", "flight", "travel", "airport", "sport", "athleisure"], "active_travel"],
+    [["rain", "commute", "outdoor", "festival", "concert", "camping"], "outdoor"],
+    [["brunch", "coffee", "lunch", "shopping", "casual", "hangout", "weekend", "walk"], "casual_day"],
+  ];
+  if (low) {
+    for (const [kws, bucket] of rules) {
+      if (kws.some((k) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(low))) return bucket;
     }
   }
-  return { tempF, condition, timeOfDay: tod };
+  if (targetFormality !== null && targetFormality !== undefined && Number.isFinite(Number(targetFormality)) && Number(targetFormality) >= 1) {
+    const tf = Number(targetFormality);
+    if (tf >= 4.1) return "formal";
+    if (tf >= 3.3) return "work";
+    if (tf <= 1.5) return "active_travel";
+  }
+  return "casual_day";
+}
+
+/**
+ * Checks whether a pinned reference outfit is appropriate for the target occasion and formality.
+ * Mirrors backend `_is_reference_outfit_compatible` / `isReferenceOutfitCompatible` 1:1.
+ * @param {Record<string, any>|null} refOutfit - Pinned reference outfit payload.
+ * @param {string} targetOccasion - Target occasion text.
+ * @param {number|null} [targetFormality=null] - Optional explicit target formality (1.0-5.0).
+ * @returns {{compatible: boolean, reason: string}} Compatibility flag and skip explanation.
+ */
+export function isClientReferenceOutfitCompatible(refOutfit, targetOccasion, targetFormality = null) {
+  if (!refOutfit) return { compatible: false, reason: "" };
+  const refBucket = String(refOutfit.experience_bucket || inferClientExperienceBucket(refOutfit.occasion, refOutfit.avg_formality));
+  const effForm =
+    targetFormality !== null && targetFormality !== undefined && Number.isFinite(Number(targetFormality)) && Number(targetFormality) >= 1
+      ? Number(targetFormality)
+      : inferClientOccasionFormality(targetOccasion);
+  const targetBucket = inferClientExperienceBucket(targetOccasion, effForm);
+  const refForm = Number(refOutfit.avg_formality ?? 2.3);
+  const formGap = Math.abs(effForm - refForm);
+  if (formGap > 1.25) {
+    return {
+      compatible: false,
+      reason: `Cleared vibe reference "${refOutfit.title || "Liked Look"}" — formality differs too much for this occasion.`,
+    };
+  }
+  let compatible = false;
+  if (refBucket === targetBucket) compatible = true;
+  else if (refBucket === "formal" || targetBucket === "formal") compatible = false;
+  else if (refBucket === "active_travel") compatible = targetBucket === "outdoor";
+  else if (refBucket === "work") compatible = targetBucket === "evening_party" && formGap <= 1.0;
+  else if (refBucket === "evening_party") compatible = (targetBucket === "work" || targetBucket === "casual_day") && formGap <= 1.0;
+  else if (refBucket === "casual_day") compatible = targetBucket === "outdoor" || (targetBucket === "evening_party" && formGap <= 1.0);
+  else if (refBucket === "outdoor") compatible = targetBucket === "casual_day" || targetBucket === "active_travel";
+
+  if (!compatible) {
+    const refLbl = EXPERIENCE_BUCKET_LABELS[refBucket] || refBucket;
+    const tgtLbl = EXPERIENCE_BUCKET_LABELS[targetBucket] || targetBucket;
+    return {
+      compatible: false,
+      reason: `Cleared vibe reference "${refOutfit.title || "Liked Look"}" (${refLbl}) — not a match for ${tgtLbl}.`,
+    };
+  }
+  return { compatible: true, reason: "" };
+}
+
+/**
+ * Estimates baseline formality (1-5) for a free-text occasion when the slider is set to Auto.
+ * @param {string} occasion - Occasion text.
+ * @returns {number} Estimated formality score.
+ */
+function inferClientOccasionFormality(occasion) {
+  const low = String(occasion || "").toLowerCase().trim();
+  if (!low) return 2.3;
+  const hasAny = (kws) =>
+    kws.some((k) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(low));
+  if (hasAny(["wedding", "gala", "cocktail", "black tie", "formal", "ceremony"])) return 4.6;
+  if (hasAny(["interview", "presentation", "client", "boardroom", "conference"])) return 3.6;
+  if (hasAny(["work", "office", "business"])) return 3.2;
+  if (hasAny(["christmas", "xmas", "holiday", "thanksgiving", "new year", "hanukkah", "festive", "party", "celebration", "reception", "gathering", "family", "birthday", "banquet"])) return 3.2;
+  if (hasAny(["date", "dinner", "gallery", "museum", "theater", "bar", "night out", "anniversary"])) return 2.9;
+  if (hasAny(["brunch", "coffee", "lunch", "shopping", "casual", "hangout", "weekend", "walk"])) return 2.0;
+  if (hasAny(["gym", "workout", "run", "hike", "errand", "flight", "travel", "airport"])) return 1.3;
+  if (hasAny(["rain", "commute", "outdoor", "festival", "concert"])) return 2.1;
+  return 2.5;
+}
+
+/**
+ * Computes the display title for a generated outfit card.
+ * @param {Record<string, any>} outfit - Outfit recommendation object.
+ * @param {number} [fallbackIdx=0] - Zero-based card index for fallback label.
+ * @returns {string} Concise human-readable outfit title.
+ */
+function getOutfitCardTitle(outfit, fallbackIdx = 0) {
+  const itemsList = Array.isArray(outfit?.items) ? outfit.items : [];
+  const pieceNames = itemsList.map((p) => String(p?.name || "").trim()).filter(Boolean);
+  const layerRoles = outfit?.layer_roles || {};
+  const layeredTops = itemsList
+    .filter((p) => (layerRoles[p.id] === "base" || layerRoles[p.id] === "midlayer") && String(p.name || "").trim())
+    .sort((a, b) => (layerRoles[a.id] === "base" ? 0 : 1) - (layerRoles[b.id] === "base" ? 0 : 1));
+  if (layeredTops.length >= 2) {
+    const topPairItems = layeredTops.slice(0, 2);
+    const topIds = new Set(topPairItems.map((p) => p.id));
+    const topPair = topPairItems.map((p) => String(p.name || "").trim()).join(" + ");
+    const nextPiece =
+      itemsList.find((p) => p.category === "bottoms" && !topIds.has(p.id) && String(p.name || "").trim()) ||
+      itemsList.find((p) => !topIds.has(p.id) && String(p.name || "").trim());
+    return nextPiece ? `${topPair} & ${String(nextPiece.name).trim()}` : topPair;
+  }
+  return pieceNames.length ? pieceNames.slice(0, 2).join(" & ") : `Look #${fallbackIdx + 1}`;
+}
+
+/**
+ * Extracts a compact, zero-image DNA snapshot from a generated outfit for occasion-scoped "More Like This" requests.
+ * @param {Record<string, any>} outfit - Generated outfit recommendation object.
+ * @param {Record<string, any>|null} [sessionContext=null] - Active Stylist session context.
+ * @param {number} [outfitIdx=0] - Zero-based index for fallback title.
+ * @returns {Record<string, any>} Compact reference outfit payload ready for `/api/recommend-shortlist` and `/api/recommend`.
+ */
+export function buildReferenceOutfitPayload(outfit, sessionContext = null, outfitIdx = 0) {
+  const itemsList = Array.isArray(outfit?.items) ? outfit.items : [];
+  const occasion = String(sessionContext?.occasion || $("#occ-input")?.value || "").trim();
+  const formalities = itemsList
+    .map((p) => Number(p?.formality))
+    .filter((n) => Number.isFinite(n) && n >= 1 && n <= 5);
+  const avgFormality = formalities.length
+    ? Math.round((formalities.reduce((a, b) => a + b, 0) / formalities.length) * 100) / 100
+    : Number(sessionContext?.targetFormality || inferClientOccasionFormality(occasion));
+  const uniq = (vals, max) => {
+    const out = [];
+    const seen = new Set();
+    for (const v of vals) {
+      const s = String(v || "").trim();
+      const low = s.toLowerCase();
+      if (!s || seen.has(low)) continue;
+      seen.add(low);
+      out.push(s);
+      if (out.length >= max) break;
+    }
+    return out;
+  };
+  const colors = uniq(
+    [
+      ...(Array.isArray(outfit?.color_palette) ? outfit.color_palette.map((c) => c?.name) : []),
+      ...itemsList.flatMap((p) => normalizeItemColors(p).map((c) => c?.name)),
+    ],
+    6
+  );
+  const fabrics = uniq(itemsList.map((p) => p?.fabric), 6);
+  const fits = uniq(itemsList.map((p) => p?.fit), 4);
+  const styleTags = uniq(itemsList.flatMap((p) => (Array.isArray(p?.style_tags) ? p.style_tags : [])), 8);
+  const itemSummaries = itemsList
+    .slice(0, 6)
+    .map((p) => `${p.category || "piece"}: ${p.name || p.subcategory || "item"}${p.primary_color ? ` (${p.primary_color})` : ""}`);
+  return {
+    title: getOutfitCardTitle(outfit, outfitIdx).slice(0, 80),
+    occasion: occasion.slice(0, 80),
+    experience_bucket: inferClientExperienceBucket(occasion, avgFormality),
+    avg_formality: avgFormality,
+    harmony_type: String(outfit?.harmony_type || "").slice(0, 60),
+    colors,
+    fabrics,
+    fits,
+    style_tags: styleTags,
+    item_summaries: itemSummaries,
+    item_ids: itemsList.map((p) => String(p.id || "")).filter(Boolean).slice(0, 8),
+    core_signature: getOutfitCoreSig(outfit),
+    is_layered_tops: itemsList.filter((p) => p.category === "tops").length >= 2,
+    has_outerwear: itemsList.some((p) => p.category === "outerwear"),
+    stylist_note: String(outfit?.stylist_note || "").slice(0, 220),
+  };
+}
+
+/**
+ * Updates `#stylist-ref-banner` to reflect `state.activeReferenceOutfit`.
+ * @returns {void}
+ */
+export function renderStylistReferenceBanner() {
+  const banner = $("#stylist-ref-banner");
+  const textEl = $("#stylist-ref-text");
+  if (!banner || !textEl) return;
+  const ref = state.activeReferenceOutfit;
+  if (!ref) {
+    banner.classList.add("hidden");
+    textEl.innerHTML = "";
+    return;
+  }
+  const bucketLbl = EXPERIENCE_BUCKET_LABELS[ref.experience_bucket] || "Similar Occasions";
+  textEl.innerHTML = `<strong>Vibe reference:</strong> ${esc(ref.title)} · Scoped to <em>${esc(bucketLbl)}</em>`;
+  banner.classList.remove("hidden");
+}
+
+/**
+ * Clears the pinned vibe reference locally with zero API calls and refreshes card highlights.
+ * @param {object} [options={}] - Clear options.
+ * @param {boolean} [options.silent=false] - Suppress toast notification when true.
+ * @param {string} [options.reason=""] - Optional custom toast explanation.
+ * @returns {void}
+ */
+export function clearActiveReferenceOutfit({ silent = false, reason = "" } = {}) {
+  const hadRef = Boolean(state.activeReferenceOutfit);
+  state.activeReferenceOutfit = null;
+  renderStylistReferenceBanner();
+  if (hadRef && state.recommendations?.length) {
+    renderStylistResults();
+  }
+  if (hadRef && !silent) {
+    toast(reason || "Cleared vibe reference.");
+  }
+}
+
+/**
+ * Maps raw API outfit entries onto full wardrobe item objects and attaches curation metadata.
+ * @param {Record<string, any>} data - Response payload from `/api/recommend`.
+ * @param {Map<string, Record<string, any>>} byId - Lookup map of wardrobe items by ID.
+ * @param {Record<string, any>} [extraMeta={}] - Optional extra metadata merged into each outfit card.
+ * @returns {Array<Record<string, any>>} Hydrated outfit recommendation objects.
+ */
+function hydrateRecommendedOutfits(data, byId, extraMeta = {}) {
+  return (data.outfits || []).map((o) => ({
+    ...o,
+    ...extraMeta,
+    selection_source: o.selection_source || (data.selection_mode === "ai" ? "ai" : "rules"),
+    ai_catalog_count: data.ai_catalog_count || 0,
+    ai_catalog_mode: data.ai_catalog_mode || "",
+    used_garment_vision: Boolean(data.used_garment_vision),
+    visual_item_count: data.visual_item_count || 0,
+    visual_sheet_count: data.visual_sheet_count || 0,
+    ai_visual_mode: data.ai_visual_mode || "",
+    visual_rounds_used: data.visual_rounds_used || 1,
+    visual_retry_reason: data.visual_retry_reason || "",
+    full_catalog_count: data.full_catalog_count || data.ai_catalog_count || 0,
+    items: (o.items || []).map((it) => byId.get(it.id) || it),
+    swap_options: Object.fromEntries(
+      Object.entries(o.swap_options || {}).map(([cat, alts]) => [
+        cat,
+        (alts || []).map((a) => byId.get(a.id) || a),
+      ])
+    ),
+  }));
 }
 
 /**
@@ -394,16 +715,28 @@ function createStylistProgressController({
   hasAi = false,
   isRestyle = false,
   isSurprise = false,
+  isLoadMore = false,
+  hasReference = false,
+  appendMode = false,
   buttonEl = null,
 } = {}) {
   const savedTimings = loadStylistTimingHistory();
   let multiTurnActive = Boolean(isMultiTurn);
+  const firstTurnLabel = hasReference
+    ? "Turn 1 · Matching reference vibe"
+    : isLoadMore
+    ? "Turn 1 · Finding 3 more looks"
+    : "Turn 1 · Shortlisting closet";
   let stages = multiTurnActive
     ? [
         {
           key: "shortlist",
-          label: "Turn 1 · Shortlisting closet",
-          subtitle: "Scanning full wardrobe metadata for weather, occasion, and style vibe.",
+          label: firstTurnLabel,
+          subtitle: hasReference
+            ? "Scanning wardrobe for fresh pieces matching your pinned vibe reference."
+            : isLoadMore
+            ? "Scanning wardrobe for fresh alternatives outside the looks already shown."
+            : "Scanning full wardrobe metadata for weather, occasion, and style vibe.",
           btnLabel: "Turn 1/2…",
         },
         {
@@ -422,7 +755,11 @@ function createStylistProgressController({
     : [
         {
           key: "single",
-          label: isSurprise
+          label: hasReference
+            ? "Finding 3 looks like your reference"
+            : isLoadMore
+            ? "Finding 3 more outfits"
+            : isSurprise
             ? "Picking a surprise outfit"
             : isRestyle
             ? "Restyling outfits with your nudge"
@@ -432,7 +769,7 @@ function createStylistProgressController({
           subtitle: hasAi
             ? "Checking your entire wardrobe for weather fit, formality, and color harmony."
             : "Running instant weather, layering, and color-harmony rules across your closet.",
-          btnLabel: isSurprise ? "Surprising..." : "Styling...",
+          btnLabel: isLoadMore ? "Loading..." : isSurprise ? "Surprising..." : "Styling...",
         },
       ];
 
@@ -521,11 +858,22 @@ function createStylistProgressController({
     }
   };
 
-  /** Renders the initial progress card markup into `#stylist-results`. */
+  /** Renders the initial progress card markup into `#stylist-results`, preserving existing cards in `appendMode`. */
   const renderCard = () => {
     const root = $("#stylist-results");
     if (!root) return;
-    root.innerHTML = buildStylistProgressCardHtml(stages, fallbackNote);
+    const html = buildStylistProgressCardHtml(stages, fallbackNote);
+    if (appendMode) {
+      root.querySelector?.("#stylist-load-more-bar")?.remove?.();
+      root.querySelector?.("#stylist-progress-card")?.remove?.();
+      if (typeof root.insertAdjacentHTML === "function") {
+        root.insertAdjacentHTML("beforeend", html);
+      } else {
+        root.innerHTML = `${root.innerHTML || ""}${html}`;
+      }
+    } else {
+      root.innerHTML = html;
+    }
     paint();
   };
 
@@ -537,8 +885,8 @@ function createStylistProgressController({
       stageStartedAt = totalStartedAt;
       renderCard();
       const card = $("#stylist-progress-card");
-      if (card && window.innerWidth <= 768 && typeof card.scrollIntoView === "function") {
-        card.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (card && (appendMode || window.innerWidth <= 768) && typeof card.scrollIntoView === "function") {
+        card.scrollIntoView({ behavior: "smooth", block: appendMode ? "nearest" : "center" });
       }
       timerId = window.setInterval(paint, 250);
     },
@@ -932,6 +1280,9 @@ async function requestStylistRecommendations({ payloadBase, progress = null, onP
  */
 function clearTransientStylistSession() {
   state.activeInspiration = null;
+  state.activeReferenceOutfit = null;
+  state.activeStylistSessionContext = null;
+  state.stylistLoadMoreExhausted = false;
   state.seenStylistSignatures = [];
   state.lastStylistQueryKey = "";
   state.activeRefinementFeedback = "";
@@ -950,6 +1301,7 @@ function clearTransientStylistSession() {
   }
   $("#stylist-refine-clear-btn")?.classList.add("hidden");
   $("#stylist-inspiration-banner")?.classList.add("hidden");
+  $("#stylist-ref-banner")?.classList.add("hidden");
 }
 
 /**
@@ -980,13 +1332,15 @@ export async function generateOutfits({ isRestyle = false } = {}) {
   progress.start();
   let succeeded = false;
   try {
-    const { tempF, condition, timeOfDay } = getEffectiveStylistWeather();
+    const { tempF, condition, windMph, timeOfDay } = getEffectiveStylistWeather();
     const occasion = $("#occ-input").value.trim();
     const trend = $("#trend-select").value || "balanced";
+    const trendObj = state.trends.find((t) => t.key === trend);
     const anchorItemId = $("#anchor-select").value || null;
     const rawFormality = Number($("#stylist-formality-slider")?.value || 0);
     const targetFormality = rawFormality >= 1 && rawFormality <= 5 ? rawFormality : null;
     let refinementFeedback = "";
+    let refForRequest = null;
 
     if (!isRestyle) {
       clearTransientStylistSession();
@@ -995,6 +1349,14 @@ export async function generateOutfits({ isRestyle = false } = {}) {
         $("#stylist-inspiration-banner")?.classList.add("hidden");
       }
       refinementFeedback = ($("#stylist-refine-input")?.value || "").trim();
+      if (state.activeReferenceOutfit) {
+        const compat = isClientReferenceOutfitCompatible(state.activeReferenceOutfit, occasion, targetFormality);
+        if (compat.compatible) {
+          refForRequest = state.activeReferenceOutfit;
+        } else {
+          clearActiveReferenceOutfit({ reason: compat.reason });
+        }
+      }
       if (
         !state.lastStylistQueryKey &&
         (!Array.isArray(state.seenStylistSignatures) || !state.seenStylistSignatures.length)
@@ -1011,6 +1373,7 @@ export async function generateOutfits({ isRestyle = false } = {}) {
       occasion.toLowerCase(),
       tempF,
       condition,
+      windMph,
       timeOfDay,
       trend,
       anchorItemId || "",
@@ -1025,7 +1388,7 @@ export async function generateOutfits({ isRestyle = false } = {}) {
       for (const sig of prevDisplayedSigs) {
         if (!mergedExclude.includes(sig)) mergedExclude.push(sig);
       }
-      state.seenStylistSignatures = mergedExclude.slice(-30);
+      state.seenStylistSignatures = mergedExclude.slice(-45);
     } else {
       state.seenStylistSignatures = [];
     }
@@ -1038,11 +1401,13 @@ export async function generateOutfits({ isRestyle = false } = {}) {
         occasion,
         temp_f: tempF,
         condition,
+        ...(windMph !== null ? { wind_mph: windMph } : {}),
         time_of_day: timeOfDay,
         trend,
         anchor_item_id: anchorItemId,
         target_formality: targetFormality,
         refinement_feedback: refinementFeedback,
+        ...(refForRequest ? { reference_outfit: refForRequest } : {}),
         limit: 3,
         exclude_signatures: state.seenStylistSignatures,
         ...getAiPayload(),
@@ -1054,38 +1419,35 @@ export async function generateOutfits({ isRestyle = false } = {}) {
 
     state.activeRefinementFeedback = data.applied_feedback || refinementFeedback;
     state.effectiveStylistFormality = data.effective_formality ?? targetFormality;
+    state.activeStylistSessionContext = {
+      mode: "standard",
+      occasion,
+      trend,
+      trendLabel: trendObj?.label || trend,
+      anchorItemId,
+      targetFormality,
+      tempF,
+      condition,
+      windMph,
+      timeOfDay,
+    };
+    state.stylistLoadMoreExhausted = false;
+    if (data.reference_outfit_skipped_reason && state.activeReferenceOutfit) {
+      clearActiveReferenceOutfit({ reason: data.reference_outfit_skipped_reason });
+    }
 
     const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
-    state.recommendations = (data.outfits || []).map((o) => ({
-      ...o,
-      selection_source: o.selection_source || (data.selection_mode === "ai" ? "ai" : "rules"),
-      ai_catalog_count: data.ai_catalog_count || 0,
-      ai_catalog_mode: data.ai_catalog_mode || "",
-      used_garment_vision: Boolean(data.used_garment_vision),
-      visual_item_count: data.visual_item_count || 0,
-      visual_sheet_count: data.visual_sheet_count || 0,
-      ai_visual_mode: data.ai_visual_mode || "",
-      visual_rounds_used: data.visual_rounds_used || 1,
-      visual_retry_reason: data.visual_retry_reason || "",
-      full_catalog_count: data.full_catalog_count || data.ai_catalog_count || 0,
-      items: o.items.map((it) => byId.get(it.id) || it),
-      swap_options: Object.fromEntries(
-        Object.entries(o.swap_options || {}).map(([cat, alts]) => [
-          cat,
-          alts.map((a) => byId.get(a.id) || a),
-        ])
-      ),
-    }));
+    state.recommendations = hydrateRecommendedOutfits(data, byId);
     const newSigs = state.recommendations.map(getOutfitCoreSig).filter(Boolean);
     if (data.cycled_all) {
-      state.seenStylistSignatures = newSigs.slice(-30);
+      state.seenStylistSignatures = newSigs.slice(-45);
       toast("Showing fresh cycle of top matches.");
     } else {
       const merged = [...state.seenStylistSignatures];
       for (const sig of newSigs) {
         if (!merged.includes(sig)) merged.push(sig);
       }
-      state.seenStylistSignatures = merged.slice(-30);
+      state.seenStylistSignatures = merged.slice(-45);
     }
     saveStylistRotation();
     renderStylistResults();
@@ -1112,6 +1474,9 @@ export function resetStylistSession() {
   state.recommendations = [];
   state.seenStylistSignatures = [];
   state.lastStylistQueryKey = "";
+  state.activeStylistSessionContext = null;
+  state.activeReferenceOutfit = null;
+  state.stylistLoadMoreExhausted = false;
   state.activeRefinementFeedback = "";
   state.effectiveStylistFormality = null;
   state.activeInspiration = null;
@@ -1154,6 +1519,7 @@ export function resetStylistSession() {
   }
   $("#stylist-refine-clear-btn")?.classList.add("hidden");
   $("#stylist-inspiration-banner")?.classList.add("hidden");
+  $("#stylist-ref-banner")?.classList.add("hidden");
 
   renderStylistResults();
   toast("Stylist session cleared — ready for a fresh start.");
@@ -1206,7 +1572,7 @@ export async function generateSurpriseOutfit() {
       "Weekend Brunch",
     ];
     const randOcc = occasions[Math.floor(Math.random() * occasions.length)];
-    const { tempF, condition, timeOfDay } = getEffectiveStylistWeather();
+    const { tempF, condition, windMph, timeOfDay } = getEffectiveStylistWeather();
 
     const shuffledWardrobe = buildLightWardrobe(state.wardrobe);
     for (let i = shuffledWardrobe.length - 1; i > 0; i--) {
@@ -1227,6 +1593,7 @@ export async function generateSurpriseOutfit() {
         occasion: randOcc,
         temp_f: tempF,
         condition,
+        ...(windMph !== null ? { wind_mph: windMph } : {}),
         time_of_day: timeOfDay,
         trend: randTrend.key,
         anchor_item_id: randAnchor,
@@ -1240,27 +1607,22 @@ export async function generateSurpriseOutfit() {
     });
     succeeded = true;
 
+    state.activeStylistSessionContext = {
+      mode: "surprise",
+      occasion: randOcc,
+      trend: randTrend.key,
+      trendLabel: randTrend.label,
+      anchorItemId: null,
+      targetFormality: null,
+      tempF,
+      condition,
+      windMph,
+      timeOfDay,
+    };
+    state.stylistLoadMoreExhausted = false;
+
     const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
-    const mapped = (data.outfits || []).map((o) => ({
-      ...o,
-      selection_source: o.selection_source || (data.selection_mode === "ai" ? "ai" : "rules"),
-      ai_catalog_count: data.ai_catalog_count || 0,
-      ai_catalog_mode: data.ai_catalog_mode || "",
-      used_garment_vision: Boolean(data.used_garment_vision),
-      visual_item_count: data.visual_item_count || 0,
-      visual_sheet_count: data.visual_sheet_count || 0,
-      ai_visual_mode: data.ai_visual_mode || "",
-      visual_rounds_used: data.visual_rounds_used || 1,
-      visual_retry_reason: data.visual_retry_reason || "",
-      full_catalog_count: data.full_catalog_count || data.ai_catalog_count || 0,
-      items: o.items.map((it) => byId.get(it.id) || it),
-      swap_options: Object.fromEntries(
-        Object.entries(o.swap_options || {}).map(([cat, alts]) => [
-          cat,
-          alts.map((a) => byId.get(a.id) || a),
-        ])
-      ),
-    }));
+    const mapped = hydrateRecommendedOutfits(data, byId);
 
     if (mapped.length > 1) {
       const pickIdx = Math.floor(Math.random() * mapped.length);
@@ -1270,12 +1632,13 @@ export async function generateSurpriseOutfit() {
       state.recommendations = mapped;
     }
 
-    state.seenStylistSignatures = state.recommendations.map(getOutfitCoreSig).filter(Boolean).slice(-30);
+    state.seenStylistSignatures = state.recommendations.map(getOutfitCoreSig).filter(Boolean).slice(-45);
     state.lastStylistQueryKey = JSON.stringify([
       "surprise",
       randOcc.toLowerCase(),
       tempF,
       condition,
+      windMph,
       timeOfDay,
       randTrend.key,
     ]);
@@ -1286,7 +1649,8 @@ export async function generateSurpriseOutfit() {
     if (banner && bannerText) {
       const weatherTempLabel = toDisplayTemp(tempF);
       const weatherCondLabel = capFirst(condition || "mild");
-      bannerText.innerHTML = `<strong>Surprise Me:</strong> Randomly styled in <em>${esc(randTrend.label)}</em> for <em>${esc(randOcc)}</em> — matched to <strong>${esc(weatherTempLabel)} · ${esc(weatherCondLabel)}</strong>.`;
+      const windSuffix = windMph !== null && windMph >= 12 ? ` · Wind ${windMph} mph` : "";
+      bannerText.innerHTML = `<strong>Surprise Me:</strong> Randomly styled in <em>${esc(randTrend.label)}</em> for <em>${esc(randOcc)}</em> — matched to <strong>${esc(weatherTempLabel)} · ${esc(weatherCondLabel)}${esc(windSuffix)}</strong>.`;
       banner.classList.remove("hidden");
     }
 
@@ -1302,6 +1666,208 @@ export async function generateSurpriseOutfit() {
     btn.disabled = false;
     btn.textContent = "Surprise Me";
   }
+}
+
+/**
+ * Appends 3 fresh outfit variations below the currently displayed looks within the active Stylist session.
+ * Works after both `Style My Outfits` and `Surprise Me`, optionally steering around an occasion-scoped `referenceOutfit`.
+ * @param {object} [options={}] - Load more options.
+ * @param {Record<string, any>|null} [options.referenceOutfit=null] - Optional compact vibe reference outfit DNA.
+ * @returns {Promise<void>}
+ */
+export async function loadMoreStylistOutfits({ referenceOutfit = null } = {}) {
+  if (state.stylistLoadingMore) return;
+  if (!Array.isArray(state.recommendations) || !state.recommendations.length) {
+    await generateOutfits();
+    return;
+  }
+  if (state.recommendations.length >= MAX_STACKED_STYLIST_OUTFITS) {
+    toast(`Showing the maximum of ${MAX_STACKED_STYLIST_OUTFITS} looks in this session — hit Style My Outfits for a fresh set.`);
+    return;
+  }
+
+  const ctx = state.activeStylistSessionContext || {};
+  const liveWx = getEffectiveStylistWeather();
+  const occasion = ctx.occasion !== undefined ? ctx.occasion : ($("#occ-input")?.value || "").trim();
+  const trend = ctx.trend || $("#trend-select")?.value || "balanced";
+  const anchorItemId = ctx.mode === "surprise" ? null : (ctx.anchorItemId ?? ($("#anchor-select")?.value || null));
+  const rawFormality = Number($("#stylist-formality-slider")?.value || 0);
+  const targetFormality =
+    ctx.targetFormality !== undefined
+      ? ctx.targetFormality
+      : rawFormality >= 1 && rawFormality <= 5
+      ? rawFormality
+      : null;
+  const tempF = ctx.tempF !== undefined ? ctx.tempF : liveWx.tempF;
+  const condition = ctx.condition || liveWx.condition;
+  const windMph = ctx.windMph !== undefined ? ctx.windMph : liveWx.windMph;
+  const timeOfDay = ctx.timeOfDay || liveWx.timeOfDay;
+  const refinementFeedback = String(state.activeRefinementFeedback || ($("#stylist-refine-input")?.value || "")).trim();
+
+  let activeRef = referenceOutfit || state.activeReferenceOutfit || null;
+  if (activeRef) {
+    const compat = isClientReferenceOutfitCompatible(activeRef, occasion, targetFormality);
+    if (!compat.compatible) {
+      clearActiveReferenceOutfit({ reason: compat.reason });
+      activeRef = null;
+    } else if (referenceOutfit) {
+      state.activeReferenceOutfit = activeRef;
+      renderStylistReferenceBanner();
+    }
+  }
+
+  state.stylistLoadingMore = true;
+  const loadBtn = $("#stylist-load-more-btn");
+  const genBtn = $("#generate-outfits-btn");
+  const surpBtn = $("#surprise-me-btn");
+  const restyleBtn = $("#stylist-restyle-btn");
+  if (loadBtn) {
+    loadBtn.disabled = true;
+    loadBtn.textContent = activeRef ? "Finding Similar..." : "Loading 3 More...";
+  }
+  if (genBtn) genBtn.disabled = true;
+  if (surpBtn) surpBtn.disabled = true;
+  if (restyleBtn) restyleBtn.disabled = true;
+
+  const prevCount = state.recommendations.length;
+  const prevDisplayedCoreSigs = state.recommendations.map(getOutfitCoreSig).filter(Boolean);
+  const prevDisplayedFullSigs = new Set(
+    state.recommendations.map((o) => (Array.isArray(o.items) ? o.items.map((p) => p.id).join(",") : "")).filter(Boolean)
+  );
+  const excludeSigs = Array.isArray(state.seenStylistSignatures) ? [...state.seenStylistSignatures] : [];
+  for (const sig of prevDisplayedCoreSigs) {
+    if (!excludeSigs.includes(sig)) excludeSigs.push(sig);
+  }
+  if (activeRef?.core_signature && !excludeSigs.includes(activeRef.core_signature)) {
+    excludeSigs.push(activeRef.core_signature);
+  }
+  state.seenStylistSignatures = excludeSigs.slice(-45);
+  saveStylistRotation();
+
+  const hasAi = hasEffectiveTextAi();
+  const hasAnyPhoto = state.wardrobe.some((i) => i && typeof i.image_data === "string" && i.image_data.trim());
+  const progress = createStylistProgressController({
+    isMultiTurn: hasAi && hasAnyPhoto,
+    wardrobeCount: state.wardrobe.length,
+    hasAi,
+    isLoadMore: true,
+    hasReference: Boolean(activeRef),
+    appendMode: true,
+    buttonEl: loadBtn,
+  });
+  progress.start();
+  let succeeded = false;
+  try {
+    const data = await requestStylistRecommendations({
+      payloadBase: {
+        wardrobe: buildLightWardrobe(state.wardrobe),
+        occasion,
+        temp_f: tempF,
+        condition,
+        ...(windMph !== null ? { wind_mph: windMph } : {}),
+        time_of_day: timeOfDay,
+        trend,
+        anchor_item_id: anchorItemId,
+        target_formality: targetFormality,
+        refinement_feedback: refinementFeedback,
+        ...(activeRef ? { reference_outfit: activeRef } : {}),
+        limit: 3,
+        exclude_signatures: state.seenStylistSignatures,
+        ...getAiPayload(),
+        ...getAboutMeAiFields({ includePhoto: true }),
+      },
+      progress,
+    });
+    succeeded = true;
+
+    if (data.reference_outfit_skipped_reason && state.activeReferenceOutfit) {
+      clearActiveReferenceOutfit({ reason: data.reference_outfit_skipped_reason });
+      activeRef = null;
+    }
+
+    const byId = new Map(state.wardrobe.map((i) => [i.id, i]));
+    const extraMeta = activeRef ? { from_reference_title: activeRef.title } : {};
+    const incoming = hydrateRecommendedOutfits(data, byId, extraMeta);
+    const existingCoreSet = new Set(prevDisplayedCoreSigs);
+    const fresh = [];
+    for (const o of incoming) {
+      const cSig = getOutfitCoreSig(o);
+      if (cSig && !existingCoreSet.has(cSig)) {
+        existingCoreSet.add(cSig);
+        fresh.push(o);
+      }
+    }
+    if (!fresh.length) {
+      for (const o of incoming) {
+        const fSig = Array.isArray(o.items) ? o.items.map((p) => p.id).join(",") : "";
+        if (fSig && !prevDisplayedFullSigs.has(fSig)) {
+          prevDisplayedFullSigs.add(fSig);
+          fresh.push(o);
+        }
+      }
+    }
+
+    const allowedAdd = Math.max(0, MAX_STACKED_STYLIST_OUTFITS - state.recommendations.length);
+    const toAppend = fresh.slice(0, allowedAdd);
+    if (toAppend.length) {
+      state.recommendations = [...state.recommendations, ...toAppend].map((o, idx) => ({
+        ...o,
+        rank: idx + 1,
+      }));
+      const mergedSeen = [...state.seenStylistSignatures];
+      for (const o of toAppend) {
+        const sig = getOutfitCoreSig(o);
+        if (sig && !mergedSeen.includes(sig)) mergedSeen.push(sig);
+      }
+      state.seenStylistSignatures = mergedSeen.slice(-45);
+      saveStylistRotation();
+      state.stylistLoadMoreExhausted = Boolean(data.cycled_all && toAppend.length < 3);
+      toast(
+        activeRef
+          ? `Added ${toAppend.length} fresh look${toAppend.length === 1 ? "" : "s"} inspired by ${activeRef.title}.`
+          : `Added ${toAppend.length} more outfit option${toAppend.length === 1 ? "" : "s"}.`
+      );
+    } else {
+      state.stylistLoadMoreExhausted = true;
+      toast("You've seen all distinct combinations for this setup — try adjusting occasion or vibe.");
+    }
+    renderStylistResults();
+    if (toAppend.length) {
+      const firstNew = document.querySelector?.(`.outfit-card[data-outfit-idx="${prevCount}"]`);
+      if (firstNew && typeof firstNew.scrollIntoView === "function") {
+        firstNew.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+    if (data.ai_warning) {
+      toast(`AI Stylist fallback: ${data.ai_warning} Used built-in styling notes.`, true);
+    }
+  } catch (err) {
+    renderStylistResults();
+    toast(err.message, true);
+  } finally {
+    progress.stop({ save: succeeded });
+    state.stylistLoadingMore = false;
+    if (genBtn) genBtn.disabled = false;
+    if (surpBtn) surpBtn.disabled = false;
+    if (restyleBtn) restyleBtn.disabled = false;
+    const postBtn = $("#stylist-load-more-btn");
+    if (postBtn) {
+      postBtn.disabled = state.recommendations.length >= MAX_STACKED_STYLIST_OUTFITS;
+      postBtn.textContent = "Load 3 More Outfits";
+    }
+  }
+}
+
+/**
+ * Pins the specified outfit card as an occasion-scoped vibe reference and appends 3 fresh matching looks below.
+ * @param {number} outfitIdx - Zero-based index of the clicked outfit in `state.recommendations`.
+ * @returns {Promise<void>}
+ */
+export async function generateMoreLikeOutfit(outfitIdx) {
+  const outfit = state.recommendations[outfitIdx];
+  if (!outfit) return;
+  const refPayload = buildReferenceOutfitPayload(outfit, state.activeStylistSessionContext, outfitIdx);
+  await loadMoreStylistOutfits({ referenceOutfit: refPayload });
 }
 
 /**
@@ -1327,6 +1893,7 @@ export function renderStylistResults() {
   if (clearRefineBtn) {
     clearRefineBtn.classList.toggle("hidden", !feedbackText && !inputVal);
   }
+  renderStylistReferenceBanner();
 
   if (!outfits.length) {
     root.innerHTML = `
@@ -1338,7 +1905,8 @@ export function renderStylistResults() {
     return;
   }
 
-  root.innerHTML = outfits
+  const activeRefSig = state.activeReferenceOutfit?.core_signature || "";
+  const cardsHtml = outfits
     .map((outfit, oIdx) => {
       const itemsList = Array.isArray(outfit.items) ? outfit.items : [];
       const selectedIds = new Set(itemsList.map((p) => p.id));
@@ -1363,23 +1931,11 @@ export function renderStylistResults() {
       const firstSwapCat = firstSwapPiece ? firstSwapPiece.category : "";
       const firstSwapItemId = firstSwapPiece ? firstSwapPiece.id : "";
       const firstSwapRole = firstSwapPiece ? (outfit.layer_roles?.[firstSwapPiece.id] || "") : "";
-      const pieceNames = itemsList.map((p) => String(p.name || "").trim()).filter(Boolean);
-      const layerRoles = outfit.layer_roles || {};
-      const layeredTops = itemsList
-        .filter((p) => (layerRoles[p.id] === "base" || layerRoles[p.id] === "midlayer") && String(p.name || "").trim())
-        .sort((a, b) => (layerRoles[a.id] === "base" ? 0 : 1) - (layerRoles[b.id] === "base" ? 0 : 1));
-      let cardTitle = `Look #${oIdx + 1}`;
-      if (layeredTops.length >= 2) {
-        const topPairItems = layeredTops.slice(0, 2);
-        const topIds = new Set(topPairItems.map((p) => p.id));
-        const topPair = topPairItems.map((p) => String(p.name || "").trim()).join(" + ");
-        const nextPiece =
-          itemsList.find((p) => p.category === "bottoms" && !topIds.has(p.id) && String(p.name || "").trim()) ||
-          itemsList.find((p) => !topIds.has(p.id) && String(p.name || "").trim());
-        cardTitle = nextPiece ? `${topPair} & ${String(nextPiece.name).trim()}` : topPair;
-      } else if (pieceNames.length) {
-        cardTitle = pieceNames.slice(0, 2).join(" & ");
-      }
+      const cardTitle = getOutfitCardTitle(outfit, oIdx);
+      const isActiveRef = Boolean(activeRefSig && activeRefSig === getOutfitCoreSig(outfit));
+      const refMatchTagHtml = outfit.from_reference_title
+        ? `<span class="outfit-ref-match-tag" title="Generated with ${esc(outfit.from_reference_title)} as your vibe reference">Similar to ${esc(outfit.from_reference_title)}</span>`
+        : "";
       const paletteDots = (outfit.color_palette || [])
         .map((c) => `<span class="palette-dot" title="${esc(c.name)}" style="background:${esc(c.hex)}"></span>`)
         .join("");
@@ -1436,7 +1992,7 @@ export function renderStylistResults() {
         : "Matched by built-in rules (offline / fallback)";
       const curationBadgeHtml = `<span class="outfit-source-badge ${isAiCurated ? "is-ai" : "is-rules"}${isVisualAi ? " is-visual" : ""}" title="${esc(curationTitle)}">${isVisualAi ? "AI Curated · Visual" : isAiCurated ? "AI Curated" : "Rule Matched"}</span>`;
       return `
-      <article class="outfit-card" data-outfit-idx="${oIdx}">
+      <article class="outfit-card${isActiveRef ? " is-ref-source" : ""}" data-outfit-idx="${oIdx}">
         <div class="outfit-collage-plate${hasManyPieces ? " has-many-pieces" : ""}">
           ${oIdx === 0 ? `<span class="outfit-best-badge">BEST MATCH</span>` : ""}
           ${
@@ -1452,6 +2008,7 @@ export function renderStylistResults() {
             ${curationBadgeHtml}
             ${paletteDots ? `<span class="palette-dots">${paletteDots}</span>` : ""}
           </div>
+          ${refMatchTagHtml}
           <h3 class="outfit-card-title">${esc(cardTitle)}</h3>
           <div class="why-box">
             <p class="outfit-stylist-note">${esc(outfit.stylist_note)}</p>
@@ -1468,6 +2025,7 @@ export function renderStylistResults() {
                 ? `<button type="button" class="outfit-inline-btn" data-swap-outfit="${oIdx}" data-swap-cat="${esc(firstSwapCat)}" data-swap-item-id="${esc(firstSwapItemId)}" data-swap-role="${esc(firstSwapRole)}">Swap Piece</button>`
                 : ""
             }
+            <button type="button" class="outfit-inline-btn${isActiveRef ? " is-ref-active" : ""}" data-more-like-outfit="${oIdx}" title="Append 3 fresh outfits with a similar vibe for this occasion">${isActiveRef ? "★ Vibe Reference" : "More Like This"}</button>
             <button type="button" class="outfit-inline-btn is-primary" data-open-save-outfit="${oIdx}">Save Look</button>
             <button type="button" class="outfit-inline-btn" data-log-stylist-outfit="${oIdx}" title="Log this outfit to today's calendar">Log to Calendar</button>
             ${
@@ -1481,6 +2039,29 @@ export function renderStylistResults() {
     `;
     })
     .join("");
+
+  const atCap = outfits.length >= MAX_STACKED_STYLIST_OUTFITS;
+  const ctx = state.activeStylistSessionContext;
+  const ref = state.activeReferenceOutfit;
+  const loadMoreDesc = ref
+    ? `Keeping these looks on screen · Next batch follows vibe reference "${ref.title}"`
+    : ctx?.mode === "surprise"
+    ? `Keeping these looks on screen · More options in ${ctx.trendLabel || "this vibe"} (${ctx.occasion || "Surprise Me"})`
+    : "Keeping these looks on screen · Appends 3 fresh combos from the same session";
+  const loadMoreBarHtml = `
+    <div id="stylist-load-more-bar" class="stylist-load-more-bar" role="region" aria-label="Load more outfit recommendations">
+      <div class="stylist-load-more-copy">
+        <strong>Showing ${outfits.length} look${outfits.length === 1 ? "" : "s"}${atCap ? " (session limit)" : ""}</strong>
+        <span>${esc(atCap ? "Start a fresh Style My Outfits session to generate more looks." : loadMoreDesc)}</span>
+      </div>
+      <div class="stylist-load-more-actions">
+        <button type="button" id="stylist-load-more-btn" class="btn btn-secondary stylist-load-more-btn"${atCap || state.stylistLoadingMore ? " disabled" : ""}>
+          ${state.stylistLoadingMore ? "Loading..." : "Load 3 More Outfits"}
+        </button>
+      </div>
+    </div>
+  `;
+  root.innerHTML = `${cardsHtml}${loadMoreBarHtml}`;
 }
 
 /**

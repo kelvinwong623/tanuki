@@ -742,6 +742,16 @@ export async function handlePostRequest({ path, request, env }) {
     const targetFormality =
       Number.isFinite(parsedTf) && parsedTf >= 1 ? Math.max(1, Math.min(5, parsedTf)) : null;
     const refinementFeedback = String(body.refinement_feedback || "").trim().slice(0, 280);
+    const rawWind = body.wind_mph;
+    const parsedWind =
+      rawWind !== null && rawWind !== undefined && rawWind !== "" && typeof rawWind !== "boolean"
+        ? Number(rawWind)
+        : NaN;
+    const windMph = Number.isFinite(parsedWind) && parsedWind >= 0 ? Math.max(0, Math.min(100, Math.round(parsedWind))) : null;
+    const referenceOutfit =
+      body.reference_outfit && typeof body.reference_outfit === "object" && !Array.isArray(body.reference_outfit)
+        ? body.reference_outfit
+        : null;
     let result = await shortlistOutfitItems({
       wardrobe,
       occasion: String(body.occasion || ""),
@@ -764,6 +774,8 @@ export async function handlePostRequest({ path, request, env }) {
       targetFormality,
       refinementFeedback,
       maxItems: safeMaxItems,
+      windMph,
+      referenceOutfit,
     });
     if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);
     const warn = String(result.ai_warning || "");
@@ -816,6 +828,16 @@ export async function handlePostRequest({ path, request, env }) {
         ? Math.max(1, Math.min(2, Math.round(rawRound)))
         : 1;
     const allowMoreItems = body.allow_more_items !== undefined ? Boolean(body.allow_more_items) : true;
+    const rawWind = body.wind_mph;
+    const parsedWind =
+      rawWind !== null && rawWind !== undefined && rawWind !== "" && typeof rawWind !== "boolean"
+        ? Number(rawWind)
+        : NaN;
+    const windMph = Number.isFinite(parsedWind) && parsedWind >= 0 ? Math.max(0, Math.min(100, Math.round(parsedWind))) : null;
+    const referenceOutfit =
+      body.reference_outfit && typeof body.reference_outfit === "object" && !Array.isArray(body.reference_outfit)
+        ? body.reference_outfit
+        : null;
     let result = await recommendOutfits({
       wardrobe,
       occasion: String(body.occasion || ""),
@@ -842,6 +864,8 @@ export async function handlePostRequest({ path, request, env }) {
       visualItemMap,
       visualRound: safeVisualRound,
       allowMoreItems,
+      windMph,
+      referenceOutfit,
       env,
     });
     if (effKeys.using_owner_key) result = redactSecrets(result, serverKeyList);

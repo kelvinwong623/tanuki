@@ -474,13 +474,54 @@ def _pick_best_base_top_for_midlayer(
     return best_cand
 
 
-def _effective_temp_f(temp_f: int, condition: str, time_of_day: str = "all_day") -> int:
-    """Estimate feels-like temperature factoring in wind chill and evening/night cooling.
+def _normalize_wind_mph(val: Any) -> Optional[int]:
+    """Parse an optional wind speed in mph into a clamped integer ``0..100``.
+
+    Args:
+        val: Raw wind speed value from weather API or manual override.
+
+    Returns:
+        Rounded wind speed integer in ``[0, 100]``, or ``None`` when unset, boolean,
+        non-finite, negative, or unparseable.
+    """
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if num != num or num in (float("inf"), float("-inf")) or num < 0:
+        return None
+    return max(0, min(100, int(round(num))))
+
+
+def _is_windy_weather(condition: str, wind_mph: Optional[int] = None) -> bool:
+    """Return whether weather conditions indicate meaningful wind (breezy or stronger).
+
+    Args:
+        condition: Lowercase weather condition label.
+        wind_mph: Optional normalized wind speed in mph.
+
+    Returns:
+        ``True`` when condition text mentions ``"wind"`` or ``wind_mph >= 12``.
+    """
+    cond = (condition or "mild").lower()
+    return ("wind" in cond) or (wind_mph is not None and wind_mph >= 12)
+
+
+def _effective_temp_f(
+    temp_f: int,
+    condition: str,
+    time_of_day: str = "all_day",
+    wind_mph: Optional[int] = None,
+) -> int:
+    """Estimate feels-like temperature factoring in live wind chill and evening/night cooling.
 
     Args:
         temp_f: Ambient temperature in degrees Fahrenheit.
         condition: Weather condition text (e.g. ``"windy"``, ``"cloudy"``).
         time_of_day: Time-of-day selector (``"all_day"``, ``"night"``, ``"evening"``, etc.).
+        wind_mph: Optional live or manual wind speed in mph.
 
     Returns:
         Adjusted effective temperature in degrees Fahrenheit.
@@ -488,11 +529,355 @@ def _effective_temp_f(temp_f: int, condition: str, time_of_day: str = "all_day")
     eff = _safe_int(temp_f, 68)
     cond = (condition or "mild").lower()
     tod = (time_of_day or "all_day").lower()
-    if "wind" in cond and eff <= 65:
+    norm_wind = _normalize_wind_mph(wind_mph)
+    if norm_wind is not None and eff <= 68:
+        if norm_wind >= 28:
+            eff -= 10
+        elif norm_wind >= 20:
+            eff -= 7
+        elif norm_wind >= 12:
+            eff -= 4
+        elif "wind" in cond and eff <= 65:
+            eff -= 5
+    elif "wind" in cond and eff <= 65:
         eff -= 5
     if tod in ("night", "evening") and eff <= 65:
         eff -= 3
     return eff
+
+
+_EXPERIENCE_BUCKET_LABELS: Dict[str, str] = {
+    "formal": "Formal / Special Event",
+    "work": "Work / Office",
+    "evening_party": "Date / Evening / Party",
+    "active_travel": "Active / Travel",
+    "outdoor": "Outdoor / Commute",
+    "casual_day": "Casual Daytime",
+}
+
+
+def _experience_bucket(occasion: str, target_formality: Optional[float] = None) -> str:
+    """Classify an occasion string (with optional formality fallback) into an experience bucket.
+
+    Used to ensure reference outfits only apply across compatible occasions/experiences.
+
+    Args:
+        occasion: Free-text occasion label.
+        target_formality: Optional explicit or effective formality score (1.0-5.0).
+
+    Returns:
+        One of ``"formal"``, ``"work"``, ``"evening_party"``, ``"active_travel"``,
+        ``"outdoor"``, or ``"casual_day"``.
+    """
+    low = (occasion or "").lower().strip()
+    rules = (
+        (("wedding", "gala", "cocktail", "black tie", "formal", "ceremony", "tuxedo", "prom"), "formal"),
+        (("interview", "presentation", "client", "boardroom", "conference", "work", "office", "business"), "work"),
+        (
+            (
+                "date",
+                "dinner",
+                "gallery",
+                "museum",
+                "theater",
+                "bar",
+                "night out",
+                "anniversary",
+                "christmas",
+                "xmas",
+                "holiday",
+                "thanksgiving",
+                "new year",
+                "hanukkah",
+                "festive",
+                "party",
+                "celebration",
+                "reception",
+                "gathering",
+                "family",
+                "birthday",
+                "banquet",
+            ),
+            "evening_party",
+        ),
+        (("gym", "workout", "run", "hike", "errand", "flight", "travel", "airport", "sport", "athleisure"), "active_travel"),
+        (("rain", "commute", "outdoor", "festival", "concert", "camping"), "outdoor"),
+        (("brunch", "coffee", "lunch", "shopping", "casual", "hangout", "weekend", "walk"), "casual_day"),
+    )
+    if low:
+        for keywords, bucket in rules:
+            if any(re.search(rf"\b{re.escape(k)}\b", low) for k in keywords):
+                return bucket
+    if target_formality is not None:
+        tf = float(target_formality)
+        if tf >= 4.1:
+            return "formal"
+        if tf >= 3.3:
+            return "work"
+        if tf <= 1.5:
+            return "active_travel"
+    return "casual_day"
+
+
+def _normalize_reference_outfit(raw: Any) -> Optional[Dict[str, Any]]:
+    """Validate and normalize a compact reference outfit DNA payload (zero images).
+
+    Args:
+        raw: Arbitrary client payload representing a liked outfit reference.
+
+    Returns:
+        Normalized reference outfit dictionary, or ``None`` if empty or unusable.
+    """
+    if not isinstance(raw, dict):
+        return None
+
+    def _clean_str_list(val: Any, max_items: int, max_len: int = 40) -> List[str]:
+        """Trim, deduplicate, and length-cap an optional list of strings."""
+        if not isinstance(val, list):
+            return []
+        out: List[str] = []
+        seen_low = set()
+        for entry in val:
+            s = str(entry or "").strip()[:max_len]
+            low = s.lower()
+            if not s or low in seen_low:
+                continue
+            seen_low.add(low)
+            out.append(s)
+            if len(out) >= max_items:
+                break
+        return out
+
+    title = str(raw.get("title") or "").strip()[:80]
+    occasion = str(raw.get("occasion") or "").strip()[:80]
+    harmony_type = str(raw.get("harmony_type") or "").strip()[:60]
+    stylist_note = str(raw.get("stylist_note") or "").strip()[:220]
+    colors = _clean_str_list(raw.get("colors"), 6, 32)
+    fabrics = _clean_str_list(raw.get("fabrics"), 6, 32)
+    fits = _clean_str_list(raw.get("fits"), 4, 24)
+    style_tags = _clean_str_list(raw.get("style_tags"), 8, 28)
+    item_summaries = _clean_str_list(raw.get("item_summaries"), 6, 64)
+    item_ids = _clean_str_list(raw.get("item_ids"), 8, 64)
+    core_signature = str(raw.get("core_signature") or "").strip()[:180]
+
+    if not (title or item_summaries or colors or style_tags):
+        return None
+
+    inferred_form, _lbl, _tags = _infer_occasion_target(occasion)
+    raw_form = raw.get("avg_formality")
+    avg_form: float
+    if raw_form not in (None, "") and not isinstance(raw_form, bool):
+        try:
+            fnum = float(raw_form)
+            avg_form = max(1.0, min(5.0, fnum)) if fnum == fnum else float(inferred_form)
+        except (TypeError, ValueError):
+            avg_form = float(inferred_form)
+    else:
+        avg_form = float(inferred_form)
+
+    raw_bucket = str(raw.get("experience_bucket") or "").strip().lower()
+    bucket = raw_bucket if raw_bucket in _EXPERIENCE_BUCKET_LABELS else _experience_bucket(occasion, avg_form)
+
+    return {
+        "title": title or "Liked Look",
+        "occasion": occasion,
+        "experience_bucket": bucket,
+        "avg_formality": round(avg_form, 2),
+        "harmony_type": harmony_type,
+        "colors": colors,
+        "fabrics": fabrics,
+        "fits": fits,
+        "style_tags": style_tags,
+        "item_summaries": item_summaries,
+        "item_ids": item_ids,
+        "core_signature": core_signature,
+        "is_layered_tops": bool(raw.get("is_layered_tops", False)),
+        "has_outerwear": bool(raw.get("has_outerwear", False)),
+        "stylist_note": stylist_note,
+    }
+
+
+def _is_reference_outfit_compatible(
+    ref_outfit: Optional[Dict[str, Any]],
+    target_occasion: str,
+    target_formality: float,
+) -> Tuple[bool, str]:
+    """Check whether a reference outfit is appropriate for the target occasion and formality.
+
+    Prevents casual coffee looks from leaking into formal weddings/galas (or gym/active looks
+    into office presentations) by enforcing both experience-bucket and formality-gap guards.
+
+    Args:
+        ref_outfit: Normalized reference outfit dictionary.
+        target_occasion: Effective occasion string for the new styling request.
+        target_formality: Effective target formality score (1.0-5.0).
+
+    Returns:
+        Tuple ``(compatible, reason)`` where ``reason`` explains why it was skipped when ``False``.
+    """
+    if not ref_outfit:
+        return (False, "")
+    ref_bucket = str(ref_outfit.get("experience_bucket") or "casual_day")
+    target_bucket = _experience_bucket(target_occasion, target_formality)
+    ref_form = float(ref_outfit.get("avg_formality", 2.3))
+    form_gap = abs(float(target_formality) - ref_form)
+
+    if form_gap > 1.25:
+        return (
+            False,
+            f"Skipped reference look '{ref_outfit.get('title', 'Liked Look')}': formality differs too much for this request.",
+        )
+
+    compatible = False
+    if ref_bucket == target_bucket:
+        compatible = True
+    elif ref_bucket == "formal" or target_bucket == "formal":
+        compatible = False
+    elif ref_bucket == "active_travel":
+        compatible = target_bucket == "outdoor"
+    elif ref_bucket == "work":
+        compatible = target_bucket == "evening_party" and form_gap <= 1.0
+    elif ref_bucket == "evening_party":
+        compatible = target_bucket in ("work", "casual_day") and form_gap <= 1.0
+    elif ref_bucket == "casual_day":
+        compatible = target_bucket == "outdoor" or (target_bucket == "evening_party" and form_gap <= 1.0)
+    elif ref_bucket == "outdoor":
+        compatible = target_bucket in ("casual_day", "active_travel")
+
+    if not compatible:
+        ref_lbl = _EXPERIENCE_BUCKET_LABELS.get(ref_bucket, ref_bucket)
+        tgt_lbl = _EXPERIENCE_BUCKET_LABELS.get(target_bucket, target_bucket)
+        return (
+            False,
+            f"Skipped reference look '{ref_outfit.get('title', 'Liked Look')}' ({ref_lbl}) — not a match for {tgt_lbl}.",
+        )
+    return (True, "")
+
+
+def _format_reference_outfit_prompt_block(ref_outfit: Optional[Dict[str, Any]], for_shortlist: bool = False) -> str:
+    """Format a compact ReferenceOutfitVibe prompt block for Turn 1 or Turn 2 AI styling.
+
+    Args:
+        ref_outfit: Compatible normalized reference outfit dictionary.
+        for_shortlist: When ``True``, tailors wording for Turn 1 shortlisting instead of Turn 2 curation.
+
+    Returns:
+        Prompt instruction line ending with a newline, or empty string when unset.
+    """
+    if not ref_outfit:
+        return ""
+    bits: List[str] = [f"Title='{ref_outfit['title']}'"]
+    if ref_outfit.get("harmony_type"):
+        bits.append(f"Harmony='{ref_outfit['harmony_type']}'")
+    if ref_outfit.get("colors"):
+        bits.append(f"Colors=[{', '.join(ref_outfit['colors'])}]")
+    if ref_outfit.get("fabrics"):
+        bits.append(f"Fabrics=[{', '.join(ref_outfit['fabrics'])}]")
+    if ref_outfit.get("fits"):
+        bits.append(f"Fits=[{', '.join(ref_outfit['fits'])}]")
+    if ref_outfit.get("style_tags"):
+        bits.append(f"Tags=[{', '.join(ref_outfit['style_tags'])}]")
+    if ref_outfit.get("is_layered_tops"):
+        bits.append("Structure=layered base+midlayer")
+    if ref_outfit.get("item_summaries"):
+        bits.append(f"Pieces=[{'; '.join(ref_outfit['item_summaries'])}]")
+    if ref_outfit.get("stylist_note"):
+        bits.append(f"OriginalNote='{ref_outfit['stylist_note']}'")
+    action_cue = (
+        "Prioritize pieces that recreate this mood, color temperature, fabric mix, and silhouette with fresh variations."
+        if for_shortlist
+        else "Build FRESH, DIFFERENT outfits that echo this palette, texture mix, silhouette, and vibe — do NOT copy the exact reference combination, and always prioritize weather, wind chill, ComfortRange, and layering safety rules."
+    )
+    return f"ReferenceOutfitVibe: {'; '.join(bits)}. {action_cue}\n"
+
+
+def _score_reference_outfit_item_affinity(item: Dict[str, Any], ref_outfit: Optional[Dict[str, Any]]) -> float:
+    """Compute a soft capped per-item affinity bonus (``<= 2.0``) toward a compatible reference outfit.
+
+    Args:
+        item: Wardrobe garment dictionary.
+        ref_outfit: Compatible normalized reference outfit dictionary.
+
+    Returns:
+        Affinity bonus capped at ``2.0`` points.
+    """
+    if not ref_outfit:
+        return 0.0
+    bonus = 0.0
+    ref_colors = [c.lower() for c in (ref_outfit.get("colors") or [])]
+    ref_fabrics = [f.lower() for f in (ref_outfit.get("fabrics") or [])]
+    ref_fits = {f.lower() for f in (ref_outfit.get("fits") or [])}
+    ref_tags = {t.lower() for t in (ref_outfit.get("style_tags") or [])}
+
+    cnames = " ".join(c["name"].lower() for c in extract_item_colors(item))
+    if ref_colors and any(rc in cnames or (cnames and any(tok in rc for tok in cnames.split() if len(tok) >= 4)) for rc in ref_colors):
+        bonus += 0.7
+    fabric = str(item.get("fabric") or "").lower()
+    if fabric and any(rf in fabric or fabric in rf for rf in ref_fabrics):
+        bonus += 0.5
+    fit = str(item.get("fit") or "").lower()
+    if fit and fit in ref_fits:
+        bonus += 0.4
+    tags = {str(t).lower() for t in (item.get("style_tags") or [])}
+    if ref_tags and tags.intersection(ref_tags):
+        bonus += 0.4
+    return min(2.0, round(bonus, 2))
+
+
+def _score_reference_outfit_affinity(
+    items: List[Dict[str, Any]],
+    ref_outfit: Optional[Dict[str, Any]],
+) -> Tuple[float, List[str]]:
+    """Score soft aesthetic similarity (capped at ``4.5`` pts) toward a compatible reference outfit.
+
+    Args:
+        items: Garment dictionaries forming a candidate outfit.
+        ref_outfit: Compatible normalized reference outfit dictionary.
+
+    Returns:
+        Tuple ``(affinity_bonus, tips)`` where ``affinity_bonus`` is in ``[0.0, 4.5]``.
+    """
+    if not ref_outfit or not items:
+        return (0.0, [])
+    ref_colors = [c.lower() for c in (ref_outfit.get("colors") or [])]
+    ref_fabrics = [f.lower() for f in (ref_outfit.get("fabrics") or [])]
+    ref_fits = {f.lower() for f in (ref_outfit.get("fits") or [])}
+    ref_tags = {t.lower() for t in (ref_outfit.get("style_tags") or [])}
+
+    color_pts = 0.0
+    if ref_colors:
+        for it in items:
+            cnames = " ".join(c["name"].lower() for c in extract_item_colors(it))
+            if any(rc in cnames for rc in ref_colors):
+                color_pts += 0.8
+        color_pts = min(1.8, color_pts)
+
+    fabric_hits = 0
+    if ref_fabrics:
+        seen_f = set()
+        for it in items:
+            fab = str(it.get("fabric") or "").lower()
+            if fab and fab not in seen_f and any(rf in fab or fab in rf for rf in ref_fabrics):
+                seen_f.add(fab)
+                fabric_hits += 1
+    fabric_pts = min(1.2, fabric_hits * 0.6)
+
+    fit_hits = sum(1 for it in items if str(it.get("fit") or "").lower() in ref_fits) if ref_fits else 0
+    fit_pts = min(1.0, fit_hits * 0.5)
+
+    item_tags = {str(t).lower() for it in items for t in (it.get("style_tags") or [])}
+    tag_pts = min(1.0, len(item_tags.intersection(ref_tags)) * 0.4) if ref_tags else 0.0
+
+    tops_count = sum(1 for it in items if it.get("category") == "tops")
+    layer_pts = 0.5 if (ref_outfit.get("is_layered_tops") and tops_count >= 2) else 0.0
+
+    total_bonus = round(min(4.5, color_pts + fabric_pts + fit_pts + tag_pts + layer_pts), 1)
+    tips = (
+        [f"Vibe Match: Echoes '{ref_outfit.get('title', 'Liked Look')}' palette and silhouette."]
+        if total_bonus >= 1.5
+        else []
+    )
+    return (total_bonus, tips)
 
 
 def _is_winter_holiday_occasion(occasion: str) -> bool:
@@ -979,12 +1364,14 @@ def _score_weather_fit(
     condition: str,
     time_of_day: str = "all_day",
     comfort_thresholds: Optional[Dict[str, int]] = None,
+    wind_mph: Optional[int] = None,
 ) -> Tuple[float, List[str]]:
-    """Score how well an outfit candidate handles temperature, wind/rain, and time of day (0-24).
+    """Score how well an outfit candidate handles temperature, wind chill, rain, and time of day (0-24).
 
     Uses personalized ``comfort_thresholds`` (default ``58–76°F``) to penalize warm-weather
-    garments in cold weather, separate windproofing from thermal insulation, and penalize a
-    bare tee paired only with a thin unlined utility/windbreaker shell below ``deep_cold_cut``.
+    garments in cold weather, separate windproofing from thermal insulation, reward wind-blocking
+    layers during breezy/windy weather (including rainy+windy combos), and penalize a bare tee
+    paired only with a thin unlined utility/windbreaker shell below ``deep_cold_cut``.
 
     Args:
         items: List of garment dictionaries forming a candidate outfit.
@@ -992,6 +1379,7 @@ def _score_weather_fit(
         condition: Weather condition label (e.g. ``"mild"``, ``"rainy"``, ``"windy"``).
         time_of_day: Time-of-day selector used for evening/night cooling adjustments.
         comfort_thresholds: Optional derived thresholds from ``_resolve_comfort_thresholds``.
+        wind_mph: Optional live or manual wind speed in mph.
 
     Returns:
         A ``(weather_score, applied_tips)`` tuple.
@@ -999,7 +1387,10 @@ def _score_weather_fit(
     score = 16.0
     tips: List[str] = []
     cond = (condition or "mild").lower()
-    eff_temp = _effective_temp_f(temp_f, cond, time_of_day)
+    norm_wind = _normalize_wind_mph(wind_mph)
+    eff_temp = _effective_temp_f(temp_f, cond, time_of_day, wind_mph=norm_wind)
+    is_windy = _is_windy_weather(cond, norm_wind)
+    strong_wind = (norm_wind is not None and norm_wind >= 18) or ("wind" in cond)
     ct = comfort_thresholds or _resolve_comfort_thresholds(None)
     cold_cut = ct["cold_layer_cut"]
     deep_cold_cut = ct["deep_cold_cut"]
@@ -1044,7 +1435,7 @@ def _score_weather_fit(
         if any(_is_sleeveless_top(i) for i in items):
             score -= 3.0 if has_outer else 8.0
 
-    is_wet_or_windy = any(k in cond for k in ("rain", "snow", "wind"))
+    is_wet_or_windy = any(k in cond for k in ("rain", "snow")) or is_windy
     standalone_hoodie_floor = max(42, deep_cold_cut - 4)
     if eff_temp <= cold_cut:
         if has_outer:
@@ -1088,15 +1479,29 @@ def _score_weather_fit(
             score -= 4.0
         if any(_is_open_sandal(i) for i in items) or "suede" in all_text:
             score -= 5.0
-    elif "wind" in cond:
-        if "windproof" in all_weather_tags or has_outer:
-            score += 2.5
-            tips.append("Wind-Ready Layer: Outer layer blocks wind chill.")
     elif "hot" in cond or "humid" in cond:
         if "wool" in all_text or "fleece" in all_text:
             score -= 6.0
         elif "breathable" in all_weather_tags:
             score += 2.5
+
+    if is_windy:
+        if "windproof" in all_weather_tags:
+            score += 3.0 if strong_wind else 2.5
+            tips.append(
+                f"Wind-Ready Layer: Windproof outer blocks {norm_wind} mph wind chill."
+                if norm_wind is not None
+                else "Wind-Ready Layer: Outer layer blocks wind chill."
+            )
+        elif has_outer:
+            score += 2.5 if strong_wind else 2.0
+            tips.append(
+                f"Wind-Ready Layer: Outer layer helps block {norm_wind} mph wind."
+                if norm_wind is not None
+                else "Wind-Ready Layer: Outer layer blocks wind chill."
+            )
+        elif strong_wind and eff_temp <= shorts_cut:
+            score -= 2.5
 
     if len(tops) >= 2 and _is_valid_top_layer_pair(tops[0], tops[1]):
         if eff_temp <= shorts_cut:
@@ -1245,6 +1650,8 @@ def _rank_category_pool(
     is_winter_holiday: bool = False,
     refinement: Optional[Dict[str, Any]] = None,
     comfort_thresholds: Optional[Dict[str, int]] = None,
+    wind_mph: Optional[int] = None,
+    reference_outfit: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Filter and rank every wardrobe item in one category by weather, occasion, and trend fit.
 
@@ -1357,8 +1764,14 @@ def _rank_category_pool(
 
         if ("rain" in condition or "snow" in condition) and ("waterproof" in wtags or "water-resistant" in wtags):
             s += 4.0
-        if "wind" in condition and "windproof" in wtags:
-            s += 3.0
+        norm_wind = _normalize_wind_mph(wind_mph)
+        is_windy = _is_windy_weather(condition, norm_wind)
+        strong_wind = (norm_wind is not None and norm_wind >= 18) or ("wind" in condition)
+        if is_windy:
+            if "windproof" in wtags:
+                s += 3.5 if strong_wind else 3.0
+            elif category == "outerwear" and eff_temp <= shorts_cut:
+                s += 1.5
         if eff_temp <= warm_fabric_cut and any(k in text for k in ("wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated")):
             s += 2.5
         if category == "outerwear" and eff_temp <= deep_cold_cut:
@@ -1368,6 +1781,8 @@ def _rank_category_pool(
                 s -= 2.0
 
         s += _score_refinement_bias(it, refinement)
+        if reference_outfit:
+            s += _score_reference_outfit_item_affinity(it, reference_outfit)
 
         if it.get("id") in excluded_ids:
             s -= 1.5
@@ -1438,6 +1853,8 @@ def _build_scored_outfit_candidates(
     target_formality: Optional[float] = None,
     refinement_feedback: str = "",
     comfort_thresholds: Optional[Dict[str, int]] = None,
+    wind_mph: Optional[int] = None,
+    reference_outfit: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]]]:
     """Generate and rank outfit combinations using full-closet filtering and two-stage scoring.
 
@@ -1480,7 +1897,9 @@ def _build_scored_outfit_candidates(
     anchor_item = next((i for i in wardrobe if isinstance(i, dict) and i.get("id") == anchor_item_id), None)
     anchor_id = anchor_item["id"] if anchor_item else None
     cond_low = (condition or "mild").lower()
-    eff_temp = _effective_temp_f(temp_f, cond_low, time_of_day)
+    norm_wind = _normalize_wind_mph(wind_mph)
+    eff_temp = _effective_temp_f(temp_f, cond_low, time_of_day, wind_mph=norm_wind)
+    is_windy_wx = _is_windy_weather(cond_low, norm_wind)
     inferred_form, _occ_label, occ_tags = _infer_occasion_target(occasion)
     norm_tf = _normalize_target_formality(target_formality)
     parsed_fb = _parse_refinement_feedback(refinement_feedback)
@@ -1504,16 +1923,23 @@ def _build_scored_outfit_candidates(
             is_winter_holiday=is_winter_holiday,
             refinement=parsed_fb,
             comfort_thresholds=ct,
+            wind_mph=norm_wind,
+            reference_outfit=reference_outfit,
         )
         for c in CATEGORIES
     }
     if ranked_out is not None:
         ranked_out.update(ranked_by_cat)
 
-    need_outer = eff_temp <= shorts_cut or any(k in cond_low for k in ("rain", "snow", "wind"))
+    need_outer = (
+        eff_temp <= ct["cold_layer_cut"]
+        or "rain" in cond_low
+        or "snow" in cond_low
+        or (is_windy_wx and eff_temp <= shorts_cut + 6)
+    )
     if anchor_item and anchor_item.get("category") == "outerwear":
         outer_choices: List[Optional[Dict[str, Any]]] = [anchor_item]
-    elif eff_temp >= hot_cut and "rain" not in cond_low and "wind" not in cond_low:
+    elif eff_temp >= hot_cut and "rain" not in cond_low and not is_windy_wx:
         outer_choices = [None]
     elif need_outer and ranked_by_cat["outerwear"]:
         outer_choices = ranked_by_cat["outerwear"][:5]
@@ -1556,11 +1982,14 @@ def _build_scored_outfit_candidates(
             for top, bottom in itertools.product(tops, bottoms):
                 core = [top, bottom]
                 c_score = evaluate_palette_harmony(core)["score"]
-                wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct)
+                wx_s, _ = _score_weather_fit(
+                    core, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct, wind_mph=norm_wind
+                )
                 occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
                 prop_s, _ = _score_proportion_texture(core)
                 fb_s = _score_combo_refinement_bias(core, parsed_fb)
-                core_scored.append((c_score + wx_s + occ_s + prop_s + fb_s, core, False))
+                ref_s, _ = _score_reference_outfit_affinity(core, reference_outfit)
+                core_scored.append((c_score + wx_s + occ_s + prop_s + fb_s + ref_s, core, False))
 
         if allow_two_tops and len(ranked_by_cat["tops"]) >= 2:
             top_pool = list(ranked_by_cat["tops"][:12])
@@ -1591,21 +2020,27 @@ def _build_scored_outfit_candidates(
                     continue
                 core = [base_top, mid_top, bottom]
                 c_score = evaluate_palette_harmony(core)["score"]
-                wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct)
+                wx_s, _ = _score_weather_fit(
+                    core, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct, wind_mph=norm_wind
+                )
                 occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
                 prop_s, _ = _score_proportion_texture(core)
                 fb_s = _score_combo_refinement_bias(core, parsed_fb)
-                core_scored.append((c_score + wx_s + occ_s + prop_s + fb_s, core, True))
+                ref_s, _ = _score_reference_outfit_affinity(core, reference_outfit)
+                core_scored.append((c_score + wx_s + occ_s + prop_s + fb_s + ref_s, core, True))
 
     if ranked_by_cat["dresses"]:
         dresses = [anchor_item] if (anchor_item and anchor_item.get("category") == "dresses") else ranked_by_cat["dresses"][:10]
         for dress in dresses:
             core = [dress]
             c_score = evaluate_palette_harmony(core)["score"]
-            wx_s, _ = _score_weather_fit(core, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct)
+            wx_s, _ = _score_weather_fit(
+                core, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct, wind_mph=norm_wind
+            )
             occ_s, _ = _score_occasion_fit(core, occasion, target_formality=norm_tf, refinement=parsed_fb)
             fb_s = _score_combo_refinement_bias(core, parsed_fb)
-            core_scored.append((c_score + wx_s + occ_s + 5.0 + fb_s, core, False))
+            ref_s, _ = _score_reference_outfit_affinity(core, reference_outfit)
+            core_scored.append((c_score + wx_s + occ_s + 5.0 + fb_s + ref_s, core, False))
 
     if anchor_item and anchor_item.get("category") in ("tops", "bottoms", "dresses"):
         anchored_cores = [tup for tup in core_scored if any(it["id"] == anchor_item["id"] for it in tup[1])]
@@ -1673,7 +2108,7 @@ def _build_scored_outfit_candidates(
     candidates: List[List[Dict[str, Any]]] = []
     if selected_cores:
         is_rain_or_snow = "rain" in cond_low or "snow" in cond_low
-        is_windy = "wind" in cond_low
+        is_windy = is_windy_wx
         for core in selected_cores:
             core_outer_choices = list(outer_choices[:4])
             if (
@@ -1712,15 +2147,18 @@ def _build_scored_outfit_candidates(
     scored: List[Dict[str, Any]] = []
     for combo in candidates:
         color_res = evaluate_palette_harmony(combo)
-        wx_score, wx_tips = _score_weather_fit(combo, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct)
+        wx_score, wx_tips = _score_weather_fit(
+            combo, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=ct, wind_mph=norm_wind
+        )
         occ_score, occ_tips = _score_occasion_fit(combo, occasion, target_formality=norm_tf, refinement=parsed_fb)
         prop_score, prop_tips = _score_proportion_texture(combo)
         trend_score, trend_tips = _score_trend_fit(combo, trend)
         fb_score = _score_combo_refinement_bias(combo, parsed_fb)
+        ref_score, ref_tips = _score_reference_outfit_affinity(combo, reference_outfit)
 
-        total = round(color_res["score"] + wx_score + occ_score + prop_score + trend_score + fb_score, 1)
+        total = round(color_res["score"] + wx_score + occ_score + prop_score + trend_score + fb_score + ref_score, 1)
         fb_tips = [f"Restyle Adjustment: {parsed_fb['summary']}."] if parsed_fb["summary"] else []
-        all_tips = list(dict.fromkeys(color_res["tips"] + wx_tips + prop_tips + occ_tips + trend_tips + fb_tips))
+        all_tips = list(dict.fromkeys(color_res["tips"] + wx_tips + prop_tips + occ_tips + trend_tips + fb_tips + ref_tips))
 
         tops_in_combo = [i for i in combo if i.get("category") == "tops"]
         layer_roles = (
@@ -2091,6 +2529,8 @@ def _score_and_build_outfit_entry(
     stylist_note: str = "",
     explicit_layer_roles: Optional[Dict[str, str]] = None,
     comfort_thresholds: Optional[Dict[str, int]] = None,
+    wind_mph: Optional[int] = None,
+    reference_outfit: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Compute transparent breakdown scores and swap options for an outfit combination.
 
@@ -2114,16 +2554,17 @@ def _score_and_build_outfit_entry(
     """
     color_res = evaluate_palette_harmony(combo)
     wx_score, wx_tips = _score_weather_fit(
-        combo, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=comfort_thresholds
+        combo, temp_f, condition, time_of_day=time_of_day, comfort_thresholds=comfort_thresholds, wind_mph=wind_mph
     )
     occ_score, occ_tips = _score_occasion_fit(combo, occasion, target_formality=norm_tf, refinement=parsed_fb)
     prop_score, prop_tips = _score_proportion_texture(combo)
     trend_score, trend_tips = _score_trend_fit(combo, trend)
     fb_score = _score_combo_refinement_bias(combo, parsed_fb)
+    ref_score, ref_tips = _score_reference_outfit_affinity(combo, reference_outfit)
 
-    total = round(color_res["score"] + wx_score + occ_score + prop_score + trend_score + fb_score, 1)
+    total = round(color_res["score"] + wx_score + occ_score + prop_score + trend_score + fb_score + ref_score, 1)
     fb_tips = [f"Restyle Adjustment: {parsed_fb['summary']}."] if parsed_fb.get("summary") else []
-    all_tips = list(dict.fromkeys(color_res["tips"] + wx_tips + prop_tips + occ_tips + trend_tips + fb_tips))
+    all_tips = list(dict.fromkeys(color_res["tips"] + wx_tips + prop_tips + occ_tips + trend_tips + fb_tips + ref_tips))
 
     tops_in_combo = [i for i in combo if i.get("category") == "tops"]
     if explicit_layer_roles is not None:
@@ -2176,6 +2617,8 @@ def _validate_and_score_ai_outfits(
     ranked_by_cat: Dict[str, List[Dict[str, Any]]],
     limit: int,
     comfort_thresholds: Optional[Dict[str, int]] = None,
+    wind_mph: Optional[int] = None,
+    reference_outfit: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Validate AI-selected garment IDs against the user's real closet and compute display scores.
 
@@ -2340,6 +2783,8 @@ def _validate_and_score_ai_outfits(
                 stylist_note=note_text,
                 explicit_layer_roles=layer_roles,
                 comfort_thresholds=ct,
+                wind_mph=wind_mph,
+                reference_outfit=reference_outfit,
             )
         )
         if len(validated) >= limit:
@@ -2367,6 +2812,8 @@ def shortlist_outfit_items(
     target_formality: Optional[float] = None,
     refinement_feedback: str = "",
     max_items: int = AI_SHORTLIST_DEFAULT_MAX,
+    wind_mph: Optional[int] = None,
+    reference_outfit: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Turn 1 of Multi-Turn Visual Selection: ask AI to shortlist candidate garment IDs from JSON metadata.
 
@@ -2434,7 +2881,9 @@ def shortlist_outfit_items(
     safe_limit = max(1, min(10, _safe_int(limit, 3)))
     safe_max = max(6, min(36, _safe_int(max_items, AI_SHORTLIST_DEFAULT_MAX)))
     cond_low = (condition or "mild").lower()
-    eff_temp = _effective_temp_f(safe_temp, cond_low, tod_key)
+    norm_wind = _normalize_wind_mph(wind_mph)
+    eff_temp = _effective_temp_f(safe_temp, cond_low, tod_key, wind_mph=norm_wind)
+    is_windy_wx = _is_windy_weather(cond_low, norm_wind)
     ct_shortlist = _resolve_comfort_thresholds(about_me)
     is_winter_holiday = _is_winter_holiday_occasion(effective_occasion)
     inferred_form, _occ_label, occ_tags = _infer_occasion_target(effective_occasion)
@@ -2445,7 +2894,13 @@ def shortlist_outfit_items(
         min(5.0, (norm_tf if norm_tf is not None else inferred_form) + parsed_fb["formality_delta"]),
     )
     eff_form_rounded = round(effective_target_form, 1)
+    norm_ref = _normalize_reference_outfit(reference_outfit)
+    ref_ok, ref_skip_reason = _is_reference_outfit_compatible(norm_ref, effective_occasion, effective_target_form)
+    active_ref = norm_ref if (norm_ref and ref_ok) else None
+    ref_skipped_reason = ref_skip_reason if (norm_ref and not ref_ok) else ""
     excluded_sigs = {str(s).strip() for s in (exclude_signatures or []) if str(s).strip()}
+    if active_ref and active_ref.get("core_signature"):
+        excluded_sigs.add(active_ref["core_signature"])
     explicit_excluded_ids = {
         str(x).strip() for x in (exclude_item_ids_override or []) if str(x).strip()
     }
@@ -2490,6 +2945,8 @@ def shortlist_outfit_items(
             is_winter_holiday=is_winter_holiday,
             refinement=parsed_fb,
             comfort_thresholds=ct_shortlist,
+            wind_mph=norm_wind,
+            reference_outfit=active_ref,
         )
         for c in CATEGORIES
     }
@@ -2503,6 +2960,7 @@ def shortlist_outfit_items(
     ai_catalog_count = len(catalog_lines)
     target_count = min(ai_catalog_count, safe_max)
     trend_obj = TREND_PROFILES.get(trend, TREND_PROFILES["balanced"])
+    wind_prompt_bit = f", Wind={norm_wind} mph" if norm_wind is not None else ""
     temp_prompt_str = (
         f"{safe_temp}F (feels ~{eff_temp}F with wind/nighttime chill)"
         if eff_temp < safe_temp
@@ -2518,6 +2976,7 @@ def shortlist_outfit_items(
         if anchor_clean
         else ""
     )
+    ref_block = _format_reference_outfit_prompt_block(active_ref, for_shortlist=True)
     exclude_clause = (
         f"PreviouslyShownCoreSignatures={json.dumps(sorted(excluded_sigs)[:15])} (favor fresh alternatives).\n"
         if excluded_sigs
@@ -2535,11 +2994,12 @@ def shortlist_outfit_items(
         f"The shortlist you choose now will be used directly in the next turn — where we attach actual photos of these shortlisted pieces — "
         f"to build {safe_limit} distinct, complete, wearable outfits.\n"
         f"Context: Occasion='{effective_occasion or 'Everyday'}', {formality_clause}, TimeOfDay='{tod_label}', "
-        f"Temp={temp_prompt_str}, Weather={condition}, StyleVibe='{trend_obj['label']} — {trend_obj['description']}'.\n"
+        f"Temp={temp_prompt_str}, Weather={condition}{wind_prompt_bit}, StyleVibe='{trend_obj['label']} — {trend_obj['description']}'.\n"
         f"ComfortRange: Feels cold below {sl_cold}F (add warm midlayers/insulated outerwear; deep cold <={sl_deep_cold}F requires real insulation or base+midlayer+shell — never a bare tee under a thin unlined utility/windbreaker jacket alone); feels warm above {sl_hot}F (drop extra layers).\n"
         f"StyleVibeDirective: TargetColors=[{', '.join(trend_obj['preferred_colors'])}]; "
         f"TargetFits=[{', '.join(trend_obj['preferred_fits'])}]; TargetTags=[{', '.join(trend_obj['preferred_tags'])}].\n"
         + (f"UserRestyleRequest='{parsed_fb['raw']}'.\n" if parsed_fb["raw"] else "")
+        + ref_block
         + anchor_clause
         + exclude_clause
         + (
@@ -2551,7 +3011,7 @@ def shortlist_outfit_items(
         + "Shortlist rules:\n"
         + "1. ONLY return exact `id` strings present in WardrobeCatalog.\n"
         + "2. Choose as many versatile outfit-building pieces as you genuinely need for the weather, occasion, and StyleVibe — there is no fixed minimum count (just stay within the visual payload cap of "
-        + f"{safe_max} pieces across up to {MAX_VISUAL_SHEETS} contact sheets). Include strong base-capable tops (role=base/both/solo), warm midlayers (hoodies/sweaters/fleece/flannels — essential when <={sl_deep_cold}F), bottoms, outerwear (include insulated coats when <={sl_deep_cold}F, and general outerwear when <={sl_shorts_cut}F, rainy, or windy), shoes, and optional accessories or dresses. If the first batch of photos falls short during visual review, you may request additional or different pieces in the next turn.\n"
+        + f"{safe_max} pieces across up to {MAX_VISUAL_SHEETS} contact sheets). Include strong base-capable tops (role=base/both/solo), warm midlayers (hoodies/sweaters/fleece/flannels — essential when <={sl_deep_cold}F), bottoms, outerwear (include insulated coats when <={sl_deep_cold}F, and wind-blocking/general outerwear when <={sl_shorts_cut}F, rainy, or windy >=12 mph), shoes, and optional accessories or dresses. If the first batch of photos falls short during visual review, you may request additional or different pieces in the next turn.\n"
         + f"3. Respect weather, formality, ComfortRange, StyleVibeDirective, and restyle feedback. Avoid shorts, sandals, or sleeveless tops in cold (<={sl_disq_shorts}F), rainy/snowy, or formal/holiday contexts when better options exist.\n"
         + f"WardrobeCatalog ({ai_catalog_count} items, mode={ai_catalog_mode}):\n"
         + "\n".join(catalog_lines)
@@ -2627,19 +3087,27 @@ def shortlist_outfit_items(
     if ranked_by_cat["shoes"]:
         _ensure_min_from(ranked_by_cat["shoes"], cur_shoes, 1)
 
-    need_outer = eff_temp <= ct_shortlist["shorts_cut"] or any(k in cond_low for k in ("rain", "snow", "wind"))
+    need_outer = (
+        eff_temp <= ct_shortlist["cold_layer_cut"]
+        or any(k in cond_low for k in ("rain", "snow"))
+        or (is_windy_wx and eff_temp <= ct_shortlist["shorts_cut"] + 6)
+    )
     cur_outer = sum(1 for i in shortlist_ids if by_id[i].get("category") == "outerwear")
     if need_outer and ranked_by_cat["outerwear"]:
         _ensure_min_from(ranked_by_cat["outerwear"], cur_outer, 2)
 
-    return {
+    sl_out: Dict[str, Any] = {
         "shortlist_item_ids": shortlist_ids[:safe_max],
         "shortlist_note": str((ai_res or {}).get("shortlist_note") or "").strip()[:240],
         "ai_source": provider,
         "ai_catalog_count": ai_catalog_count,
         "ai_catalog_mode": ai_catalog_mode,
         "ai_warning": None,
+        "reference_outfit_applied": bool(active_ref),
     }
+    if ref_skipped_reason:
+        sl_out["reference_outfit_skipped_reason"] = ref_skipped_reason
+    return sl_out
 
 
 def recommend_outfits(
@@ -2665,6 +3133,8 @@ def recommend_outfits(
     visual_item_map: Any = None,
     visual_round: int = 1,
     allow_more_items: bool = True,
+    wind_mph: Optional[int] = None,
+    reference_outfit: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Generate ranked outfit recommendations with Direct AI Outfit Selection when AI is connected.
 
@@ -2755,14 +3225,21 @@ def recommend_outfits(
 
     safe_temp = _safe_int(temp_f, 68)
     safe_limit = max(1, min(10, _safe_int(limit, 3)))
+    norm_wind = _normalize_wind_mph(wind_mph)
+    eff_temp = _effective_temp_f(safe_temp, condition, tod_key, wind_mph=norm_wind)
+    norm_ref = _normalize_reference_outfit(reference_outfit)
+    ref_ok, ref_skip_reason = _is_reference_outfit_compatible(norm_ref, effective_occasion, effective_target_form)
+    active_ref = norm_ref if (norm_ref and ref_ok) else None
+    ref_skipped_reason = ref_skip_reason if (norm_ref and not ref_ok) else ""
     excluded_sigs = {str(s).strip() for s in (exclude_signatures or []) if str(s).strip()}
+    if active_ref and active_ref.get("core_signature"):
+        excluded_sigs.add(active_ref["core_signature"])
     excluded_item_ids = {
         part.strip()
         for sig in excluded_sigs
         for part in sig.split(",")
         if part.strip()
     }
-    eff_temp = _effective_temp_f(safe_temp, condition, tod_key)
     ct = _resolve_comfort_thresholds(about_me)
     is_winter_holiday = _is_winter_holiday_occasion(effective_occasion)
 
@@ -2780,8 +3257,11 @@ def recommend_outfits(
         target_formality=norm_tf,
         refinement_feedback=parsed_fb["raw"],
         comfort_thresholds=ct,
+        wind_mph=norm_wind,
+        reference_outfit=active_ref,
     )
 
+    wind_prompt_bit = f", Wind={norm_wind} mph" if norm_wind is not None else ""
     temp_prompt_str = (
         f"{safe_temp}F (feels ~{eff_temp}F with wind/nighttime chill)"
         if eff_temp < safe_temp
@@ -2882,6 +3362,7 @@ def recommend_outfits(
             if anchor_item_id
             else ""
         )
+        ref_block = _format_reference_outfit_prompt_block(active_ref, for_shortlist=False)
         exclude_clause = (
             f"PreviouslyShownCoreSignatures={json.dumps(sorted(excluded_sigs)[:15])} (avoid repeating these exact core combinations unless no other wearable options exist).\n"
             if excluded_sigs
@@ -2947,7 +3428,7 @@ def recommend_outfits(
         prompt = (
             opening_line
             + f"Context: Occasion='{effective_occasion or 'Everyday'}', {formality_clause}, TimeOfDay='{tod_label}', "
-            f"Temp={temp_prompt_str}, Weather={condition}, StyleVibe='{trend_obj['label']} — {trend_obj['description']}'.\n"
+            f"Temp={temp_prompt_str}, Weather={condition}{wind_prompt_bit}, StyleVibe='{trend_obj['label']} — {trend_obj['description']}'.\n"
             + f"ComfortRange: Feels cold below {rec_cold}F (add warm midlayers/insulated outerwear; deep cold <={rec_deep_cold}F requires real insulation or base+midlayer+shell — never a bare tee under a thin unlined utility/windbreaker jacket alone); feels warm above {rec_hot}F (drop extra layers).\n"
             + f"StyleVibeDirective: '{trend_obj['label']}' — {trend_obj['description']} TargetColors=[{', '.join(trend_obj['preferred_colors'])}]; TargetFits=[{', '.join(trend_obj['preferred_fits'])}]; TargetTags=[{', '.join(trend_obj['preferred_tags'])}]; StylingCue='{trend_obj['tip']}'.\n"
             + (
@@ -2955,6 +3436,7 @@ def recommend_outfits(
                 if parsed_fb["raw"]
                 else ""
             )
+            + ref_block
             + anchor_clause
             + exclude_clause
             + (f"{about_me_text}\n" if about_me_text else "")
@@ -3073,6 +3555,8 @@ def recommend_outfits(
                 ranked_by_cat=ranked_by_cat,
                 limit=safe_limit,
                 comfort_thresholds=ct,
+                wind_mph=norm_wind,
+                reference_outfit=active_ref,
             )
             if ai_picked:
                 ai_source_used = provider
@@ -3235,7 +3719,12 @@ def recommend_outfits(
         "selection_mode": selection_mode,
         "ai_catalog_count": ai_catalog_count,
         "ai_catalog_mode": ai_catalog_mode,
+        "effective_temp_f": eff_temp,
+        "wind_mph": norm_wind,
+        "reference_outfit_applied": bool(active_ref),
     }
+    if ref_skipped_reason:
+        out_res["reference_outfit_skipped_reason"] = ref_skipped_reason
     if ai_source_used:
         out_res["ai_source"] = ai_source_used
     if ai_warning:

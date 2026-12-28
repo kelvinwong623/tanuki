@@ -774,6 +774,17 @@ def handle_post_request(handler: Any) -> None:
                 except (TypeError, ValueError):
                     target_formality = None
             refinement_feedback = str(body.get("refinement_feedback") or "").strip()[:280]
+            raw_wind = body.get("wind_mph")
+            safe_wind_mph: Optional[int] = None
+            if raw_wind not in (None, "") and not isinstance(raw_wind, bool):
+                try:
+                    wval = float(raw_wind)
+                    if wval == wval and wval not in (float("inf"), float("-inf")) and wval >= 0:
+                        safe_wind_mph = max(0, min(100, int(round(wval))))
+                except (TypeError, ValueError):
+                    safe_wind_mph = None
+            raw_ref = body.get("reference_outfit")
+            reference_outfit = raw_ref if isinstance(raw_ref, dict) else None
             result = shortlist_fn(
                 wardrobe=wardrobe,
                 occasion=str(body.get("occasion", "")),
@@ -793,6 +804,8 @@ def handle_post_request(handler: Any) -> None:
                 target_formality=target_formality,
                 refinement_feedback=refinement_feedback,
                 max_items=safe_max_items,
+                wind_mph=safe_wind_mph,
+                reference_outfit=reference_outfit,
             )
             if eff_keys["using_owner_key"]:
                 result = _redact_secrets(result, server_secret_list)
@@ -848,6 +861,17 @@ def handle_post_request(handler: Any) -> None:
             except (TypeError, ValueError):
                 safe_visual_round = 1
             allow_more_items = bool(body.get("allow_more_items", True))
+            raw_wind = body.get("wind_mph")
+            safe_wind_mph = None
+            if raw_wind not in (None, "") and not isinstance(raw_wind, bool):
+                try:
+                    wval = float(raw_wind)
+                    if wval == wval and wval not in (float("inf"), float("-inf")) and wval >= 0:
+                        safe_wind_mph = max(0, min(100, int(round(wval))))
+                except (TypeError, ValueError):
+                    safe_wind_mph = None
+            raw_ref = body.get("reference_outfit")
+            reference_outfit = raw_ref if isinstance(raw_ref, dict) else None
             result = rec_fn(
                 wardrobe=wardrobe,
                 occasion=str(body.get("occasion", "")),
@@ -871,6 +895,8 @@ def handle_post_request(handler: Any) -> None:
                 visual_item_map=visual_item_map,
                 visual_round=safe_visual_round,
                 allow_more_items=allow_more_items,
+                wind_mph=safe_wind_mph,
+                reference_outfit=reference_outfit,
             )
             if eff_keys["using_owner_key"]:
                 result = _redact_secrets(result, server_secret_list)

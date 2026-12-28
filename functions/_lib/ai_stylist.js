@@ -35,13 +35,17 @@ export {
 } from "./stylist/garment.js";
 
 export {
+  effectiveTempF,
   formatAboutMePromptBlock,
   generateExploreLook,
   generateOutfitTryOn,
   generateTrendTryOn,
   generateWeeklyExploreLooks,
+  isReferenceOutfitCompatible,
   normalizeAboutMe,
+  normalizeReferenceOutfit,
   recommendOutfits,
+  scoreReferenceOutfitAffinity,
   shortlistOutfitItems,
   validatePersonPhoto,
 } from "./stylist/outfits.js";

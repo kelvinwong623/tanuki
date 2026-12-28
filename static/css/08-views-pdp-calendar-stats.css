@@ -1843,11 +1843,83 @@ button.stats-brand-legend-item:focus-visible {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   column-gap: 24px;
   row-gap: 40px;
-  align-items: start;
+  align-items: stretch;
 }
 .stylist-results > .empty-state,
-.stylist-results > .stylist-progress-card {
+.stylist-results > .stylist-progress-card,
+.stylist-results > .stylist-load-more-bar {
   grid-column: 1 / -1;
+}
+.weather-override-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.stylist-ref-banner {
+  border-left: 3px solid var(--accent);
+  border-radius: 0;
+  box-shadow: none;
+  margin-bottom: 14px;
+  scroll-margin-top: 76px;
+}
+.stylist-load-more-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  border-radius: 0;
+  box-shadow: none;
+}
+.stylist-load-more-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.stylist-load-more-copy strong {
+  font-size: 0.86rem;
+  color: var(--ink);
+}
+.stylist-load-more-copy span {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.stylist-load-more-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.stylist-load-more-btn {
+  border-radius: 0;
+  box-shadow: none;
+  min-height: 40px;
+}
+.outfit-card.is-ref-source .outfit-collage-plate {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+.outfit-inline-btn.is-ref-active {
+  color: var(--accent);
+  font-weight: 700;
+}
+.outfit-ref-match-tag {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--ink-soft);
+  border-radius: 0;
 }
 .outfit-card {
   background: transparent !important;
@@ -1858,6 +1930,14 @@ button.stats-brand-legend-item:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  height: 100%;
+  scroll-margin-top: 76px;
+}
+.outfit-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
 }
 .outfit-collage-plate {
   position: relative;

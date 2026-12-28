@@ -2274,6 +2274,331 @@ console.log("COMFORT_AND_SESSION_SEMANTICS_OK");
         self.assertEqual(proc.returncode, 0, msg=f"Comfort/session JS test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("COMFORT_AND_SESSION_SEMANTICS_OK", proc.stdout)
 
+    def test_wind_chill_and_occasion_scoped_reference_outfits(self) -> None:
+        from app.ai_stylist import (
+            _effective_temp_f,
+            _is_reference_outfit_compatible,
+            _normalize_reference_outfit,
+            _score_reference_outfit_affinity,
+            _score_weather_fit,
+            recommend_outfits,
+            shortlist_outfit_items,
+        )
+
+        # Wind chill scaling + backward compatibility when wind_mph is omitted
+        self.assertEqual(_effective_temp_f(60, "cloudy", "all_day", None), 60)
+        self.assertEqual(_effective_temp_f(60, "windy", "all_day", None), 55)
+        self.assertEqual(_effective_temp_f(60, "cloudy", "all_day", 15), 56)
+        self.assertEqual(_effective_temp_f(60, "cloudy", "all_day", 22), 53)
+        self.assertEqual(_effective_temp_f(60, "cloudy", "all_day", 30), 50)
+        self.assertEqual(_effective_temp_f(60, "cloudy", "night", 22), 50)
+        self.assertEqual(_effective_temp_f(78, "cloudy", "all_day", 25), 78)
+
+        tee = {
+            "id": "w-t1",
+            "name": "Cream Long-Sleeve Tee",
+            "category": "tops",
+            "subcategory": "Long-Sleeve Tee",
+            "layer_role": "base",
+            "primary_color": "Cream",
+            "primary_hex": "#F5F0E6",
+            "fabric": "Cotton",
+            "fit": "Relaxed",
+            "formality": 2,
+            "seasons": ["spring", "fall", "winter"],
+            "style_tags": ["casual", "minimal"],
+            "temp_min_f": 42,
+            "temp_max_f": 76,
+        }
+        knit = {
+            "id": "w-t2",
+            "name": "Olive Merino Sweater",
+            "category": "tops",
+            "subcategory": "Sweater",
+            "layer_role": "midlayer",
+            "primary_color": "Olive",
+            "primary_hex": "#556B2F",
+            "fabric": "Wool",
+            "fit": "Relaxed",
+            "formality": 2,
+            "seasons": ["fall", "winter"],
+            "style_tags": ["casual", "layered"],
+            "temp_min_f": 35,
+            "temp_max_f": 64,
+        }
+        jeans = {
+            "id": "w-b1",
+            "name": "Indigo Straight Jeans",
+            "category": "bottoms",
+            "subcategory": "Jeans",
+            "primary_color": "Classic Navy",
+            "primary_hex": "#1E3A5F",
+            "fabric": "Denim",
+            "fit": "Straight",
+            "formality": 2,
+            "seasons": ["spring", "fall", "winter"],
+            "style_tags": ["casual", "everyday"],
+            "temp_min_f": 35,
+            "temp_max_f": 78,
+        }
+        shell = {
+            "id": "w-o1",
+            "name": "Olive Windproof Rain Shell",
+            "category": "outerwear",
+            "subcategory": "Rain Shell",
+            "primary_color": "Olive",
+            "primary_hex": "#556B2F",
+            "fabric": "Nylon",
+            "fit": "Relaxed",
+            "formality": 2,
+            "seasons": ["spring", "fall", "winter"],
+            "weather_tags": ["waterproof", "windproof"],
+            "style_tags": ["utility", "layered"],
+            "temp_min_f": 34,
+            "temp_max_f": 68,
+        }
+        boots = {
+            "id": "w-s1",
+            "name": "Espresso Boots",
+            "category": "shoes",
+            "subcategory": "Boots",
+            "primary_color": "Espresso",
+            "primary_hex": "#3B2314",
+            "fabric": "Leather",
+            "fit": "Regular",
+            "formality": 2,
+            "seasons": ["fall", "winter"],
+            "style_tags": ["classic"],
+            "temp_min_f": 25,
+            "temp_max_f": 68,
+        }
+        wardrobe = [tee, knit, jeans, shell, boots]
+
+        # Rainy + windy rewards windproof + waterproof shell together
+        sc_no_outer, _ = _score_weather_fit([tee, jeans, boots], 56, "rainy", wind_mph=22)
+        sc_with_shell, tips_shell = _score_weather_fit([tee, knit, jeans, shell, boots], 56, "rainy", wind_mph=22)
+        self.assertGreater(sc_with_shell, sc_no_outer)
+        self.assertTrue(any("22 mph" in t for t in tips_shell))
+
+        # Reference outfit normalization & strict occasion/experience scoping
+        raw_ref = {
+            "title": "Olive Knit & Indigo Jeans",
+            "occasion": "Casual Coffee / Weekend",
+            "avg_formality": 2.0,
+            "harmony_type": "Analogous",
+            "colors": ["Olive", "Cream", "Classic Navy"],
+            "fabrics": ["Wool", "Denim"],
+            "fits": ["Relaxed", "Straight"],
+            "style_tags": ["casual", "layered"],
+            "item_summaries": ["tops: Olive Merino Sweater", "bottoms: Indigo Straight Jeans"],
+            "item_ids": ["w-t1", "w-t2", "w-b1"],
+            "core_signature": "w-b1,w-t1,w-t2",
+            "is_layered_tops": True,
+            "stylist_note": "Relaxed tonal earth palette.",
+        }
+        norm_ref = _normalize_reference_outfit(raw_ref)
+        self.assertIsNotNone(norm_ref)
+        self.assertEqual(norm_ref["experience_bucket"], "casual_day")
+
+        ok_brunch, _ = _is_reference_outfit_compatible(norm_ref, "Weekend Brunch", 2.0)
+        ok_formal, reason_formal = _is_reference_outfit_compatible(norm_ref, "Wedding / Formal Event", 4.6)
+        ok_gym, reason_gym = _is_reference_outfit_compatible(norm_ref, "Gym / Workout", 1.3)
+        ok_gap, reason_gap = _is_reference_outfit_compatible(norm_ref, "Casual Coffee / Weekend", 4.0)
+        self.assertTrue(ok_brunch)
+        self.assertFalse(ok_formal)
+        self.assertTrue(reason_formal)
+        self.assertFalse(ok_gym)
+        self.assertTrue(reason_gym)
+        self.assertFalse(ok_gap)
+        self.assertTrue(reason_gap)
+
+        bonus, ref_tips = _score_reference_outfit_affinity([tee, knit, jeans, shell], norm_ref)
+        self.assertGreaterEqual(bonus, 3.0)
+        self.assertLessEqual(bonus, 4.5)
+        self.assertTrue(any("Vibe Match" in t for t in ref_tips))
+
+        # Turn 1 + Turn 2 prompt injection when compatible, and omission when mismatched
+        prompts = []
+
+        def fake_ai(_prov, _key, prompt, **_kwargs):
+            prompts.append(prompt)
+            return (
+                {
+                    "item_ids": ["w-t1", "w-t2", "w-b1", "w-o1", "w-s1"],
+                    "outfits": [
+                        {
+                            "item_ids": ["w-t1", "w-b1", "w-o1", "w-s1"],
+                            "stylist_note": "Built for wind and relaxed vibe.",
+                        }
+                    ],
+                },
+                None,
+            )
+
+        with mock.patch("app.stylist._dispatch.call_ai_with_error", side_effect=fake_ai):
+            sl_ok = shortlist_outfit_items(
+                wardrobe=wardrobe,
+                occasion="Weekend Brunch",
+                temp_f=55,
+                condition="cloudy",
+                wind_mph=22,
+                gemini_api_key="test-key",
+                reference_outfit=raw_ref,
+            )
+            rec_ok = recommend_outfits(
+                wardrobe=wardrobe,
+                occasion="Weekend Brunch",
+                temp_f=55,
+                condition="cloudy",
+                wind_mph=22,
+                gemini_api_key="test-key",
+                reference_outfit=raw_ref,
+                limit=1,
+            )
+            rec_bad = recommend_outfits(
+                wardrobe=wardrobe,
+                occasion="Wedding / Formal Event",
+                temp_f=55,
+                condition="cloudy",
+                wind_mph=22,
+                gemini_api_key="test-key",
+                reference_outfit=raw_ref,
+                limit=1,
+            )
+        self.assertTrue(sl_ok["reference_outfit_applied"])
+        self.assertTrue(rec_ok["reference_outfit_applied"])
+        self.assertEqual(rec_ok["wind_mph"], 22)
+        self.assertEqual(rec_ok["effective_temp_f"], 48)
+        self.assertIn("Wind=22 mph", prompts[0])
+        self.assertIn("ReferenceOutfitVibe:", prompts[0])
+        self.assertIn("Wind=22 mph", prompts[1])
+        self.assertIn("ReferenceOutfitVibe:", prompts[1])
+        self.assertFalse(rec_bad["reference_outfit_applied"])
+        self.assertIn("Skipped reference look", rec_bad.get("reference_outfit_skipped_reason", ""))
+        self.assertNotIn("ReferenceOutfitVibe:", prompts[2])
+
+    def test_frontend_load_more_and_reference_outfit_helpers(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+        state_url = (ROOT / "static" / "js" / "state.js").as_uri()
+        stylist_url = (ROOT / "static" / "js" / "stylist_and_explore.js").as_uri()
+        shim = f"""
+const els = {{}};
+const makeEl = (id = "") => ({{
+  id,
+  value: "",
+  textContent: "",
+  innerHTML: "",
+  disabled: false,
+  dataset: {{}},
+  style: {{}},
+  options: [],
+  children: [],
+  classList: {{
+    _s: new Set(["hidden"]),
+    add(...c) {{ c.forEach((x) => this._s.add(x)); }},
+    remove(...c) {{ c.forEach((x) => this._s.delete(x)); }},
+    toggle(c, f) {{ if (f === undefined) {{ if (this._s.has(c)) {{ this._s.delete(c); return false; }} this._s.add(c); return true; }} if (f) this._s.add(c); else this._s.delete(c); return f; }},
+    contains(c) {{ return this._s.has(c); }},
+  }},
+  setAttribute() {{}},
+  getAttribute() {{ return ""; }},
+  remove() {{}},
+  scrollIntoView() {{}},
+  insertAdjacentHTML(_pos, html) {{ this.innerHTML += html; }},
+  querySelector(sel) {{ return els[sel] || null; }},
+  querySelectorAll() {{ return []; }},
+}});
+for (const sel of [
+  "#wx-temp", "#wx-wind", "#occ-input", "#trend-select", "#trend-desc", "#anchor-select",
+  "#stylist-formality-slider", "#stylist-refine-input", "#stylist-refine-active-pill",
+  "#stylist-refine-clear-btn", "#stylist-refine-bar", "#stylist-inspiration-banner",
+  "#stylist-inspiration-text", "#stylist-ref-banner", "#stylist-ref-text",
+  "#stylist-results", "#generate-outfits-btn", "#surprise-me-btn", "#stylist-restyle-btn",
+  "#stylist-load-more-btn", "#stylist-progress-card", "#toast",
+]) els[sel] = makeEl(sel);
+els["#wx-temp"].value = "52";
+els["#wx-wind"].value = "22";
+els["#occ-input"].value = "Casual Coffee / Weekend";
+els["#trend-select"].value = "balanced";
+const calls = [];
+let reqIdx = 0;
+globalThis.fetch = async (url, init = {{}}) => {{
+  if (String(url).includes("/api/recommend")) {{
+    const body = JSON.parse(init.body || "{{}}");
+    calls.push(body);
+    reqIdx += 1;
+    const base = reqIdx;
+    return new Response(JSON.stringify({{
+      outfits: [
+        {{ rank: 1, score: 88, items: [{{ id: `t${{base}}`, name: `Top ${{base}}`, category: "tops", formality: 2, primary_color: "Olive" }}, {{ id: `b${{base}}`, name: `Bottom ${{base}}`, category: "bottoms", formality: 2, primary_color: "Navy" }}], item_ids: [`t${{base}}`, `b${{base}}`], core_signature: `b${{base}},t${{base}}`, harmony_type: "Tonal", color_palette: [], breakdown: {{ color: 30, weather: 22, occasion: 18, proportion: 9, trend: 9 }}, tips_applied: [], swap_options: {{}}, selection_source: "rules" }},
+        {{ rank: 2, score: 85, items: [{{ id: `t${{base}}b`, name: `Top ${{base}}B`, category: "tops", formality: 2, primary_color: "Cream" }}, {{ id: `b${{base}}b`, name: `Bottom ${{base}}B`, category: "bottoms", formality: 2, primary_color: "Charcoal" }}], item_ids: [`t${{base}}b`, `b${{base}}b`], core_signature: `b${{base}}b,t${{base}}b`, harmony_type: "Neutral", color_palette: [], breakdown: {{ color: 29, weather: 22, occasion: 17, proportion: 9, trend: 8 }}, tips_applied: [], swap_options: {{}}, selection_source: "rules" }},
+        {{ rank: 3, score: 82, items: [{{ id: `t${{base}}c`, name: `Top ${{base}}C`, category: "tops", formality: 2, primary_color: "Sand" }}, {{ id: `b${{base}}c`, name: `Bottom ${{base}}C`, category: "bottoms", formality: 2, primary_color: "Espresso" }}], item_ids: [`t${{base}}c`, `b${{base}}c`], core_signature: `b${{base}}c,t${{base}}c`, harmony_type: "Warm", color_palette: [], breakdown: {{ color: 28, weather: 21, occasion: 17, proportion: 8, trend: 8 }}, tips_applied: [], swap_options: {{}}, selection_source: "rules" }},
+      ],
+      selection_mode: "rules",
+      cycled_all: false,
+    }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+  }}
+  return new Response("{{}}", {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+}};
+const storeMap = new Map();
+globalThis.localStorage = {{ getItem: () => null, setItem() {{}}, removeItem() {{}} }};
+globalThis.sessionStorage = {{ getItem: (k) => storeMap.get(k) ?? null, setItem: (k, v) => storeMap.set(k, String(v)), removeItem: (k) => storeMap.delete(k) }};
+globalThis.window = {{ matchMedia: () => ({{ matches: false, addEventListener() {{}} }}), innerWidth: 1280, setInterval: () => 1, clearInterval() {{}} }};
+globalThis.document = {{ documentElement: {{ setAttribute() {{}}, style: {{ setProperty() {{}} }} }}, querySelector: (sel) => els[sel] || null, querySelectorAll: () => [], getElementById: (id) => els[`#${{id}}`] || null, createElement: (tag) => makeEl(tag) }};
+const assert = (await import("node:assert/strict")).default;
+const {{ state }} = await import({json.dumps(state_url)});
+const {{
+  buildReferenceOutfitPayload,
+  clearActiveReferenceOutfit,
+  generateMoreLikeOutfit,
+  generateOutfits,
+  inferClientExperienceBucket,
+  isClientReferenceOutfitCompatible,
+  loadMoreStylistOutfits,
+}} = await import({json.dumps(stylist_url)});
+
+assert.equal(inferClientExperienceBucket("Casual Coffee / Weekend"), "casual_day");
+assert.equal(inferClientExperienceBucket("Wedding / Formal Event"), "formal");
+assert.equal(inferClientExperienceBucket("Gym / Workout"), "active_travel");
+state.access = {{ is_guest: false }};
+state.wardrobe = [{{ id: "t1", name: "Top 1", category: "tops", primary_color: "Olive", fabric: "Wool", fit: "Relaxed", formality: 2, style_tags: ["casual"] }}];
+
+await generateOutfits();
+assert.equal(calls[0].wind_mph, 22);
+assert.equal(state.recommendations.length, 3);
+assert.ok(els["#stylist-results"].innerHTML.includes("Load 3 More Outfits"));
+assert.ok(els["#stylist-results"].innerHTML.includes("More Like This"));
+
+await loadMoreStylistOutfits();
+assert.equal(state.recommendations.length, 6);
+assert.equal(calls[1].wind_mph, 22);
+assert.ok(calls[1].exclude_signatures.includes("b1,t1"));
+
+const refPayload = buildReferenceOutfitPayload(state.recommendations[0], state.activeStylistSessionContext, 0);
+assert.equal(refPayload.experience_bucket, "casual_day");
+assert.equal(isClientReferenceOutfitCompatible(refPayload, "Wedding / Formal Event", 4.6).compatible, false);
+assert.equal(isClientReferenceOutfitCompatible(refPayload, "Weekend Brunch", 2.0).compatible, true);
+
+await generateMoreLikeOutfit(0);
+assert.equal(state.recommendations.length, 9);
+assert.ok(calls[2].reference_outfit);
+assert.equal(calls[2].reference_outfit.title, refPayload.title);
+assert.equal(state.activeReferenceOutfit.core_signature, "b1,t1");
+assert.equal(els["#stylist-ref-banner"].classList.contains("hidden"), false);
+
+const callsBeforeClear = calls.length;
+clearActiveReferenceOutfit({{ silent: true }});
+assert.equal(calls.length, callsBeforeClear);
+assert.equal(state.activeReferenceOutfit, null);
+assert.equal(els["#stylist-ref-banner"].classList.contains("hidden"), true);
+console.log("LOAD_MORE_AND_REF_OUTFITS_JS_OK");
+"""
+        proc = subprocess.run([node_bin, "--input-type=module"], input=shim, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=f"Load more/ref JS test failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("LOAD_MORE_AND_REF_OUTFITS_JS_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

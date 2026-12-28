@@ -1899,6 +1899,100 @@ console.log("CF_COMFORT_THIN_SHELL_PARITY_OK");
         self.assertEqual(proc.returncode, 0, msg=f"CF comfort parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
         self.assertIn("CF_COMFORT_THIN_SHELL_PARITY_OK", proc.stdout)
 
+    def test_cloudflare_wind_and_reference_outfit_parity(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+        outfits_url = (ROOT / "functions" / "_lib" / "stylist" / "outfits.js").as_uri()
+        weather_url = (ROOT / "functions" / "_lib" / "weather.js").as_uri()
+        script = f"""
+import assert from "node:assert/strict";
+import {{
+  effectiveTempF,
+  isReferenceOutfitCompatible,
+  normalizeReferenceOutfit,
+  recommendOutfits,
+  scoreReferenceOutfitAffinity,
+}} from {json.dumps(outfits_url)};
+import {{ fetchWeatherForCoords }} from {json.dumps(weather_url)};
+
+assert.equal(effectiveTempF(60, "cloudy", "all_day", null), 60);
+assert.equal(effectiveTempF(60, "windy", "all_day", null), 55);
+assert.equal(effectiveTempF(60, "cloudy", "all_day", 22), 53);
+assert.equal(effectiveTempF(60, "cloudy", "night", 28), 47);
+
+const ref = normalizeReferenceOutfit({{
+  title: "Olive Sweater & Jeans",
+  occasion: "Casual Coffee / Weekend",
+  avg_formality: 2.0,
+  colors: ["Olive", "Classic Navy"],
+  fabrics: ["Wool", "Denim"],
+  fits: ["Relaxed"],
+  style_tags: ["casual"],
+  core_signature: "b1,t1",
+}});
+assert.equal(isReferenceOutfitCompatible(ref, "Weekend Brunch", 2.0).compatible, true);
+assert.equal(isReferenceOutfitCompatible(ref, "Wedding / Formal Event", 4.6).compatible, false);
+
+const wardrobe = [
+  {{ id: "t1", name: "Olive Sweater", category: "tops", layer_role: "base", primary_color: "Olive", primary_hex: "#556B2F", fabric: "Wool", fit: "Relaxed", formality: 2, seasons: ["fall", "winter"], style_tags: ["casual"], temp_min_f: 35, temp_max_f: 65 }},
+  {{ id: "b1", name: "Indigo Jeans", category: "bottoms", primary_color: "Classic Navy", primary_hex: "#1E3A5F", fabric: "Denim", fit: "Straight", formality: 2, seasons: ["spring", "fall", "winter"], style_tags: ["casual"], temp_min_f: 35, temp_max_f: 78 }},
+  {{ id: "o1", name: "Windproof Shell", category: "outerwear", primary_color: "Charcoal", primary_hex: "#36454F", fabric: "Nylon", fit: "Relaxed", formality: 2, seasons: ["spring", "fall", "winter"], weather_tags: ["windproof"], temp_min_f: 35, temp_max_f: 68 }},
+  {{ id: "s1", name: "Espresso Boots", category: "shoes", primary_color: "Espresso", primary_hex: "#3B2314", fabric: "Leather", fit: "Regular", formality: 2, seasons: ["fall", "winter"], temp_min_f: 25, temp_max_f: 68 }},
+];
+const [affBonus] = scoreReferenceOutfitAffinity(wardrobe.slice(0, 2), ref);
+assert.ok(affBonus > 1.0 && affBonus <= 4.5);
+
+const recMismatch = await recommendOutfits({{
+  wardrobe,
+  occasion: "Wedding / Formal Event",
+  tempF: 55,
+  condition: "cloudy",
+  windMph: 22,
+  referenceOutfit: ref,
+  limit: 1,
+}});
+assert.equal(recMismatch.effective_temp_f, 48);
+assert.equal(recMismatch.wind_mph, 22);
+assert.equal(recMismatch.reference_outfit_applied, false);
+assert.ok(recMismatch.reference_outfit_skipped_reason.includes("Skipped reference look"));
+
+const origFetch = globalThis.fetch;
+try {{
+  globalThis.fetch = async () => new Response(JSON.stringify({{
+    current: {{ temperature_2m: 54, apparent_temperature: 48, precipitation: 0, weather_code: 2, wind_speed_10m: 21 }},
+    hourly: {{
+      time: ["2026-12-27T09:00", "2026-12-27T14:00", "2026-12-27T19:00"],
+      temperature_2m: [49, 55, 48],
+      precipitation_probability: [10, 10, 20],
+      weather_code: [2, 1, 2],
+      wind_speed_10m: [18, 22, 16],
+    }},
+    daily: {{
+      time: ["2026-12-27"],
+      temperature_2m_max: [56],
+      temperature_2m_min: [44],
+      precipitation_sum: [0],
+      weather_code: [2],
+      wind_speed_10m_max: [22],
+    }},
+  }}), {{ status: 200, headers: {{ "Content-Type": "application/json" }} }});
+  const wx = await fetchWeatherForCoords(37.77, -122.42, "San Francisco, CA");
+  assert.equal(wx.wind_mph, 21);
+  assert.equal(wx.max_wind_mph, 22);
+  assert.equal(wx.slots.length, 3);
+  assert.equal(wx.slots[1].wind_mph, 22);
+  assert.equal(wx.outfit_condition, "windy");
+  assert.ok(wx.day_alerts.some((a) => a.includes("Windy up to 22 mph")));
+}} finally {{
+  globalThis.fetch = origFetch;
+}}
+console.log("CF_WIND_WEATHER_REF_PARITY_OK");
+"""
+        proc = subprocess.run([node_bin, "--input-type=module"], input=script, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=f"CF wind/weather/ref parity failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+        self.assertIn("CF_WIND_WEATHER_REF_PARITY_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,7 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 # Built-in fallback cities for instant offline/sandbox autocomplete
 FALLBACK_CITIES: List[Dict[str, Any]] = [
@@ -42,6 +42,14 @@ FALLBACK_CITIES: List[Dict[str, Any]] = [
 
 
 def _format_city_entry(loc: Dict[str, Any]) -> Dict[str, Any]:
+    """Format an Open-Meteo geocoding result into a normalized city suggestion entry.
+
+    Args:
+        loc: Raw geocoding location dictionary.
+
+    Returns:
+        Normalized city entry containing name, subtitle, label, latitude, and longitude.
+    """
     name = str(loc.get("name") or "").strip()
     admin1 = str(loc.get("admin1") or "").strip()
     country = str(loc.get("country") or "").strip()
@@ -103,7 +111,17 @@ def _wmo_to_condition(code: int) -> str:
 
 
 def _summarize_day_forecast(wx_data: Dict[str, Any], target_date: str, base_condition: str) -> Dict[str, Any]:
-    """Extract morning/afternoon/evening slots and all-day weather alerts from hourly data."""
+    """Extract morning/afternoon/evening slots, peak wind, and day alerts from hourly data.
+
+    Args:
+        wx_data: Raw Open-Meteo forecast response dictionary.
+        target_date: Target ISO date string (``YYYY-MM-DD``).
+        base_condition: Initial simplified weather condition keyword.
+
+    Returns:
+        Dictionary with daily min/max temps, slots, ``max_wind_mph``, ``day_alerts``,
+        and ``outfit_condition``.
+    """
     hourly = wx_data.get("hourly") or {}
     h_times = hourly.get("time") or []
     h_temps = hourly.get("temperature_2m") or []
@@ -125,7 +143,7 @@ def _summarize_day_forecast(wx_data: Dict[str, Any], target_date: str, base_cond
         code = int(h_codes[i]) if i < len(h_codes) and h_codes[i] is not None else 0
         wind = round(float(h_winds[i])) if i < len(h_winds) and h_winds[i] is not None else 0
         cond = _wmo_to_condition(code)
-        if cond == "cloudy" and wind >= 16:
+        if cond in ("cloudy", "sunny") and wind >= 16 and t_f < 82:
             cond = "windy"
         if prob >= 50 and cond not in ("rainy", "snowy"):
             cond = "rainy"
@@ -143,6 +161,7 @@ def _summarize_day_forecast(wx_data: Dict[str, Any], target_date: str, base_cond
         )
 
     def pick_slot(target_hour: int, label: str) -> Optional[Dict[str, Any]]:
+        """Pick the hourly forecast entry closest to ``target_hour`` for a display slot."""
         if not day_hours:
             return None
         best = min(day_hours, key=lambda h: abs(h["hour"] - target_hour))
@@ -196,6 +215,7 @@ def _summarize_day_forecast(wx_data: Dict[str, Any], target_date: str, base_cond
         "temp_max_f": d_max,
         "temp_min_c": round((d_min - 32) * 5 / 9),
         "temp_max_c": round((d_max - 32) * 5 / 9),
+        "max_wind_mph": max_wind,
         "slots": slots,
         "day_alerts": alerts,
         "outfit_condition": outfit_condition,
@@ -228,7 +248,7 @@ def fetch_weather_for_coords(lat: float, lon: float, display_name: str = "", dat
         precip = float((daily.get("precipitation_sum") or [0])[idx] or 0)
         code = int((daily.get("weather_code") or [0])[idx] or 0)
         condition = _wmo_to_condition(code)
-        if condition == "cloudy" and wind_mph >= 16:
+        if condition in ("cloudy", "sunny") and wind_mph >= 16 and temp_f < 82:
             condition = "windy"
         if precip > 0.15 and condition not in ("rainy", "snowy"):
             condition = "rainy"
@@ -244,7 +264,7 @@ def fetch_weather_for_coords(lat: float, lon: float, display_name: str = "", dat
             "feels_like_f": temp_f,
             "wind_mph": wind_mph,
             "condition": condition,
-            "summary": f"{clean_date} Forecast: {temp_f}°F ({round((temp_f - 32) * 5 / 9)}°C) · {condition.title()}",
+            "summary": f"{clean_date} Forecast: {temp_f}°F ({round((temp_f - 32) * 5 / 9)}°C) · {condition.title()} · Wind {wind_mph} mph",
             **day_extra,
         }
 
@@ -256,7 +276,7 @@ def fetch_weather_for_coords(lat: float, lon: float, display_name: str = "", dat
     code = int(cur.get("weather_code", 0))
 
     condition = _wmo_to_condition(code)
-    if condition == "cloudy" and wind_mph >= 16:
+    if condition in ("cloudy", "sunny") and wind_mph >= 16 and temp_f < 82:
         condition = "windy"
     if precip > 0.1 and condition not in ("rainy", "snowy"):
         condition = "rainy"

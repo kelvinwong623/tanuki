@@ -122,11 +122,15 @@ import {
 import {
   applyExploreStyleToStylist,
   applySwap,
+  clearActiveReferenceOutfit,
+  generateMoreLikeOutfit,
   generateOutfits,
   generateSurpriseOutfit,
   getCurrentWeekInfo,
   getWeeklyTrendsPool,
   hideExploreAiNotice,
+  isClientReferenceOutfitCompatible,
+  loadMoreStylistOutfits,
   openSwapModal,
   renderExploreGrid,
   renderSavedOutfits,
@@ -918,13 +922,31 @@ export function bindStylistAndFeatureEvents() {
   });
 
 
+  /**
+   * Re-checks the pinned vibe reference against current Stylist occasion/formality controls
+   * and clears it automatically if the user switched to an incompatible experience.
+   * @returns {void}
+   */
+  const recheckReferenceOutfitCompatibility = () => {
+    if (!state.activeReferenceOutfit) return;
+    const occasion = ($("#occ-input")?.value || "").trim();
+    const rawForm = Number($("#stylist-formality-slider")?.value || 0);
+    const targetForm = rawForm >= 1 && rawForm <= 5 ? rawForm : null;
+    const compat = isClientReferenceOutfitCompatible(state.activeReferenceOutfit, occasion, targetForm);
+    if (!compat.compatible) {
+      clearActiveReferenceOutfit({ reason: compat.reason });
+    }
+  };
+
   // Stylist controls
   $("#occasion-pills").addEventListener("click", (e) => {
     const pill = e.target.closest("[data-occ]");
     if (!pill) return;
     $("#occ-input").value = pill.dataset.occ;
     $$("#occasion-pills .pill").forEach((p) => p.classList.toggle("active", p === pill));
+    recheckReferenceOutfitCompatibility();
   });
+  $("#occ-input")?.addEventListener("change", recheckReferenceOutfitCompatibility);
 
   $("#time-of-day-pills")?.addEventListener("click", (e) => {
     const pill = e.target.closest("[data-tod]");
@@ -1001,13 +1023,16 @@ function renderStylistWeatherWidget() {
     const label = WX_LABELS[cond] || "Sunny";
 
     if (!wx) {
+      const rawWind = ($("#wx-wind")?.value || "").trim();
+      const windNum = rawWind !== "" ? Number(rawWind) : NaN;
+      const manualWindText = Number.isFinite(windNum) && windNum > 0 ? ` · Wind ${Math.round(windNum)} mph` : "";
       root.innerHTML = `
         <div class="weather-widget-top">
           <div class="weather-widget-main">
             <span class="weather-widget-icon" aria-hidden="true">${icon}</span>
             <div>
               <div class="weather-widget-temp">${esc(toDisplayTemp(tempF))}</div>
-              <div class="weather-widget-meta">${esc(label)} · Select a city above for live full-day forecast</div>
+              <div class="weather-widget-meta">${esc(label)}${esc(manualWindText)} · Select a city above for live full-day forecast</div>
             </div>
           </div>
         </div>
@@ -1019,11 +1044,12 @@ function renderStylistWeatherWidget() {
       wx.temp_max_f != null && wx.temp_min_f != null
         ? ` · H: ${toDisplayTemp(wx.temp_max_f)} / L: ${toDisplayTemp(wx.temp_min_f)}`
         : "";
-    const windText = wx.wind_mph != null ? ` · Wind ${wx.wind_mph} mph` : "";
+    const windCue = wx.wind_mph >= 18 ? " (Windy)" : wx.wind_mph >= 12 ? " (Breezy)" : "";
+    const windText = wx.wind_mph != null ? ` · Wind ${wx.wind_mph} mph${windCue}` : "";
     const slotsHtml = (wx.slots || [])
       .map(
         (s) => `
-          <div class="weather-slot-chip" title="${esc(s.label)}: ${esc(WX_LABELS[s.condition] || s.condition)}">
+          <div class="weather-slot-chip" title="${esc(s.label)}: ${esc(WX_LABELS[s.condition] || s.condition)}${s.wind_mph != null ? ` · Wind ${s.wind_mph} mph` : ""}">
             <span class="muted">${esc(s.label)}</span>
             <span>${WX_ICONS[s.condition] || "⛅"} <strong>${esc(toDisplayTemp(s.temp_f))}</strong></span>
           </div>
@@ -1056,6 +1082,11 @@ function renderStylistWeatherWidget() {
   });
 
   $("#wx-temp")?.addEventListener("input", () => {
+    state.stylistWeather = null;
+    renderStylistWeatherWidget();
+  });
+
+  $("#wx-wind")?.addEventListener("input", () => {
     state.stylistWeather = null;
     renderStylistWeatherWidget();
   });
@@ -1288,6 +1319,7 @@ function renderStylistWeatherWidget() {
       state.stylistWeatherFetchedKey = `${String(wx.city || reqCityLabel).toLowerCase()}|${dateInfo.iso}`;
       if ($("#wx-city")) $("#wx-city").value = wx.city;
       if ($("#wx-temp")) $("#wx-temp").value = fToInputTemp(wx.temp_f);
+      if ($("#wx-wind")) $("#wx-wind").value = wx.wind_mph != null ? String(wx.wind_mph) : "";
       state.weatherCondition = wx.outfit_condition || wx.condition;
       if ($("#wx-condition")) $("#wx-condition").value = state.weatherCondition;
       if (!silentToast) toast(`Weather updated: ${wx.summary}`);
@@ -1530,7 +1562,10 @@ function renderStylistWeatherWidget() {
 
   syncStylistFormalitySliderUI();
   $("#stylist-formality-slider")?.addEventListener("input", syncStylistFormalitySliderUI);
-  $("#stylist-formality-slider")?.addEventListener("change", syncStylistFormalitySliderUI);
+  $("#stylist-formality-slider")?.addEventListener("change", () => {
+    syncStylistFormalitySliderUI();
+    recheckReferenceOutfitCompatibility();
+  });
 
   $("#stylist-restyle-btn")?.addEventListener("click", () => generateOutfits({ isRestyle: true }));
   $("#stylist-refine-input")?.addEventListener("input", (e) => {
@@ -1586,6 +1621,9 @@ function renderStylistWeatherWidget() {
   $("#clear-inspiration-btn")?.addEventListener("click", () => {
     state.activeInspiration = null;
     $("#stylist-inspiration-banner")?.classList.add("hidden");
+  });
+  $("#clear-ref-outfit-btn")?.addEventListener("click", () => {
+    clearActiveReferenceOutfit();
   });
 
   // Explore Styles controls
@@ -1957,6 +1995,16 @@ function renderStylistWeatherWidget() {
         outfit.tryOnLoading = false;
         if (state.recommendations.includes(outfit)) renderStylistResults();
       }
+      return;
+    }
+    const loadMoreBtn = e.target.closest("#stylist-load-more-btn");
+    if (loadMoreBtn) {
+      await loadMoreStylistOutfits();
+      return;
+    }
+    const moreLikeBtn = e.target.closest("[data-more-like-outfit]");
+    if (moreLikeBtn) {
+      await generateMoreLikeOutfit(Number(moreLikeBtn.dataset.moreLikeOutfit));
       return;
     }
     const swapBtn = e.target.closest("[data-swap-outfit]");

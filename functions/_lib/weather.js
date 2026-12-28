@@ -31,6 +31,11 @@ export const FALLBACK_CITIES = [
   { name: "Mexico City", admin1: "Mexico City", country: "Mexico", country_code: "MX", latitude: 19.4285, longitude: -99.1277 },
 ];
 
+/**
+ * Format an Open-Meteo geocoding result into a normalized city suggestion entry.
+ * @param {Record<string, any>} loc - Raw geocoding result object.
+ * @returns {{name: string, subtitle: string, label: string, latitude: number, longitude: number}} Normalized city entry.
+ */
 function formatCityEntry(loc) {
   const name = String(loc.name || "").trim();
   const admin1 = String(loc.admin1 || "").trim();
@@ -47,6 +52,12 @@ function formatCityEntry(loc) {
   };
 }
 
+/**
+ * Search matching city suggestions via Open-Meteo geocoding with built-in fallback cities.
+ * @param {string} query - Partial city name query.
+ * @param {number} [limit=8] - Maximum number of suggestions to return.
+ * @returns {Promise<Array<{name: string, subtitle: string, label: string, latitude: number, longitude: number}>>} Matching city list.
+ */
 export async function searchCities(query, limit = 8) {
   const clean = String(query || "").trim();
   if (clean.length < 2) return [];
@@ -77,6 +88,11 @@ export async function searchCities(query, limit = 8) {
     .slice(0, limit);
 }
 
+/**
+ * Map a WMO weather code integer to Tanuki's simplified condition keyword.
+ * @param {number} code - WMO weather code from Open-Meteo.
+ * @returns {string} One of `"sunny"`, `"cloudy"`, `"rainy"`, or `"snowy"`.
+ */
 function wmoToCondition(code) {
   if (code === 0 || code === 1) return "sunny";
   if ([2, 3, 45, 48].includes(code)) return "cloudy";
@@ -85,11 +101,131 @@ function wmoToCondition(code) {
   return "cloudy";
 }
 
+/**
+ * Extract morning/afternoon/evening forecast slots, peak daytime wind, and day alerts from Open-Meteo hourly data.
+ * Mirrors Python `app/weather.py::_summarize_day_forecast` 1:1.
+ * @param {Record<string, any>} wxData - Raw Open-Meteo forecast JSON payload.
+ * @param {string} targetDate - Target ISO date string (`YYYY-MM-DD`).
+ * @param {string} baseCondition - Baseline simplified weather condition string.
+ * @returns {{temp_min_f: number, temp_max_f: number, temp_min_c: number, temp_max_c: number, max_wind_mph: number, slots: Array<Record<string, any>>, day_alerts: string[], outfit_condition: string}} Daily forecast summary.
+ */
+function summarizeDayForecast(wxData, targetDate, baseCondition) {
+  const hourly = wxData.hourly || {};
+  const hTimes = Array.isArray(hourly.time) ? hourly.time : [];
+  const hTemps = Array.isArray(hourly.temperature_2m) ? hourly.temperature_2m : [];
+  const hProbs = Array.isArray(hourly.precipitation_probability) ? hourly.precipitation_probability : [];
+  const hCodes = Array.isArray(hourly.weather_code) ? hourly.weather_code : [];
+  const hWinds = Array.isArray(hourly.wind_speed_10m) ? hourly.wind_speed_10m : [];
+
+  const dayPrefix = targetDate ? `${targetDate}T` : "";
+  const dayHours = [];
+  for (let i = 0; i < hTimes.length; i += 1) {
+    const ts = String(hTimes[i] || "");
+    if (dayPrefix && !ts.startsWith(dayPrefix)) continue;
+    const timePart = ts.split("T")[1];
+    if (!timePart) continue;
+    const hourNum = Number.parseInt(timePart.split(":")[0], 10);
+    if (!Number.isFinite(hourNum)) continue;
+    const tF = i < hTemps.length && hTemps[i] !== null && hTemps[i] !== undefined ? Math.round(Number(hTemps[i])) : 68;
+    const prob = i < hProbs.length && hProbs[i] !== null && hProbs[i] !== undefined ? Math.round(Number(hProbs[i])) : 0;
+    const code = i < hCodes.length && hCodes[i] !== null && hCodes[i] !== undefined ? Math.trunc(Number(hCodes[i])) : 0;
+    const wind = i < hWinds.length && hWinds[i] !== null && hWinds[i] !== undefined ? Math.round(Number(hWinds[i])) : 0;
+    let cond = wmoToCondition(code);
+    if ((cond === "cloudy" || cond === "sunny") && wind >= 16 && tF < 82) cond = "windy";
+    if (prob >= 50 && cond !== "rainy" && cond !== "snowy") cond = "rainy";
+    if (tF >= 82 && cond === "sunny") cond = "hot";
+    dayHours.push({
+      hour: hourNum,
+      temp_f: tF,
+      temp_c: Math.round(((tF - 32) * 5) / 9),
+      condition: cond,
+      wind_mph: wind,
+      precip_prob: prob,
+    });
+  }
+
+  /**
+   * Select the hourly entry closest to `targetHour` for a named time-of-day slot.
+   * @param {number} targetHour - Target hour (0-23).
+   * @param {string} label - Slot display label.
+   * @returns {Record<string, any>|null} Closest slot summary or `null` when empty.
+   */
+  const pickSlot = (targetHour, label) => {
+    if (!dayHours.length) return null;
+    let best = dayHours[0];
+    for (let i = 1; i < dayHours.length; i += 1) {
+      if (Math.abs(dayHours[i].hour - targetHour) < Math.abs(best.hour - targetHour)) {
+        best = dayHours[i];
+      }
+    }
+    return {
+      label,
+      temp_f: best.temp_f,
+      temp_c: best.temp_c,
+      condition: best.condition,
+      wind_mph: best.wind_mph,
+      precip_prob: best.precip_prob,
+    };
+  };
+
+  const slots = [pickSlot(9, "Morning"), pickSlot(14, "Afternoon"), pickSlot(19, "Evening")].filter(Boolean);
+  const daytime = dayHours.filter((h) => h.hour >= 7 && h.hour <= 22);
+  const activeHours = daytime.length ? daytime : dayHours;
+  const hasRain = activeHours.some((h) => h.condition === "rainy" || h.precip_prob >= 45);
+  const hasSnow = activeHours.some((h) => h.condition === "snowy");
+  const maxWind = activeHours.reduce((mx, h) => Math.max(mx, h.wind_mph), 0);
+  const hasWind = maxWind >= 15;
+
+  const daily = wxData.daily || {};
+  const dTimes = Array.isArray(daily.time) ? daily.time : [];
+  const dIdx = targetDate && dTimes.includes(targetDate) ? dTimes.indexOf(targetDate) : 0;
+  const dMax = Math.round(Number(daily.temperature_2m_max?.[dIdx] ?? 68) || 68);
+  const dMin = Math.round(Number(daily.temperature_2m_min?.[dIdx] ?? dMax) || dMax);
+  const swing = dMax - dMin;
+
+  const alerts = [];
+  if (hasSnow) {
+    alerts.push("Snow expected during the day");
+  } else if (hasRain) {
+    const rainSlots = slots
+      .filter((s) => s.condition === "rainy" || s.precip_prob >= 45)
+      .map((s) => s.label.toLowerCase());
+    alerts.push(rainSlots.length ? `Rain likely (${rainSlots.join(", ")})` : "Rain possible during the day");
+  }
+  if (hasWind) alerts.push(`Windy up to ${maxWind} mph`);
+  if (swing >= 14) alerts.push(`${swing}°F swing — pack a layer`);
+
+  let outfitCondition = baseCondition;
+  if (hasSnow) outfitCondition = "snowy";
+  else if (hasRain) outfitCondition = "rainy";
+  else if (hasWind && (baseCondition === "cloudy" || baseCondition === "sunny")) outfitCondition = "windy";
+
+  return {
+    temp_min_f: dMin,
+    temp_max_f: dMax,
+    temp_min_c: Math.round(((dMin - 32) * 5) / 9),
+    temp_max_c: Math.round(((dMax - 32) * 5) / 9),
+    max_wind_mph: maxWind,
+    slots,
+    day_alerts: alerts,
+    outfit_condition: outfitCondition,
+  };
+}
+
+/**
+ * Fetch live or forecast weather, hourly slots, peak wind, and day alerts for coordinates via Open-Meteo.
+ * @param {number} lat - Latitude coordinate.
+ * @param {number} lon - Longitude coordinate.
+ * @param {string} [displayName=""] - Optional display label for the location.
+ * @param {string} [dateStr=""] - Optional target ISO date string (`YYYY-MM-DD`).
+ * @returns {Promise<Record<string, any>>} Normalized weather payload matching Python backend output.
+ */
 export async function fetchWeatherForCoords(lat, lon, displayName = "", dateStr = "") {
   const cleanDate = String(dateStr || "").trim();
   const wxUrl =
     `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
     "&current=temperature_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m" +
+    "&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m" +
     "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code,wind_speed_10m_max" +
     "&forecast_days=16&timezone=auto&temperature_unit=fahrenheit&wind_speed_unit=mph";
   const resp = await fetch(wxUrl, { headers: { "User-Agent": "Tanuki/1.0" } });
@@ -97,7 +233,9 @@ export async function fetchWeatherForCoords(lat, lon, displayName = "", dateStr 
   const wxData = await resp.json();
 
   const daily = wxData.daily || {};
-  const dayIdx = cleanDate && Array.isArray(daily.time) ? daily.time.indexOf(cleanDate) : -1;
+  const times = Array.isArray(daily.time) ? daily.time : [];
+  const effectiveDate = cleanDate && times.includes(cleanDate) ? cleanDate : times[0] || "";
+  const dayIdx = cleanDate ? times.indexOf(cleanDate) : -1;
   if (dayIdx > 0) {
     const tMax = Number(daily.temperature_2m_max?.[dayIdx] ?? 68);
     const tMin = Number(daily.temperature_2m_min?.[dayIdx] ?? tMax);
@@ -106,10 +244,11 @@ export async function fetchWeatherForCoords(lat, lon, displayName = "", dateStr 
     const precip = Number(daily.precipitation_sum?.[dayIdx] ?? 0);
     const code = Number(daily.weather_code?.[dayIdx] ?? 0);
     let condition = wmoToCondition(code);
-    if (condition === "cloudy" && windMph >= 16) condition = "windy";
+    if ((condition === "cloudy" || condition === "sunny") && windMph >= 16 && tempF < 82) condition = "windy";
     if (precip > 0.15 && condition !== "rainy" && condition !== "snowy") condition = "rainy";
     if (tempF >= 82 && condition === "sunny") condition = "hot";
     const tempC = Math.round(((tempF - 32) * 5) / 9);
+    const dayExtra = summarizeDayForecast(wxData, effectiveDate, condition);
     return {
       city: displayName || `${lat.toFixed(2)}, ${lon.toFixed(2)}`,
       date: cleanDate,
@@ -119,7 +258,8 @@ export async function fetchWeatherForCoords(lat, lon, displayName = "", dateStr 
       feels_like_f: tempF,
       wind_mph: windMph,
       condition,
-      summary: `${cleanDate} Forecast: ${tempF}°F (${tempC}°C) · ${condition[0].toUpperCase() + condition.slice(1)}`,
+      summary: `${cleanDate} Forecast: ${tempF}°F (${tempC}°C) · ${condition[0].toUpperCase() + condition.slice(1)} · Wind ${windMph} mph`,
+      ...dayExtra,
     };
   }
 
@@ -131,11 +271,12 @@ export async function fetchWeatherForCoords(lat, lon, displayName = "", dateStr 
   const code = Number(cur.weather_code ?? 0);
 
   let condition = wmoToCondition(code);
-  if (condition === "cloudy" && windMph >= 16) condition = "windy";
+  if ((condition === "cloudy" || condition === "sunny") && windMph >= 16 && tempF < 82) condition = "windy";
   if (precip > 0.1 && condition !== "rainy" && condition !== "snowy") condition = "rainy";
   if (tempF >= 82 && condition === "sunny") condition = "hot";
 
   const tempC = Math.round(((tempF - 32) * 5) / 9);
+  const dayExtra = summarizeDayForecast(wxData, effectiveDate, condition);
   return {
     city: displayName || `${lat.toFixed(2)}, ${lon.toFixed(2)}`,
     date: cleanDate || "",
@@ -146,9 +287,16 @@ export async function fetchWeatherForCoords(lat, lon, displayName = "", dateStr 
     wind_mph: windMph,
     condition,
     summary: `${tempF}°F (${tempC}°C) · ${condition[0].toUpperCase() + condition.slice(1)} · Wind ${windMph} mph`,
+    ...dayExtra,
   };
 }
 
+/**
+ * Resolve a city name query to coordinates and fetch its weather forecast.
+ * @param {string} city - City name query.
+ * @param {string} [dateStr=""] - Optional target ISO date string (`YYYY-MM-DD`).
+ * @returns {Promise<Record<string, any>>} Normalized weather payload for the resolved city.
+ */
 export async function fetchWeatherForCity(city, dateStr = "") {
   const clean = String(city || "").trim();
   if (!clean) throw new Error("City name is required.");

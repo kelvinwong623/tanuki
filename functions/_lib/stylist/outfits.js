@@ -459,19 +459,340 @@ function isValidTopLayerPair(baseTop, midTop) {
 }
 
 /**
- * Estimate feels-like temperature factoring in wind chill and evening/night cooling.
+ * Parse an optional wind speed in mph into a clamped integer `0..100`.
+ * @param {unknown} val - Raw wind speed value from weather API or manual override.
+ * @returns {number|null} Rounded wind speed integer in `[0, 100]`, or `null` when unset or invalid.
+ */
+function normalizeWindMph(val) {
+  if (val === null || val === undefined || val === "" || typeof val === "boolean") return null;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+/**
+ * Determine whether weather conditions indicate meaningful wind (breezy or stronger).
+ * @param {string} condition - Lowercase weather condition label.
+ * @param {number|null} [windMph=null] - Optional normalized wind speed in mph.
+ * @returns {boolean} `true` when condition text mentions `"wind"` or `windMph >= 12`.
+ */
+function isWindyWeather(condition, windMph = null) {
+  const cond = String(condition || "mild").toLowerCase();
+  return cond.includes("wind") || (windMph !== null && windMph >= 12);
+}
+
+/**
+ * Estimate feels-like temperature factoring in live wind chill and evening/night cooling.
  * @param {number} tempF - Ambient temperature in degrees Fahrenheit.
  * @param {string} condition - Weather condition keyword.
  * @param {string} [timeOfDay="all_day"] - Time-of-day selector.
+ * @param {number|null} [windMph=null] - Optional live or manual wind speed in mph.
  * @returns {number} Adjusted effective temperature in degrees Fahrenheit.
  */
-function effectiveTempF(tempF, condition, timeOfDay = "all_day") {
+export function effectiveTempF(tempF, condition, timeOfDay = "all_day", windMph = null) {
   let eff = safeInt(tempF, 68);
   const cond = String(condition || "mild").toLowerCase();
   const tod = String(timeOfDay || "all_day").toLowerCase();
-  if (cond.includes("wind") && eff <= 65) eff -= 5;
+  const normWind = normalizeWindMph(windMph);
+  if (normWind !== null && eff <= 68) {
+    if (normWind >= 28) eff -= 10;
+    else if (normWind >= 20) eff -= 7;
+    else if (normWind >= 12) eff -= 4;
+    else if (cond.includes("wind") && eff <= 65) eff -= 5;
+  } else if (cond.includes("wind") && eff <= 65) {
+    eff -= 5;
+  }
   if ((tod === "night" || tod === "evening") && eff <= 65) eff -= 3;
   return eff;
+}
+
+const EXPERIENCE_BUCKET_LABELS = {
+  formal: "Formal / Special Event",
+  work: "Work / Office",
+  evening_party: "Date / Evening / Party",
+  active_travel: "Active / Travel",
+  outdoor: "Outdoor / Commute",
+  casual_day: "Casual Daytime",
+};
+
+/**
+ * Classify an occasion string (with optional formality fallback) into an experience bucket.
+ * Mirrors Python `_experience_bucket` 1:1.
+ * @param {string} occasion - Free-text occasion label.
+ * @param {number|null} [targetFormality=null] - Optional formality score (1.0-5.0).
+ * @returns {string} Canonical experience bucket key.
+ */
+function experienceBucket(occasion, targetFormality = null) {
+  const low = String(occasion || "").toLowerCase().trim();
+  const rules = [
+    [["wedding", "gala", "cocktail", "black tie", "formal", "ceremony", "tuxedo", "prom"], "formal"],
+    [["interview", "presentation", "client", "boardroom", "conference", "work", "office", "business"], "work"],
+    [
+      [
+        "date",
+        "dinner",
+        "gallery",
+        "museum",
+        "theater",
+        "bar",
+        "night out",
+        "anniversary",
+        "christmas",
+        "xmas",
+        "holiday",
+        "thanksgiving",
+        "new year",
+        "hanukkah",
+        "festive",
+        "party",
+        "celebration",
+        "reception",
+        "gathering",
+        "family",
+        "birthday",
+        "banquet",
+      ],
+      "evening_party",
+    ],
+    [["gym", "workout", "run", "hike", "errand", "flight", "travel", "airport", "sport", "athleisure"], "active_travel"],
+    [["rain", "commute", "outdoor", "festival", "concert", "camping"], "outdoor"],
+    [["brunch", "coffee", "lunch", "shopping", "casual", "hangout", "weekend", "walk"], "casual_day"],
+  ];
+  if (low) {
+    for (const [kws, bucket] of rules) {
+      if (kws.some((k) => new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(low))) return bucket;
+    }
+  }
+  if (targetFormality !== null && targetFormality !== undefined && Number.isFinite(Number(targetFormality))) {
+    const tf = Number(targetFormality);
+    if (tf >= 4.1) return "formal";
+    if (tf >= 3.3) return "work";
+    if (tf <= 1.5) return "active_travel";
+  }
+  return "casual_day";
+}
+
+/**
+ * Validate and normalize a compact reference outfit DNA payload (zero images).
+ * Mirrors Python `_normalize_reference_outfit` 1:1.
+ * @param {any} raw - Arbitrary client reference outfit object.
+ * @returns {Record<string, any>|null} Normalized reference outfit object, or `null` when empty.
+ */
+export function normalizeReferenceOutfit(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const cleanStrList = (val, maxItems, maxLen = 40) => {
+    if (!Array.isArray(val)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const entry of val) {
+      const s = String(entry ?? "").trim().slice(0, maxLen);
+      const low = s.toLowerCase();
+      if (!s || seen.has(low)) continue;
+      seen.add(low);
+      out.push(s);
+      if (out.length >= maxItems) break;
+    }
+    return out;
+  };
+  const title = String(raw.title || "").trim().slice(0, 80);
+  const occasion = String(raw.occasion || "").trim().slice(0, 80);
+  const harmonyType = String(raw.harmony_type || "").trim().slice(0, 60);
+  const stylistNote = String(raw.stylist_note || "").trim().slice(0, 220);
+  const colors = cleanStrList(raw.colors, 6, 32);
+  const fabrics = cleanStrList(raw.fabrics, 6, 32);
+  const fits = cleanStrList(raw.fits, 4, 24);
+  const styleTags = cleanStrList(raw.style_tags, 8, 28);
+  const itemSummaries = cleanStrList(raw.item_summaries, 6, 64);
+  const itemIds = cleanStrList(raw.item_ids, 8, 64);
+  const coreSignature = String(raw.core_signature || "").trim().slice(0, 180);
+
+  if (!(title || itemSummaries.length || colors.length || styleTags.length)) return null;
+
+  const [inferredForm] = inferOccasionTarget(occasion);
+  const rawForm = raw.avg_formality;
+  let avgForm = Number(inferredForm);
+  if (rawForm !== null && rawForm !== undefined && rawForm !== "" && typeof rawForm !== "boolean") {
+    const fnum = Number(rawForm);
+    if (Number.isFinite(fnum)) avgForm = Math.max(1, Math.min(5, fnum));
+  }
+  const rawBucket = String(raw.experience_bucket || "").trim().toLowerCase();
+  const bucket = Object.prototype.hasOwnProperty.call(EXPERIENCE_BUCKET_LABELS, rawBucket)
+    ? rawBucket
+    : experienceBucket(occasion, avgForm);
+
+  return {
+    title: title || "Liked Look",
+    occasion,
+    experience_bucket: bucket,
+    avg_formality: Math.round(avgForm * 100) / 100,
+    harmony_type: harmonyType,
+    colors,
+    fabrics,
+    fits,
+    style_tags: styleTags,
+    item_summaries: itemSummaries,
+    item_ids: itemIds,
+    core_signature: coreSignature,
+    is_layered_tops: Boolean(raw.is_layered_tops),
+    has_outerwear: Boolean(raw.has_outerwear),
+    stylist_note: stylistNote,
+  };
+}
+
+/**
+ * Check whether a normalized reference outfit is compatible with the target occasion and formality.
+ * Mirrors Python `_is_reference_outfit_compatible` 1:1.
+ * @param {Record<string, any>|null} refOutfit - Normalized reference outfit object.
+ * @param {string} targetOccasion - Target occasion text.
+ * @param {number} targetFormality - Effective target formality score (1.0-5.0).
+ * @returns {{compatible: boolean, reason: string}} Compatibility result and skip reason when incompatible.
+ */
+export function isReferenceOutfitCompatible(refOutfit, targetOccasion, targetFormality) {
+  if (!refOutfit) return { compatible: false, reason: "" };
+  const refBucket = String(refOutfit.experience_bucket || "casual_day");
+  const targetBucket = experienceBucket(targetOccasion, targetFormality);
+  const refForm = Number(refOutfit.avg_formality ?? 2.3);
+  const formGap = Math.abs(Number(targetFormality) - refForm);
+  if (formGap > 1.25) {
+    return {
+      compatible: false,
+      reason: `Skipped reference look '${refOutfit.title || "Liked Look"}': formality differs too much for this request.`,
+    };
+  }
+  let compatible = false;
+  if (refBucket === targetBucket) {
+    compatible = true;
+  } else if (refBucket === "formal" || targetBucket === "formal") {
+    compatible = false;
+  } else if (refBucket === "active_travel") {
+    compatible = targetBucket === "outdoor";
+  } else if (refBucket === "work") {
+    compatible = targetBucket === "evening_party" && formGap <= 1.0;
+  } else if (refBucket === "evening_party") {
+    compatible = (targetBucket === "work" || targetBucket === "casual_day") && formGap <= 1.0;
+  } else if (refBucket === "casual_day") {
+    compatible = targetBucket === "outdoor" || (targetBucket === "evening_party" && formGap <= 1.0);
+  } else if (refBucket === "outdoor") {
+    compatible = targetBucket === "casual_day" || targetBucket === "active_travel";
+  }
+  if (!compatible) {
+    const refLbl = EXPERIENCE_BUCKET_LABELS[refBucket] || refBucket;
+    const tgtLbl = EXPERIENCE_BUCKET_LABELS[targetBucket] || targetBucket;
+    return {
+      compatible: false,
+      reason: `Skipped reference look '${refOutfit.title || "Liked Look"}' (${refLbl}) — not a match for ${tgtLbl}.`,
+    };
+  }
+  return { compatible: true, reason: "" };
+}
+
+/**
+ * Format a compact ReferenceOutfitVibe prompt block for Turn 1 or Turn 2 AI styling.
+ * @param {Record<string, any>|null} refOutfit - Compatible normalized reference outfit object.
+ * @param {boolean} [forShortlist=false] - Whether wording targets Turn 1 shortlisting.
+ * @returns {string} Prompt block ending with newline, or empty string when unset.
+ */
+function formatReferenceOutfitPromptBlock(refOutfit, forShortlist = false) {
+  if (!refOutfit) return "";
+  const bits = [`Title='${refOutfit.title}'`];
+  if (refOutfit.harmony_type) bits.push(`Harmony='${refOutfit.harmony_type}'`);
+  if (refOutfit.colors?.length) bits.push(`Colors=[${refOutfit.colors.join(", ")}]`);
+  if (refOutfit.fabrics?.length) bits.push(`Fabrics=[${refOutfit.fabrics.join(", ")}]`);
+  if (refOutfit.fits?.length) bits.push(`Fits=[${refOutfit.fits.join(", ")}]`);
+  if (refOutfit.style_tags?.length) bits.push(`Tags=[${refOutfit.style_tags.join(", ")}]`);
+  if (refOutfit.is_layered_tops) bits.push("Structure=layered base+midlayer");
+  if (refOutfit.item_summaries?.length) bits.push(`Pieces=[${refOutfit.item_summaries.join("; ")}]`);
+  if (refOutfit.stylist_note) bits.push(`OriginalNote='${refOutfit.stylist_note}'`);
+  const actionCue = forShortlist
+    ? "Prioritize pieces that recreate this mood, color temperature, fabric mix, and silhouette with fresh variations."
+    : "Build FRESH, DIFFERENT outfits that echo this palette, texture mix, silhouette, and vibe — do NOT copy the exact reference combination, and always prioritize weather, wind chill, ComfortRange, and layering safety rules.";
+  return `ReferenceOutfitVibe: ${bits.join("; ")}. ${actionCue}\n`;
+}
+
+/**
+ * Compute a soft capped per-item affinity bonus (`<= 2.0`) toward a compatible reference outfit.
+ * @param {Record<string, any>} item - Wardrobe garment object.
+ * @param {Record<string, any>|null} refOutfit - Compatible normalized reference outfit object.
+ * @returns {number} Affinity score bonus capped at `2.0`.
+ */
+function scoreReferenceOutfitItemAffinity(item, refOutfit) {
+  if (!refOutfit) return 0;
+  let bonus = 0;
+  const refColors = (refOutfit.colors || []).map((c) => c.toLowerCase());
+  const refFabrics = (refOutfit.fabrics || []).map((f) => f.toLowerCase());
+  const refFits = new Set((refOutfit.fits || []).map((f) => f.toLowerCase()));
+  const refTags = new Set((refOutfit.style_tags || []).map((t) => t.toLowerCase()));
+
+  const cnames = extractItemColors(item).map((c) => c.name.toLowerCase()).join(" ");
+  if (
+    refColors.length &&
+    refColors.some((rc) => cnames.includes(rc) || (cnames && cnames.split(/\s+/).some((tok) => tok.length >= 4 && rc.includes(tok))))
+  ) {
+    bonus += 0.7;
+  }
+  const fabric = String(item.fabric || "").toLowerCase();
+  if (fabric && refFabrics.some((rf) => rf.includes(fabric) || fabric.includes(rf))) bonus += 0.5;
+  const fit = String(item.fit || "").toLowerCase();
+  if (fit && refFits.has(fit)) bonus += 0.4;
+  const tags = (item.style_tags || []).map((t) => String(t).toLowerCase());
+  if (refTags.size && tags.some((t) => refTags.has(t))) bonus += 0.4;
+  return Math.min(2.0, Math.round(bonus * 100) / 100);
+}
+
+/**
+ * Score soft aesthetic similarity (capped at `4.5` pts) toward a compatible reference outfit.
+ * Mirrors Python `_score_reference_outfit_affinity` 1:1.
+ * @param {Array<Record<string, any>>} items - Garments forming a candidate outfit.
+ * @param {Record<string, any>|null} refOutfit - Compatible normalized reference outfit object.
+ * @returns {[number, string[]]} Tuple of `[affinityBonus, tips]`.
+ */
+export function scoreReferenceOutfitAffinity(items, refOutfit) {
+  if (!refOutfit || !items?.length) return [0, []];
+  const refColors = (refOutfit.colors || []).map((c) => c.toLowerCase());
+  const refFabrics = (refOutfit.fabrics || []).map((f) => f.toLowerCase());
+  const refFits = new Set((refOutfit.fits || []).map((f) => f.toLowerCase()));
+  const refTags = new Set((refOutfit.style_tags || []).map((t) => t.toLowerCase()));
+
+  let colorPts = 0;
+  if (refColors.length) {
+    for (const it of items) {
+      const cnames = extractItemColors(it).map((c) => c.name.toLowerCase()).join(" ");
+      if (refColors.some((rc) => cnames.includes(rc))) colorPts += 0.8;
+    }
+    colorPts = Math.min(1.8, colorPts);
+  }
+
+  let fabricHits = 0;
+  if (refFabrics.length) {
+    const seenF = new Set();
+    for (const it of items) {
+      const fab = String(it.fabric || "").toLowerCase();
+      if (fab && !seenF.has(fab) && refFabrics.some((rf) => rf.includes(fab) || fab.includes(rf))) {
+        seenF.add(fab);
+        fabricHits += 1;
+      }
+    }
+  }
+  const fabricPts = Math.min(1.2, fabricHits * 0.6);
+
+  const fitHits = refFits.size ? items.filter((it) => refFits.has(String(it.fit || "").toLowerCase())).length : 0;
+  const fitPts = Math.min(1.0, fitHits * 0.5);
+
+  const itemTags = new Set(items.flatMap((it) => (it.style_tags || []).map((t) => String(t).toLowerCase())));
+  let overlap = 0;
+  if (refTags.size) {
+    for (const t of itemTags) {
+      if (refTags.has(t)) overlap += 1;
+    }
+  }
+  const tagPts = Math.min(1.0, overlap * 0.4);
+
+  const topsCount = items.filter((it) => it.category === "tops").length;
+  const layerPts = refOutfit.is_layered_tops && topsCount >= 2 ? 0.5 : 0;
+
+  const totalBonus = Math.round(Math.min(4.5, colorPts + fabricPts + fitPts + tagPts + layerPts) * 10) / 10;
+  const tips = totalBonus >= 1.5 ? [`Vibe Match: Echoes '${refOutfit.title || "Liked Look"}' palette and silhouette.`] : [];
+  return [totalBonus, tips];
 }
 
 /**
@@ -880,11 +1201,14 @@ function inferOccasionTarget(occasion) {
  * @param {Record<string, number>|null} [comfortThresholds=null] - Derived personalized temperature thresholds.
  * @returns {[number, string[]]} Tuple of `[weatherScore, stylingTips]`.
  */
-function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day", comfortThresholds = null) {
+function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day", comfortThresholds = null, windMph = null) {
   let score = 16;
   const tips = [];
   const cond = String(condition || "mild").toLowerCase();
-  const effTemp = effectiveTempF(tempF, cond, timeOfDay);
+  const normWind = normalizeWindMph(windMph);
+  const effTemp = effectiveTempF(tempF, cond, timeOfDay, normWind);
+  const isWindy = isWindyWeather(cond, normWind);
+  const strongWind = (normWind !== null && normWind >= 18) || cond.includes("wind");
   const ct = comfortThresholds || resolveComfortThresholds(null);
   const coldCut = ct.cold_layer_cut;
   const deepColdCut = ct.deep_cold_cut;
@@ -919,7 +1243,7 @@ function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day", comfort
     if (items.some(isSleevelessTop)) score -= hasOuter ? 3 : 8;
   }
 
-  const isWetOrWindy = ["rain", "snow", "wind"].some((k) => cond.includes(k));
+  const isWetOrWindy = ["rain", "snow"].some((k) => cond.includes(k)) || isWindy;
   const standaloneHoodieFloor = Math.max(42, deepColdCut - 4);
   if (effTemp <= coldCut) {
     if (hasOuter) {
@@ -974,14 +1298,29 @@ function scoreWeatherFit(items, tempF, condition, timeOfDay = "all_day", comfort
     } else if (hasOuter) score += 1;
     else score -= 4;
     if (items.some(isOpenSandal) || allText.includes("suede")) score -= 5;
-  } else if (cond.includes("wind")) {
-    if (allWeatherTags.has("windproof") || hasOuter) {
-      score += 2.5;
-      tips.push("Wind-Ready Layer: Outer layer blocks wind chill.");
-    }
   } else if (cond.includes("hot") || cond.includes("humid")) {
     if (allText.includes("wool") || allText.includes("fleece")) score -= 6;
     else if (allWeatherTags.has("breathable")) score += 2.5;
+  }
+
+  if (isWindy) {
+    if (allWeatherTags.has("windproof")) {
+      score += strongWind ? 3.0 : 2.5;
+      tips.push(
+        normWind !== null
+          ? `Wind-Ready Layer: Windproof outer blocks ${normWind} mph wind chill.`
+          : "Wind-Ready Layer: Outer layer blocks wind chill."
+      );
+    } else if (hasOuter) {
+      score += strongWind ? 2.5 : 2.0;
+      tips.push(
+        normWind !== null
+          ? `Wind-Ready Layer: Outer layer helps block ${normWind} mph wind.`
+          : "Wind-Ready Layer: Outer layer blocks wind chill."
+      );
+    } else if (strongWind && effTemp <= shortsCut) {
+      score -= 2.5;
+    }
   }
 
   return [Math.round(Math.max(0, Math.min(24, score)) * 10) / 10, tips];
@@ -1124,6 +1463,8 @@ function rankCategoryPool({
   isWinterHoliday = false,
   refinement = null,
   comfortThresholds = null,
+  windMph = null,
+  referenceOutfit = null,
 }) {
   if (!items.length) return [];
   const ct = comfortThresholds || resolveComfortThresholds(null);
@@ -1191,7 +1532,13 @@ function rankCategoryPool({
     if (profile.preferred_fits.includes(String(it.fit || "").toLowerCase())) s += 0.6;
 
     if ((condition.includes("rain") || condition.includes("snow")) && (wtags.has("waterproof") || wtags.has("water-resistant"))) s += 4;
-    if (condition.includes("wind") && wtags.has("windproof")) s += 3;
+    const normWind = normalizeWindMph(windMph);
+    const isWindy = isWindyWeather(condition, normWind);
+    const strongWind = (normWind !== null && normWind >= 18) || condition.includes("wind");
+    if (isWindy) {
+      if (wtags.has("windproof")) s += strongWind ? 3.5 : 3.0;
+      else if (category === "outerwear" && effTemp <= shortsCut) s += 1.5;
+    }
     if (
       effTemp <= warmFabricCut &&
       ["wool", "cashmere", "fleece", "knit", "sweater", "flannel", "corduroy", "insulated"].some((k) => text.includes(k))
@@ -1203,6 +1550,7 @@ function rankCategoryPool({
       else if (isLightShellOuter(it)) s -= 2.0;
     }
     s += scoreRefinementBias(it, refinement);
+    if (referenceOutfit) s += scoreReferenceOutfitItemAffinity(it, referenceOutfit);
     if (excludedIds.has(it.id)) s -= 1.5;
     return s;
   };
@@ -1276,6 +1624,8 @@ export function buildScoredOutfitCandidates({
   targetFormality = null,
   refinementFeedback = "",
   comfortThresholds = null,
+  windMph = null,
+  referenceOutfit = null,
 }) {
   const ct = comfortThresholds || resolveComfortThresholds(null);
   const shortsCut = ct.shorts_cut;
@@ -1295,7 +1645,9 @@ export function buildScoredOutfitCandidates({
   const anchorId = anchorItem ? anchorItem.id : null;
   const condLow = String(condition || "mild").toLowerCase();
   const safeTemp = safeInt(tempF, 68);
-  const effTemp = effectiveTempF(safeTemp, condLow, timeOfDay);
+  const normWind = normalizeWindMph(windMph);
+  const effTemp = effectiveTempF(safeTemp, condLow, timeOfDay, normWind);
+  const isWindyWx = isWindyWeather(condLow, normWind);
   const [inferredForm, _occLabel, occTags] = inferOccasionTarget(occasion);
   const normTf = normalizeTargetFormality(targetFormality);
   const parsedFb = parseRefinementFeedback(refinementFeedback);
@@ -1321,15 +1673,21 @@ export function buildScoredOutfitCandidates({
         isWinterHoliday: winterHoliday,
         refinement: parsedFb,
         comfortThresholds: ct,
+        windMph: normWind,
+        referenceOutfit,
       }),
     ])
   );
 
-  const needOuter = effTemp <= shortsCut || ["rain", "snow", "wind"].some((k) => condLow.includes(k));
+  const needOuter =
+    effTemp <= ct.cold_layer_cut ||
+    condLow.includes("rain") ||
+    condLow.includes("snow") ||
+    (isWindyWx && effTemp <= shortsCut + 6);
   let outerChoices;
   if (anchorItem && anchorItem.category === "outerwear") {
     outerChoices = [anchorItem];
-  } else if (effTemp >= hotCut && !condLow.includes("rain") && !condLow.includes("wind")) {
+  } else if (effTemp >= hotCut && !condLow.includes("rain") && !isWindyWx) {
     outerChoices = [null];
   } else if (needOuter && rankedByCat.outerwear.length) {
     outerChoices = rankedByCat.outerwear.slice(0, 5);
@@ -1370,11 +1728,12 @@ export function buildScoredOutfitCandidates({
       for (const bottom of bottoms) {
         const core = [top, bottom];
         const cScore = evaluatePaletteHarmony(core).score;
-        const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay, ct);
+        const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay, ct, normWind);
         const [occS] = scoreOccasionFit(core, occasion, normTf, parsedFb);
         const [propS] = scoreProportionTexture(core);
         const fbS = scoreComboRefinementBias(core, parsedFb);
-        coreScored.push([cScore + wxS + occS + propS + fbS, core]);
+        const [refS] = scoreReferenceOutfitAffinity(core, referenceOutfit);
+        coreScored.push([cScore + wxS + occS + propS + fbS + refS, core]);
       }
     }
   }
@@ -1412,11 +1771,12 @@ export function buildScoredOutfitCandidates({
         for (const bottom of layerBottoms) {
           const core = [baseTop, midTop, bottom];
           const cScore = evaluatePaletteHarmony(core).score;
-          const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay, ct);
+          const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay, ct, normWind);
           const [occS] = scoreOccasionFit(core, occasion, normTf, parsedFb);
           const [propS] = scoreProportionTexture(core);
           const fbS = scoreComboRefinementBias(core, parsedFb);
-          coreScored.push([cScore + wxS + occS + propS + fbS, core]);
+          const [refS] = scoreReferenceOutfitAffinity(core, referenceOutfit);
+          coreScored.push([cScore + wxS + occS + propS + fbS + refS, core]);
         }
       }
     }
@@ -1427,10 +1787,11 @@ export function buildScoredOutfitCandidates({
     for (const dress of dresses) {
       const core = [dress];
       const cScore = evaluatePaletteHarmony(core).score;
-      const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay, ct);
+      const [wxS] = scoreWeatherFit(core, safeTemp, condition, timeOfDay, ct, normWind);
       const [occS] = scoreOccasionFit(core, occasion, normTf, parsedFb);
       const fbS = scoreComboRefinementBias(core, parsedFb);
-      coreScored.push([cScore + wxS + occS + 5 + fbS, core]);
+      const [refS] = scoreReferenceOutfitAffinity(core, referenceOutfit);
+      coreScored.push([cScore + wxS + occS + 5 + fbS + refS, core]);
     }
   }
   if (anchorItem && ["tops", "bottoms", "dresses"].includes(anchorItem.category)) {
@@ -1492,7 +1853,7 @@ export function buildScoredOutfitCandidates({
   let candidates = [];
   if (selectedCores.length) {
     const isRainOrSnow = condLow.includes("rain") || condLow.includes("snow");
-    const isWindy = condLow.includes("wind");
+    const isWindy = isWindyWx;
     for (const core of selectedCores) {
       let coreOuterChoices = outerChoices.slice(0, 4);
       if (
@@ -1533,14 +1894,15 @@ export function buildScoredOutfitCandidates({
 
   const scored = candidates.map((combo) => {
     const colorRes = evaluatePaletteHarmony(combo);
-    const [wxScore, wxTips] = scoreWeatherFit(combo, safeTemp, condition, timeOfDay, ct);
+    const [wxScore, wxTips] = scoreWeatherFit(combo, safeTemp, condition, timeOfDay, ct, normWind);
     const [occScore, occTips] = scoreOccasionFit(combo, occasion, normTf, parsedFb);
     const [propScore, propTips] = scoreProportionTexture(combo);
     const [trendScore, trendTips] = scoreTrendFit(combo, trend);
     const fbScore = scoreComboRefinementBias(combo, parsedFb);
-    const total = Math.round((colorRes.score + wxScore + occScore + propScore + trendScore + fbScore) * 10) / 10;
+    const [refScore, refTips] = scoreReferenceOutfitAffinity(combo, referenceOutfit);
+    const total = Math.round((colorRes.score + wxScore + occScore + propScore + trendScore + fbScore + refScore) * 10) / 10;
     const fbTips = parsedFb.summary ? [`Restyle Adjustment: ${parsedFb.summary}.`] : [];
-    const allTips = Array.from(new Set([...colorRes.tips, ...wxTips, ...propTips, ...occTips, ...trendTips, ...fbTips]));
+    const allTips = Array.from(new Set([...colorRes.tips, ...wxTips, ...propTips, ...occTips, ...trendTips, ...fbTips, ...refTips]));
     const topsInCombo = combo.filter((i) => i.category === "tops");
     const layerRoles =
       topsInCombo.length === 2
@@ -1791,18 +2153,21 @@ function scoreAndBuildOutfitEntry(
     stylistNote = "",
     explicitLayerRoles = null,
     comfortThresholds = null,
+    windMph = null,
+    referenceOutfit = null,
   }
 ) {
   const colorRes = evaluatePaletteHarmony(combo);
-  const [wxScore, wxTips] = scoreWeatherFit(combo, tempF, condition, timeOfDay, comfortThresholds);
+  const [wxScore, wxTips] = scoreWeatherFit(combo, tempF, condition, timeOfDay, comfortThresholds, windMph);
   const [occScore, occTips] = scoreOccasionFit(combo, occasion, normTf, parsedFb);
   const [propScore, propTips] = scoreProportionTexture(combo);
   const [trendScore, trendTips] = scoreTrendFit(combo, trend);
   const fbScore = scoreComboRefinementBias(combo, parsedFb);
+  const [refScore, refTips] = scoreReferenceOutfitAffinity(combo, referenceOutfit);
 
-  const total = Math.round((colorRes.score + wxScore + occScore + propScore + trendScore + fbScore) * 10) / 10;
+  const total = Math.round((colorRes.score + wxScore + occScore + propScore + trendScore + fbScore + refScore) * 10) / 10;
   const fbTips = parsedFb?.summary ? [`Restyle Adjustment: ${parsedFb.summary}.`] : [];
-  const allTips = [...new Set([...colorRes.tips, ...wxTips, ...propTips, ...occTips, ...trendTips, ...fbTips])];
+  const allTips = [...new Set([...colorRes.tips, ...wxTips, ...propTips, ...occTips, ...trendTips, ...fbTips, ...refTips])];
 
   const topsInCombo = combo.filter((i) => i.category === "tops");
   const layerRoles =
@@ -1862,6 +2227,8 @@ function validateAndScoreAiOutfits(
     rankedByCat,
     limit,
     comfortThresholds = null,
+    windMph = null,
+    referenceOutfit = null,
   }
 ) {
   if (!Array.isArray(rawOutfits)) return [];
@@ -1990,6 +2357,8 @@ function validateAndScoreAiOutfits(
         stylistNote: String(rawO.stylist_note || ""),
         explicitLayerRoles: layerRoles,
         comfortThresholds: ct,
+        windMph,
+        referenceOutfit,
       })
     );
     if (validated.length >= limit) break;
@@ -2023,6 +2392,8 @@ export async function shortlistOutfitItems({
   targetFormality = null,
   refinementFeedback = "",
   maxItems = AI_SHORTLIST_DEFAULT_MAX,
+  windMph = null,
+  referenceOutfit = null,
 } = {}) {
   const { provider, apiKey } = resolveTextProvider({
     aiProvider,
@@ -2060,7 +2431,9 @@ export async function shortlistOutfitItems({
   const safeLimit = Math.max(1, Math.min(10, safeInt(limit, 3)));
   const safeMax = Math.max(6, Math.min(36, safeInt(maxItems, AI_SHORTLIST_DEFAULT_MAX)));
   const condLow = String(condition || "mild").toLowerCase();
-  const effTemp = effectiveTempF(safeTemp, condLow, todKey);
+  const normWind = normalizeWindMph(windMph);
+  const effTemp = effectiveTempF(safeTemp, condLow, todKey, normWind);
+  const isWindyWx = isWindyWeather(condLow, normWind);
   const ctShortlist = resolveComfortThresholds(aboutMe);
   const winterHoliday = isWinterHolidayOccasion(effectiveOccasion);
   const [inferredForm, , occTags] = inferOccasionTarget(effectiveOccasion);
@@ -2071,11 +2444,16 @@ export async function shortlistOutfitItems({
     Math.min(5, (normTf !== null ? normTf : inferredForm) + parsedFb.formality_delta)
   );
   const effFormRounded = Math.round(effectiveTargetForm * 10) / 10;
+  const normRef = normalizeReferenceOutfit(referenceOutfit);
+  const refCheck = isReferenceOutfitCompatible(normRef, effectiveOccasion, effectiveTargetForm);
+  const activeRef = normRef && refCheck.compatible ? normRef : null;
+  const refSkippedReason = normRef && !refCheck.compatible ? refCheck.reason : "";
   const excludedSigs = new Set(
     (Array.isArray(excludeSignatures) ? excludeSignatures : [])
       .map((s) => String(s || "").trim())
       .filter(Boolean)
   );
+  if (activeRef?.core_signature) excludedSigs.add(activeRef.core_signature);
   const explicitExcludedIds = new Set(
     (Array.isArray(excludeItemIdsOverride) ? excludeItemIdsOverride : [])
       .map((s) => String(s || "").trim())
@@ -2126,6 +2504,8 @@ export async function shortlistOutfitItems({
         isWinterHoliday: winterHoliday,
         refinement: parsedFb,
         comfortThresholds: ctShortlist,
+        windMph: normWind,
+        referenceOutfit: activeRef,
       }),
     ])
   );
@@ -2134,6 +2514,7 @@ export async function shortlistOutfitItems({
   const aiCatalogCount = catalog.lines.length;
   const targetCount = Math.min(aiCatalogCount, safeMax);
   const trendObj = TREND_PROFILES[trend] || TREND_PROFILES.balanced;
+  const windPromptBit = normWind !== null ? `, Wind=${normWind} mph` : "";
   const tempPromptStr =
     effTemp < safeTemp ? `${safeTemp}F (feels ~${effTemp}F with wind/nighttime chill)` : `${safeTemp}F`;
   const formalityClause =
@@ -2141,6 +2522,7 @@ export async function shortlistOutfitItems({
       ? `FormalityTarget=${effFormRounded.toFixed(1)}/5 (user slider: ${normTf.toFixed(1)}/5)`
       : `FormalityTarget=${effFormRounded.toFixed(1)}/5`;
   const anchorClause = anchorClean ? `AnchorItemID='${anchorClean}' (MUST be included first).\n` : "";
+  const refBlock = formatReferenceOutfitPromptBlock(activeRef, true);
   const excludeClause = excludedSigs.size
     ? `PreviouslyShownCoreSignatures=${JSON.stringify([...excludedSigs].sort().slice(0, 15))} (favor fresh alternatives).\n`
     : "";
@@ -2157,11 +2539,12 @@ export async function shortlistOutfitItems({
     `The shortlist you choose now will be used directly in the next turn — where we attach actual photos of these shortlisted pieces — ` +
     `to build ${safeLimit} distinct, complete, wearable outfits.\n` +
     `Context: Occasion='${effectiveOccasion || "Everyday"}', ${formalityClause}, TimeOfDay='${todLabel}', ` +
-    `Temp=${tempPromptStr}, Weather=${condition}, StyleVibe='${trendObj.label} — ${trendObj.description}'.\n` +
+    `Temp=${tempPromptStr}, Weather=${condition}${windPromptBit}, StyleVibe='${trendObj.label} — {trendObj.description}'.\n`.replace("{trendObj.description}", trendObj.description) +
     `ComfortRange: Feels cold below ${slCold}F (add warm midlayers/insulated outerwear; deep cold <=${slDeepCold}F requires real insulation or base+midlayer+shell — never a bare tee under a thin unlined utility/windbreaker jacket alone); feels warm above ${slHot}F (drop extra layers).\n` +
     `StyleVibeDirective: TargetColors=[${trendObj.preferred_colors.join(", ")}]; ` +
     `TargetFits=[${trendObj.preferred_fits.join(", ")}]; TargetTags=[${trendObj.preferred_tags.join(", ")}].\n` +
     (parsedFb.raw ? `UserRestyleRequest='${parsedFb.raw}'.\n` : "") +
+    refBlock +
     anchorClause +
     excludeClause +
     (explicitExcludedIds.size
@@ -2171,7 +2554,7 @@ export async function shortlistOutfitItems({
     "Shortlist rules:\n" +
     "1. ONLY return exact `id` strings present in WardrobeCatalog.\n" +
     "2. Choose as many versatile outfit-building pieces as you genuinely need for the weather, occasion, and StyleVibe — there is no fixed minimum count (just stay within the visual payload cap of " +
-    `${safeMax} pieces across up to ${MAX_VISUAL_SHEETS} contact sheets). Include strong base-capable tops (role=base/both/solo), warm midlayers (hoodies/sweaters/fleece/flannels — essential when <=${slDeepCold}F), bottoms, outerwear (include insulated coats when <=${slDeepCold}F, and general outerwear when <=${slShortsCut}F, rainy, or windy), shoes, and optional accessories or dresses. If the first batch of photos falls short during visual review, you may request additional or different pieces in the next turn.\n` +
+    `${safeMax} pieces across up to ${MAX_VISUAL_SHEETS} contact sheets). Include strong base-capable tops (role=base/both/solo), warm midlayers (hoodies/sweaters/fleece/flannels — essential when <=${slDeepCold}F), bottoms, outerwear (include insulated coats when <=${slDeepCold}F, and wind-blocking/general outerwear when <=${slShortsCut}F, rainy, or windy >=12 mph), shoes, and optional accessories or dresses. If the first batch of photos falls short during visual review, you may request additional or different pieces in the next turn.\n` +
     `3. Respect weather, formality, ComfortRange, StyleVibeDirective, and restyle feedback. Avoid shorts, sandals, or sleeveless tops in cold (<=${slDisqShorts}F), rainy/snowy, or formal/holiday contexts when better options exist.\n` +
     `WardrobeCatalog (${aiCatalogCount} items, mode=${catalog.mode}):\n` +
     catalog.lines.join("\n") +
@@ -2232,7 +2615,10 @@ export async function shortlistOutfitItems({
   const curShoes = shortlistIds.filter((id) => byId.get(id)?.category === "shoes").length;
   if (rankedByCat.shoes?.length) ensureMinFrom(rankedByCat.shoes, curShoes, 1);
 
-  const needOuter = effTemp <= ctShortlist.shorts_cut || ["rain", "snow", "wind"].some((k) => condLow.includes(k));
+  const needOuter =
+    effTemp <= ctShortlist.cold_layer_cut ||
+    ["rain", "snow"].some((k) => condLow.includes(k)) ||
+    (isWindyWx && effTemp <= ctShortlist.shorts_cut + 6);
   const curOuter = shortlistIds.filter((id) => byId.get(id)?.category === "outerwear").length;
   if (needOuter && rankedByCat.outerwear?.length) ensureMinFrom(rankedByCat.outerwear, curOuter, 2);
 
@@ -2243,6 +2629,8 @@ export async function shortlistOutfitItems({
     ai_catalog_count: aiCatalogCount,
     ai_catalog_mode: catalog.mode,
     ai_warning: null,
+    reference_outfit_applied: Boolean(activeRef),
+    ...(refSkippedReason ? { reference_outfit_skipped_reason: refSkippedReason } : {}),
   };
 }
 
@@ -2269,6 +2657,8 @@ export async function recommendOutfits({
   visualItemMap = null,
   visualRound = 1,
   allowMoreItems = true,
+  windMph = null,
+  referenceOutfit = null,
   env = {},
 }) {
   const todLabels = {
@@ -2317,11 +2707,18 @@ export async function recommendOutfits({
 
   const safeTemp = safeInt(tempF, 68);
   const safeLimit = Math.max(1, Math.min(10, safeInt(limit, 3)));
+  const normWind = normalizeWindMph(windMph);
+  const effTemp = effectiveTempF(safeTemp, condition, todKey, normWind);
+  const normRef = normalizeReferenceOutfit(referenceOutfit);
+  const refCheck = isReferenceOutfitCompatible(normRef, effectiveOccasion, effectiveTargetForm);
+  const activeRef = normRef && refCheck.compatible ? normRef : null;
+  const refSkippedReason = normRef && !refCheck.compatible ? refCheck.reason : "";
   const excludedSigs = new Set(
     (Array.isArray(excludeSignatures) ? excludeSignatures : [])
       .map((s) => String(s || "").trim())
       .filter(Boolean)
   );
+  if (activeRef?.core_signature) excludedSigs.add(activeRef.core_signature);
   const excludedItemIds = new Set(
     [...excludedSigs].flatMap((sig) =>
       sig
@@ -2330,7 +2727,6 @@ export async function recommendOutfits({
         .filter(Boolean)
     )
   );
-  const effTemp = effectiveTempF(safeTemp, condition, todKey);
   const ct = resolveComfortThresholds(aboutMe);
   const isWinterHoliday = isWinterHolidayOccasion(effectiveOccasion);
 
@@ -2346,8 +2742,11 @@ export async function recommendOutfits({
     targetFormality: normTf,
     refinementFeedback: parsedFb.raw,
     comfortThresholds: ct,
+    windMph: normWind,
+    referenceOutfit: activeRef,
   });
 
+  const windPromptBit = normWind !== null ? `, Wind=${normWind} mph` : "";
   const tempPromptStr =
     effTemp < safeTemp ? `${safeTemp}F (feels ~${effTemp}F with wind/nighttime chill)` : `${safeTemp}F`;
   const normalizedAbout = normalizeAboutMe(aboutMe);
@@ -2442,6 +2841,7 @@ export async function recommendOutfits({
     const anchorClause = anchorItemId
       ? `AnchorItemID='${anchorItemId}' (MUST appear in every outfit).\n`
       : "";
+    const refBlock = formatReferenceOutfitPromptBlock(activeRef, false);
     const excludeClause = excludedSigs.size
       ? `PreviouslyShownCoreSignatures=${JSON.stringify([...excludedSigs].sort().slice(0, 15))} (avoid repeating these exact core combinations unless no other wearable options exist).\n`
       : "";
@@ -2486,12 +2886,13 @@ export async function recommendOutfits({
     const prompt =
       openingLine +
       `Context: Occasion='${effectiveOccasion || "Everyday"}', ${formalityClause}, TimeOfDay='${todLabel}', ` +
-      `Temp=${tempPromptStr}, Weather=${condition}, StyleVibe='${trendObj.label} — ${trendObj.description}'.\n` +
+      `Temp=${tempPromptStr}, Weather=${condition}${windPromptBit}, StyleVibe='${trendObj.label} — ${trendObj.description}'.\n` +
       `ComfortRange: Feels cold below ${recCold}F (add warm midlayers/insulated outerwear; deep cold <=${recDeepCold}F requires real insulation or base+midlayer+shell — never a bare tee under a thin unlined utility/windbreaker jacket alone); feels warm above ${recHot}F (drop extra layers).\n` +
       `StyleVibeDirective: '${trendObj.label}' — ${trendObj.description} TargetColors=[${trendObj.preferred_colors.join(", ")}]; TargetFits=[${trendObj.preferred_fits.join(", ")}]; TargetTags=[${trendObj.preferred_tags.join(", ")}]; StylingCue='{trendObj.tip}'.\n`.replace("{trendObj.tip}", trendObj.tip) +
       (parsedFb.raw
         ? `UserRestyleRequest='${parsedFb.raw}' (HIGH PRIORITY: follow these exact preferences and acknowledge them clearly in each stylist_note).\n`
         : "") +
+      refBlock +
       anchorClause +
       excludeClause +
       (aboutMeText ? `${aboutMeText}\n` : "") +
@@ -2609,6 +3010,8 @@ export async function recommendOutfits({
         rankedByCat,
         limit: safeLimit,
         comfortThresholds: ct,
+        windMph: normWind,
+        referenceOutfit: activeRef,
       });
       if (aiPicked.length) {
         aiSourceUsed = provider;
@@ -2768,6 +3171,10 @@ export async function recommendOutfits({
     selection_mode: selectionMode,
     ai_catalog_count: aiCatalogCount,
     ai_catalog_mode: aiCatalogMode,
+    effective_temp_f: effTemp,
+    wind_mph: normWind,
+    reference_outfit_applied: Boolean(activeRef),
+    ...(refSkippedReason ? { reference_outfit_skipped_reason: refSkippedReason } : {}),
     ...(aiSourceUsed ? { ai_source: aiSourceUsed } : {}),
     ...(aiWarning ? { ai_warning: aiWarning } : {}),
   };
